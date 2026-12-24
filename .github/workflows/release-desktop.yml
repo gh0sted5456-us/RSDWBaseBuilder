@@ -10,6 +10,15 @@ on:
         description: "Publish release assets to GitHub Releases"
         type: boolean
         default: false
+      target_os:
+        description: "Target OS to build (all, windows, linux, macos)"
+        type: choice
+        default: "all"
+        options:
+          - all
+          - windows
+          - linux
+          - macos
 
 permissions:
   contents: write
@@ -25,21 +34,25 @@ jobs:
       matrix:
         include:
           - name: Windows
+            key: windows
             os: windows-latest
             rid: win-x64
             dist_cmd: dist:win
             artifact_name: rsdw-base-builder-windows
           - name: Linux
+            key: linux
             os: ubuntu-latest
             rid: linux-x64
             dist_cmd: dist:linux
             artifact_name: rsdw-base-builder-linux
           - name: macOS
-            os: macos-latest
+            key: macos
+            os: macos-14
             rid: osx-arm64
             dist_cmd: dist:mac
             artifact_name: rsdw-base-builder-macos
 
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target_os == 'all' || inputs.target_os == matrix.key }}
     runs-on: ${{ matrix.os }}
 
     steps:
