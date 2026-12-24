@@ -28,31 +28,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - id: set-matrix
+        shell: bash
+        run: |
+          TARGET="${{ inputs.target_os || 'all' }}"
+          WIN='{"name":"Windows","os":"windows-latest","rid":"win-x64","dist_cmd":"dist:win","artifact_name":"rsdw-base-builder-windows"}'
+          LIN='{"name":"Linux","os":"ubuntu-latest","rid":"linux-x64","dist_cmd":"dist:linux","artifact_name":"rsdw-base-builder-linux"}'
+          MAC='{"name":"macOS","os":"macos-14","rid":"osx-arm64","dist_cmd":"dist:mac","artifact_name":"rsdw-base-builder-macos"}'
+          case "$TARGET" in
+            windows) echo "matrix={\"include\":[$WIN]}" >> "$GITHUB_OUTPUT" ;;
+            linux)   echo "matrix={\"include\":[$LIN]}" >> "$GITHUB_OUTPUT" ;;
+            macos)   echo "matrix={\"include\":[$MAC]}" >> "$GITHUB_OUTPUT" ;;
+            *)       echo "matrix={\"include\":[$WIN,$LIN,$MAC]}" >> "$GITHUB_OUTPUT" ;;
+          esac
+
   build:
+    needs: prepare
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: Windows
-            key: windows
-            os: windows-latest
-            rid: win-x64
-            dist_cmd: dist:win
-            artifact_name: rsdw-base-builder-windows
-          - name: Linux
-            key: linux
-            os: ubuntu-latest
-            rid: linux-x64
-            dist_cmd: dist:linux
-            artifact_name: rsdw-base-builder-linux
-          - name: macOS
-            key: macos
-            os: macos-14
-            rid: osx-arm64
-            dist_cmd: dist:mac
-            artifact_name: rsdw-base-builder-macos
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
 
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target_os == 'all' || inputs.target_os == matrix.key }}
     runs-on: ${{ matrix.os }}
 
     steps:
