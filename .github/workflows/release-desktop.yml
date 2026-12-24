@@ -1,0 +1,104 @@
+name: Build and Release Offline Desktop Editor (Windows, Linux & macOS)
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish release assets to GitHub Releases"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            rid: win-x64
+            dist_cmd: dist:win
+            artifact_name: rsdw-base-builder-windows
+          - name: Linux
+            os: ubuntu-latest
+            rid: linux-x64
+            dist_cmd: dist:linux
+            artifact_name: rsdw-base-builder-linux
+          - name: macOS
+            os: macos-latest
+            rid: osx-arm64
+            dist_cmd: dist:mac
+            artifact_name: rsdw-base-builder-macos
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup .NET 10 SDK (for UE5 Mod Extractor)
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Sync offline Three.js & Draco vendor assets
+        working-directory: desktop
+        run: npm run sync-vendor
+
+      - name: Build self-contained UE5 Mod Extractor (${{ matrix.rid }})
+        working-directory: desktop
+        run: node scripts/build-extractor.mjs --self-contained --rid ${{ matrix.rid }}
+
+      - name: Bundle latest RSDW .usmap mappings
+        working-directory: desktop
+        run: node scripts/fetch-usmap.mjs
+
+      - name: Run unit & integration tests
+        working-directory: desktop
+        run: npm test
+
+      - name: Build ${{ matrix.name }} Packages & OS Auto-Updater Metadata
+        working-directory: desktop
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          if [ "${{ github.event_name }}" = "push" ] || [ "${{ inputs.publish }}" = "true" ]; then
+            npm run dist:publish
+          else
+            npm run ${{ matrix.dist_cmd }}
+          fi
+        shell: bash
+
+      - name: Upload ${{ matrix.name }} release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: |
+            desktop/dist/*.exe
+            desktop/dist/*.AppImage
+            desktop/dist/*.deb
+            desktop/dist/*.tar.gz
+            desktop/dist/*.dmg
+            desktop/dist/*.zip
+            desktop/dist/*.blockmap
+            desktop/dist/latest*.yml

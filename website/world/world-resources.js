@@ -32,7 +32,7 @@ export function estimateResources(roots) {
 }
 
 export function createWorldResources(renderer) {
-  const draco=new DRACOLoader().setDecoderPath("https://www.gstatic.com/draco/versioned/decoders/1.5.7/").setWorkerLimit(4);
+  const draco=new DRACOLoader().setDecoderPath("../vendor/three/examples/jsm/libs/draco/").setWorkerLimit(4);
   const loader=new GLTFLoader().setDRACOLoader(draco),textures=new THREE.TextureLoader();
   const models=createLeaseCache(),images=createLeaseCache(),bundles=createLeaseCache();
   const jobs=createJobPool(STREAM_POLICY.maxAssetJobs);

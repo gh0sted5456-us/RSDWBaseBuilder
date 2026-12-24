@@ -1,0 +1,898 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RSDW Base Builder — Settings Menu Companion</title>
+  <style>
+    :root {
+      --bg: #0f131a;
+      --surface: #161b24;
+      --surface-2: #1c222e;
+      --border: rgba(255, 255, 255, 0.1);
+      --border-strong: rgba(212, 180, 114, 0.42);
+      --text: #edf1f7;
+      --muted: #93a0b6;
+      --gold: #e6c278;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --red: #f87171;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      font-size: 13px;
+      overflow: hidden;
+    }
+    .shell {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+    .brand__badge {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      background: linear-gradient(135deg, #273245, #141a24);
+      border: 1px solid var(--border-strong);
+      display: grid;
+      place-items: center;
+      color: var(--gold);
+      font-weight: 800;
+      font-size: 12px;
+      flex-shrink: 0;
+    }
+    .brand__title { font-weight: 700; font-size: 14px; line-height: 1.15; }
+    .brand__sub { font-size: 11px; color: var(--muted); }
+    .lights {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .light {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .light i {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #64748b;
+      display: inline-block;
+    }
+    .light.is-ok {
+      border-color: rgba(52, 211, 153, 0.45);
+      background: rgba(16, 185, 129, 0.14);
+      color: #a7f3d0;
+    }
+    .light.is-ok i { background: var(--green); box-shadow: 0 0 8px rgba(52, 211, 153, 0.9); }
+    .light.is-warn {
+      border-color: rgba(251, 191, 36, 0.45);
+      background: rgba(245, 158, 11, 0.14);
+      color: #fde68a;
+    }
+    .light.is-warn i { background: var(--amber); box-shadow: 0 0 8px rgba(251, 191, 36, 0.8); }
+    .light.is-off {
+      border-color: rgba(248, 113, 113, 0.4);
+      background: rgba(239, 68, 68, 0.12);
+      color: #fecaca;
+    }
+    .light.is-off i { background: var(--red); }
+
+    .tabs {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 14px;
+      background: rgba(22, 27, 36, 0.72);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .tab-btn {
+      padding: 6px 12px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    .tab-btn:hover { background: rgba(255, 255, 255, 0.06); color: var(--text); }
+    .tab-btn.is-active {
+      background: rgba(230, 194, 120, 0.15);
+      border-color: var(--border-strong);
+      color: #f9e6ba;
+    }
+    .tabs__spacer { flex: 1; }
+    .btn {
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover:not(:disabled) { border-color: rgba(255, 255, 255, 0.24); background: #232b3a; }
+    .btn:disabled { opacity: 0.45; cursor: default; }
+    .btn--primary {
+      background: rgba(230, 194, 120, 0.18);
+      border-color: var(--border-strong);
+      color: #fae6b8;
+    }
+    .btn--primary:hover:not(:disabled) { background: rgba(230, 194, 120, 0.28); }
+    .btn--green {
+      background: rgba(16, 185, 129, 0.18);
+      border-color: rgba(52, 211, 153, 0.45);
+      color: #a7f3d0;
+    }
+    .btn--danger {
+      background: rgba(239, 68, 68, 0.15);
+      border-color: rgba(248, 113, 113, 0.42);
+      color: #fecaca;
+    }
+    .body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 12px;
+    }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .row--between { justify-content: space-between; }
+    input[type="text"], input[type="search"], input[type="number"], input[type="password"], select {
+      background: #10141c;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      padding: 6px 9px;
+      font-size: 12.5px;
+    }
+    .pin-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(251, 191, 36, 0.45);
+      color: #fde68a;
+    }
+    .pin-bar__text { flex: 1; min-width: 220px; font-size: 12px; line-height: 1.35; }
+    .pin-bar__title { font-weight: 700; color: #fef3c7; margin-bottom: 2px; }
+    .pin-bar__form { display: flex; align-items: center; gap: 6px; }
+    input:focus, select:focus { outline: none; border-color: var(--border-strong); }
+    .list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .prefab-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
+      gap: 10px;
+    }
+    .pcard {
+      display: flex;
+      flex-direction: column;
+      border-radius: 9px;
+      overflow: hidden;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      transition: border-color 0.14s ease;
+    }
+    .pcard:hover { border-color: var(--border-strong); }
+    .pcard__media {
+      position: relative;
+      height: 128px;
+      background: radial-gradient(circle at 50% 35%, rgba(230, 194, 120, 0.16), #0d1118 72%);
+      border-bottom: 1px solid var(--border);
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .pcard__media img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .pcard__fallback {
+      color: rgba(230, 194, 120, 0.55);
+      font-weight: 700;
+      font-size: 12px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+    .pcard__badges {
+      position: absolute;
+      top: 7px;
+      left: 7px;
+      display: flex;
+      gap: 5px;
+    }
+    .pcard__badges .tag {
+      margin-left: 0;
+      background: rgba(12, 16, 23, 0.82);
+      backdrop-filter: blur(6px);
+    }
+    .pcard__body {
+      padding: 10px 11px 8px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .pcard__title { font-weight: 700; font-size: 13.5px; color: var(--text); line-height: 1.25; }
+    .pcard__author { font-size: 11.5px; color: var(--gold); font-weight: 600; }
+    .pcard__desc {
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.35;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .pcard__mods {
+      font-size: 10.5px;
+      color: #fde68a;
+      margin-top: 2px;
+    }
+    .pcard__foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 8px 11px;
+      background: rgba(12, 15, 22, 0.45);
+      border-top: 1px solid var(--border);
+    }
+    .pcard__pieces { font-size: 11px; color: var(--muted); font-weight: 600; }
+    .item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 11px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+    .item__meta { min-width: 0; flex: 1; }
+    .item__title { font-weight: 600; font-size: 13px; color: var(--text); }
+    .item__sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+    .tag {
+      display: inline-block;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 600;
+      margin-left: 6px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .tag--ok { border-color: rgba(52, 211, 153, 0.4); color: #6ee7b7; background: rgba(16, 185, 129, 0.12); }
+    .tag--warn { border-color: rgba(251, 191, 36, 0.45); color: #fde68a; background: rgba(245, 158, 11, 0.12); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 8px;
+    }
+    .stat {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 11px;
+    }
+    .stat__label { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    .stat__val { font-size: 14px; font-weight: 700; margin-top: 3px; }
+    .notice {
+      padding: 8px 11px;
+      border-radius: 7px;
+      font-size: 12px;
+      background: rgba(230, 194, 120, 0.12);
+      border: 1px solid var(--border-strong);
+      color: #fae6b8;
+    }
+    .notice.is-err { background: rgba(239, 68, 68, 0.14); border-color: rgba(248, 113, 113, 0.42); color: #fecaca; }
+    .notice.is-ok { background: rgba(16, 185, 129, 0.14); border-color: rgba(52, 211, 153, 0.45); color: #a7f3d0; }
+    .empty { text-align: center; padding: 24px 12px; color: var(--muted); }
+    .field { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 150px; }
+    .field label { font-size: 11px; color: var(--muted); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand__badge">RB</div>
+        <div>
+          <div class="brand__title">RSDW Base Builder</div>
+          <div class="brand__sub">Settings Menu Companion App</div>
+        </div>
+      </div>
+      <div class="lights">
+        <span id="light-auth" class="light" title="Settings Menu server authority &amp; admin status"><i></i><span id="light-auth-txt">Authority…</span></span>
+        <span id="light-game" class="light" title="In-game UE4SS RSDWBuilderBridge status"><i></i><span id="light-game-txt">Bridge…</span></span>
+        <span id="light-app" class="light" title="Bridge connection light to RSDW Base Builder desktop program"><i></i><span id="light-app-txt">Builder App…</span></span>
+        <button id="btn-close" class="btn" type="button" title="Return to Settings Menu (Esc)">Close</button>
+      </div>
+    </header>
+
+    <nav class="tabs">
+      <button class="tab-btn is-active" data-tab="prefabs" type="button">Presets &amp; Prefabs</button>
+      <button class="tab-btn" data-tab="export" type="button">Save / Export Build</button>
+      <button class="tab-btn" data-tab="paks" type="button">Health &amp; Paks Sync</button>
+      <div class="tabs__spacer"></div>
+      <button id="btn-refresh" class="btn" type="button">Refresh</button>
+    </nav>
+
+    <main class="body">
+      <div id="auth-pin-bar" class="pin-bar" hidden>
+        <div class="pin-bar__text">
+          <div class="pin-bar__title" id="auth-pin-title">Server Admin Authority Required</div>
+          <div id="auth-pin-reason">Enter the Settings Menu Server PIN to unlock prefab summoning and ghost removal.</div>
+        </div>
+        <form id="auth-pin-form" class="pin-bar__form">
+          <input id="auth-pin-input" type="password" placeholder="Server / Admin PIN" autocomplete="off" style="width:155px;" />
+          <button id="btn-auth-unlock" class="btn btn--primary" type="submit">Unlock Admin</button>
+        </form>
+      </div>
+      <div id="banner" class="notice" hidden></div>
+
+      <!-- TAB 1: PRESETS & PREFABS -->
+      <section id="tab-prefabs" class="list">
+        <div class="panel">
+          <div class="row row--between" style="margin-bottom:8px;">
+            <input id="prefab-search" type="search" placeholder="Search presets, projects, authors, tags…" style="flex:1;min-width:190px;" />
+            <select id="prefab-kind">
+              <option value="all">All Builds</option>
+              <option value="presets">Presets Only</option>
+              <option value="projects">Projects Only</option>
+            </select>
+            <select id="spawn-mode">
+              <option value="in_front_of_player">In Front of Player</option>
+              <option value="at_player">At Player Feet</option>
+              <option value="saved_world">Exact Saved Coords</option>
+            </select>
+            <input id="spawn-dist" type="number" value="450" step="50" style="width:78px;" title="Forward distance (cm)" />
+            <input id="spawn-yaw" type="number" value="0" step="15" style="width:68px;" title="Yaw offset (deg)" />
+          </div>
+          <div class="row row--between">
+            <span id="prefab-count" style="font-size:11.5px;color:var(--muted);">Loading presets…</span>
+            <div class="row">
+              <button id="btn-del-ghosts" class="btn btn--danger" type="button">Delete Ghosts</button>
+              <button id="btn-cancel-spawn" class="btn" type="button">Cancel Summon</button>
+            </div>
+          </div>
+        </div>
+        <div id="prefab-list" class="prefab-grid"></div>
+      </section>
+
+      <!-- TAB 2: SAVE / EXPORT BUILDING -->
+      <section id="tab-export" class="list" hidden>
+        <div class="panel">
+          <div class="row" style="margin-bottom:10px;">
+            <div class="field">
+              <label for="exp-name">Preset / Project Name</label>
+              <input id="exp-name" type="text" placeholder="e.g. Temple Woods Outpost" />
+            </div>
+            <div class="field">
+              <label for="exp-scope">Capture Scope</label>
+              <select id="exp-scope">
+                <option value="connected">Connected Building (Standing In/Next To)</option>
+                <option value="radius:2500">25m Radius Around Player</option>
+                <option value="radius:5000">50m Radius Around Player</option>
+                <option value="radius:15000">150m Radius Around Player</option>
+                <option value="radius:0">Entire Loaded World</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="exp-save-as">Save Directly Into Builder As</label>
+              <select id="exp-save-as">
+                <option value="preset">Preset Library</option>
+                <option value="project">My Projects</option>
+                <option value="both">Both Preset &amp; Project</option>
+              </select>
+            </div>
+          </div>
+          <div class="row row--between">
+            <label class="row" style="cursor:pointer;color:var(--muted);font-size:12px;">
+              <input id="exp-auto-sync" type="checkbox" checked />
+              <span>Automatically tell RSDW Base Builder to pull any uncached mod paks</span>
+            </label>
+            <button id="btn-export-build" class="btn btn--green" type="button">Export Building to Builder</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: HEALTH & PAKS SYNC -->
+      <section id="tab-paks" class="list" hidden>
+        <div class="grid" id="health-grid"></div>
+        <div class="panel">
+          <div class="row row--between" style="margin-bottom:8px;">
+            <div>
+              <strong>Loaded Game Paks vs. Cached Builder Kits</strong>
+              <div id="paks-summary" style="font-size:11.5px;color:var(--muted);margin-top:2px;">Checking…</div>
+            </div>
+            <div class="row">
+              <input id="paks-search" type="search" placeholder="Filter mods…" style="width:170px;" />
+              <button id="btn-sync-all" class="btn btn--primary" type="button">Sync Missing Paks to App</button>
+            </div>
+          </div>
+          <div id="paks-list" class="list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const state = {
+      tab: "prefabs",
+      gameHealth: null,
+      appHealth: null,
+      prefabs: [],
+      paksDiff: null,
+      appOnline: false,
+    };
+
+    function smNotice(text) {
+      try { window.chrome?.webview?.postMessage("rsdwbuilder:notice:" + text); } catch {}
+    }
+    function closePage() {
+      try { window.chrome?.webview?.postMessage("rsdwbuilder:close"); } catch {}
+    }
+    function showBanner(msg, kind = "") {
+      const el = document.getElementById("banner");
+      if (!msg) { el.hidden = true; return; }
+      el.textContent = msg;
+      el.className = "notice" + (kind ? " is-" + kind : "");
+      el.hidden = false;
+    }
+    function esc(s) {
+      return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    async function apiJson(url, opts = {}) {
+      const res = await fetch(url, {
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        ...opts,
+      });
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : {}; } catch { data = { ok: false, error: text || ("HTTP " + res.status) }; }
+      if (!res.ok) throw new Error(data?.error || ("HTTP " + res.status));
+      return data;
+    }
+
+    function updateLights() {
+      const authLight = document.getElementById("light-auth");
+      const authTxt = document.getElementById("light-auth-txt");
+      const gLight = document.getElementById("light-game");
+      const gTxt = document.getElementById("light-game-txt");
+      const aLight = document.getElementById("light-app");
+      const aTxt = document.getElementById("light-app-txt");
+      const pinBar = document.getElementById("auth-pin-bar");
+      const pinTitle = document.getElementById("auth-pin-title");
+      const pinReason = document.getElementById("auth-pin-reason");
+      const delBtn = document.getElementById("btn-del-ghosts");
+
+      const auth = state.gameHealth?.authority || null;
+      if (auth) {
+        if (auth.authorized) {
+          authLight.className = "light is-ok";
+          authTxt.textContent = auth.label || "Host / Admin";
+        } else if (auth.need_pin) {
+          authLight.className = auth.cheat_locked ? "light is-warn" : "light is-off";
+          authTxt.textContent = auth.label || "Admin PIN Required";
+        } else {
+          authLight.className = "light";
+          authTxt.textContent = auth.label || "In Menu";
+        }
+        authLight.title = auth.reason || "Settings Menu Server Authority";
+        if (auth.need_pin) {
+          pinBar.hidden = false;
+          pinTitle.textContent = auth.cheat_locked ? "Honest Playthrough / Cheat PIN Required" : "Server Admin Authority Required";
+          pinReason.textContent = auth.reason || "Enter the Settings Menu Server PIN to unlock admin building controls.";
+        } else {
+          pinBar.hidden = true;
+        }
+        delBtn.disabled = !auth.authorized;
+      } else {
+        authLight.className = "light";
+        authTxt.textContent = "Authority —";
+        pinBar.hidden = true;
+        delBtn.disabled = false;
+      }
+
+      if (state.gameHealth?.in_world) {
+        gLight.className = "light is-ok";
+        gTxt.textContent = "In-World v" + (state.gameHealth.bridge_version || "2.9.0");
+      } else if (state.gameHealth?.ok) {
+        gLight.className = "light is-warn";
+        gTxt.textContent = "In-Menu v" + (state.gameHealth.bridge_version || "2.9.0");
+      } else {
+        gLight.className = "light is-off";
+        gTxt.textContent = "Bridge Offline";
+      }
+
+      if (state.appOnline && state.appHealth?.ok) {
+        aLight.className = "light is-ok";
+        aTxt.textContent = "Builder App Linked";
+      } else {
+        aLight.className = "light is-off";
+        aTxt.textContent = "Builder App Offline";
+      }
+    }
+
+    function renderPrefabs() {
+      const list = document.getElementById("prefab-list");
+      const countEl = document.getElementById("prefab-count");
+      const q = (document.getElementById("prefab-search").value || "").trim().toLowerCase();
+      const kind = document.getElementById("prefab-kind").value;
+
+      if (!state.appOnline) {
+        countEl.textContent = "Builder app offline";
+        list.innerHTML = `<div class="empty">Launch <strong>RSDW Base Builder</strong> on your PC to browse, load, and save presets. The Builder App indicator light above will turn green automatically.</div>`;
+        return;
+      }
+
+      const items = (state.prefabs || []).filter((it) => {
+        if (kind === "presets" && it.kind !== "preset") return false;
+        if (kind === "projects" && it.kind !== "project") return false;
+        if (q) {
+          const hay = (it.name + " " + (it.author || "") + " " + (it.tags || []).join(" ")).toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      countEl.textContent = items.length + " build" + (items.length === 1 ? "" : "s") + " available";
+      if (!items.length) {
+        list.innerHTML = `<div class="empty">No matching presets or projects found.</div>`;
+        return;
+      }
+
+      const auth = state.gameHealth?.authority || null;
+      const summonBlocked = Boolean(auth && auth.in_world && !auth.can_summon);
+      const summonTitle = summonBlocked ? (auth.reason || "Server admin / host authority required") : "";
+
+      list.innerHTML = items.map((it) => {
+        const imgSrc = it.previewUrl ? ("/companion-asset" + (it.previewUrl.startsWith("/") ? it.previewUrl : "/" + it.previewUrl)) : "";
+        const authorLabel = it.author ? ("by " + it.author) : "Local Builder";
+        return `
+        <article class="pcard">
+          <div class="pcard__media">
+            ${
+              imgSrc
+                ? `<img src="${esc(imgSrc)}" alt="${esc(it.name)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.hidden=false;" /><div class="pcard__fallback" hidden>RSDW Prefab</div>`
+                : `<div class="pcard__fallback">RSDW Prefab</div>`
+            }
+            <div class="pcard__badges">
+              <span class="tag ${it.isModded ? "tag--warn" : "tag--ok"}">${it.isModded ? "Modded" : "Vanilla"}</span>
+              <span class="tag">${it.kind === "project" ? "Project" : it.source === "bundled" ? "Starter" : "Preset"}</span>
+            </div>
+          </div>
+          <div class="pcard__body">
+            <div class="pcard__title">${esc(it.name)}</div>
+            <div class="pcard__author">${esc(authorLabel)}</div>
+            ${it.description ? `<div class="pcard__desc">${esc(it.description)}</div>` : ""}
+            ${it.requiredMods?.length ? `<div class="pcard__mods">Mods: ${esc(it.requiredMods.join(", "))}</div>` : ""}
+          </div>
+          <div class="pcard__foot">
+            <span class="pcard__pieces">${Number(it.pieceCount || 0).toLocaleString()} pcs</span>
+            <div class="row">
+              <button class="btn btn--primary" type="button" data-summon="${esc(it.id)}" data-ghost="0" ${summonBlocked ? "disabled" : ""} title="${esc(summonTitle)}">Summon</button>
+              <button class="btn" type="button" data-summon="${esc(it.id)}" data-ghost="1" ${summonBlocked ? "disabled" : ""} title="${esc(summonTitle)}">Ghost</button>
+            </div>
+          </div>
+        </article>`;
+      }).join("");
+
+      list.querySelectorAll("[data-summon]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const id = btn.dataset.summon;
+          const ghost = btn.dataset.ghost === "1";
+          btn.disabled = true;
+          try {
+            const res = await apiJson("/companion-api/prefabs/import", {
+              method: "POST",
+              body: JSON.stringify({
+                id,
+                ghost,
+                mode: document.getElementById("spawn-mode").value,
+                forwardCm: Number(document.getElementById("spawn-dist").value || 450),
+                yawOffset: Number(document.getElementById("spawn-yaw").value || 0),
+                allowPartial: true,
+              }),
+            });
+            const msg = (ghost ? "Summoning ghost: " : "Summoning prefab: ") + res.name + " (" + res.pieceCount + " pcs)";
+            showBanner(msg, "ok");
+            smNotice(msg);
+          } catch (err) {
+            showBanner(err.message || String(err), "err");
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      });
+    }
+
+    function renderPaksAndHealth() {
+      const grid = document.getElementById("health-grid");
+      const summaryEl = document.getElementById("paks-summary");
+      const list = document.getElementById("paks-list");
+      const p = state.gameHealth;
+      const ah = state.appHealth;
+      const pk = state.paksDiff?.summary || ah?.paks;
+
+      const auth = p?.authority || null;
+      grid.innerHTML = `
+        <div class="stat">
+          <div class="stat__label">In-Game Bridge</div>
+          <div class="stat__val">${p?.in_world ? "In-World" : p?.ok ? "In-Menu" : "Offline"} (v${esc(p?.bridge_version || "2.9.0")})</div>
+        </div>
+        <div class="stat">
+          <div class="stat__label">Server Authority / Admin</div>
+          <div class="stat__val">${auth ? esc(auth.label + " (" + auth.role_name + ")") : "—"}</div>
+        </div>
+        <div class="stat">
+          <div class="stat__label">Desktop Builder Program</div>
+          <div class="stat__val">${state.appOnline ? "Connected (v" + esc(ah?.appVersion || "1.0.0") + ")" : "Offline"}</div>
+        </div>
+        <div class="stat">
+          <div class="stat__label">Loaded vs Cached Paks</div>
+          <div class="stat__val">${pk ? (pk.syncedCount + " / " + pk.gameModsCount + " cached") : "—"}</div>
+        </div>
+      `;
+
+      if (!state.appOnline || !state.paksDiff) {
+        summaryEl.textContent = "Launch RSDW Base Builder to compare loaded game paks against cached kits.";
+        list.innerHTML = `<div class="empty">Desktop program offline.</div>`;
+        return;
+      }
+
+      const s = state.paksDiff.summary || {};
+      summaryEl.textContent = `${s.syncedCount || 0} of ${s.gameModsCount || 0} game mod(s) cached in Builder · ${s.missingCount || 0} missing in app`;
+      const q = (document.getElementById("paks-search").value || "").trim().toLowerCase();
+      const rows = (state.paksDiff.loadedGameMods || []).filter((m) => !q || (m.name || "").toLowerCase().includes(q));
+      if (!rows.length) {
+        list.innerHTML = `<div class="empty">No custom game building mods found.</div>`;
+        return;
+      }
+
+      list.innerHTML = rows.map((m) => `
+        <div class="item">
+          <div class="item__meta">
+            <div class="item__title">
+              ${esc(m.name)}
+              <span class="tag ${m.cached ? "tag--ok" : "tag--warn"}">${m.cached ? "Cached" : "Pull Needed"}</span>
+            </div>
+            <div class="item__sub">${m.mountedLive ? "Loaded live" : "On disk"} · ${esc(m.kind || "pak")}${m.cached ? (" · " + m.cachedPieceCount + " cached pcs") : " · Ready to pull into RSDW Base Builder"}</div>
+          </div>
+          <button class="btn ${m.cached ? "" : "btn--primary"}" type="button" data-sync-mod="${esc(m.name)}">${m.cached ? "Re-Sync" : "Pull to App"}</button>
+        </div>
+      `).join("");
+
+      list.querySelectorAll("[data-sync-mod]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const modName = btn.dataset.syncMod;
+          btn.disabled = true;
+          showBanner(`Requesting RSDW Base Builder to pull "${modName}"…`);
+          try {
+            const res = await apiJson("/companion-api/paks/sync", {
+              method: "POST",
+              body: JSON.stringify({ modNames: [modName] }),
+            });
+            showBanner(res.message || `Synced "${modName}" into Builder.`, "ok");
+            smNotice(`Synced ${modName} to Builder`);
+            await refreshAll();
+          } catch (err) {
+            showBanner(err.message || String(err), "err");
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      });
+    }
+
+    async function refreshAll() {
+      try { state.gameHealth = await apiJson("/health"); } catch { state.gameHealth = null; }
+      updateLights();
+      try {
+        state.appHealth = await apiJson("/companion-api/health");
+        state.appOnline = Boolean(state.appHealth?.ok);
+      } catch {
+        state.appHealth = null;
+        state.appOnline = false;
+      }
+      updateLights();
+
+      if (state.appOnline) {
+        const [pf, pd] = await Promise.all([
+          apiJson("/companion-api/prefabs").catch(() => null),
+          apiJson("/companion-api/paks/diff").catch(() => null),
+        ]);
+        state.prefabs = pf?.items || [];
+        state.paksDiff = pd;
+      } else {
+        state.prefabs = [];
+        state.paksDiff = null;
+      }
+      renderPrefabs();
+      renderPaksAndHealth();
+    }
+
+    document.querySelectorAll("[data-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.tab = btn.dataset.tab;
+        document.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("is-active", b === btn));
+        ["prefabs", "export", "paks"].forEach((t) => {
+          document.getElementById("tab-" + t).hidden = t !== state.tab;
+        });
+      });
+    });
+
+    document.getElementById("prefab-search").addEventListener("input", renderPrefabs);
+    document.getElementById("prefab-kind").addEventListener("change", renderPrefabs);
+    document.getElementById("paks-search").addEventListener("input", renderPaksAndHealth);
+    document.getElementById("btn-refresh").addEventListener("click", () => { showBanner(""); refreshAll(); });
+    document.getElementById("btn-close").addEventListener("click", closePage);
+
+    document.getElementById("auth-pin-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const input = document.getElementById("auth-pin-input");
+      const btn = document.getElementById("btn-auth-unlock");
+      const pin = (input.value || "").trim();
+      if (!pin) { showBanner("Enter the Settings Menu Server / Admin PIN.", "err"); return; }
+      btn.disabled = true;
+      try {
+        const res = await apiJson("/authority/unlock", {
+          method: "POST",
+          body: JSON.stringify({ pin }),
+        });
+        input.value = "";
+        if (res.authority && state.gameHealth) {
+          state.gameHealth.authority = res.authority;
+          updateLights();
+          renderPrefabs();
+          renderPaksAndHealth();
+        }
+        showBanner(res.message || "Server Admin unlocked for this session.", "ok");
+        smNotice("Server Admin unlocked");
+        await refreshAll();
+      } catch (err) {
+        showBanner(err.message || String(err), "err");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("btn-del-ghosts").addEventListener("click", async () => {
+      try {
+        const res = await apiJson("/delete-ghosts", { method: "POST", body: "{}" });
+        const msg = `Removed ${res.deleted || 0} ghost piece(s).`;
+        showBanner(msg, "ok");
+        smNotice(msg);
+      } catch (err) { showBanner(err.message || String(err), "err"); }
+    });
+
+    document.getElementById("btn-cancel-spawn").addEventListener("click", async () => {
+      try {
+        await apiJson("/cancel", { method: "POST", body: "{}" });
+        showBanner("Cancelled active summon.", "ok");
+      } catch (err) { showBanner(err.message || String(err), "err"); }
+    });
+
+    document.getElementById("btn-export-build").addEventListener("click", async () => {
+      if (!state.appOnline) {
+        showBanner("Launch RSDW Base Builder desktop program to save exported buildings.", "err");
+        return;
+      }
+      const btn = document.getElementById("btn-export-build");
+      btn.disabled = true;
+      showBanner("Capturing live building from game and saving into RSDW Base Builder…");
+      try {
+        const rawScope = document.getElementById("exp-scope").value;
+        const mode = rawScope === "connected" ? "connected" : "radius";
+        const radiusCm = rawScope.startsWith("radius:") ? Number(rawScope.split(":")[1] || 3500) : 3500;
+        const res = await apiJson("/companion-api/buildings/export", {
+          method: "POST",
+          body: JSON.stringify({
+            name: (document.getElementById("exp-name").value || "").trim(),
+            mode,
+            radiusCm,
+            saveAs: document.getElementById("exp-save-as").value,
+            autoSyncMissingPaks: document.getElementById("exp-auto-sync").checked,
+          }),
+        });
+        const msg = `Saved "${res.name}" (${res.pieceCount} pcs) to RSDW Base Builder!`;
+        showBanner(msg, "ok");
+        smNotice(msg);
+        await refreshAll();
+      } catch (err) {
+        showBanner(err.message || String(err), "err");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("btn-sync-all").addEventListener("click", async () => {
+      if (!state.appOnline) { showBanner("Launch RSDW Base Builder desktop program first.", "err"); return; }
+      const btn = document.getElementById("btn-sync-all");
+      btn.disabled = true;
+      showBanner("Sending missing game paks list to RSDW Base Builder…");
+      try {
+        const res = await apiJson("/companion-api/paks/sync", {
+          method: "POST",
+          body: JSON.stringify({ autoDiscoverMissing: true }),
+        });
+        showBanner(res.message || "Synced missing game paks into Builder.", "ok");
+        smNotice(res.message || "Synced game paks");
+        await refreshAll();
+      } catch (err) {
+        showBanner(err.message || String(err), "err");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // Settings Menu WebView2 lifecycle messages
+    window.chrome?.webview?.addEventListener("message", (ev) => {
+      const msg = String(ev?.data || "");
+      if (msg === "rsdwbuilder:show") refreshAll();
+      else if (msg === "rsdwbuilder:request-close") closePage();
+    });
+    window.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") closePage();
+    });
+
+    refreshAll();
+    setInterval(() => { if (!document.hidden) refreshAll(); }, 5000);
+  </script>
+</body>
+</html>

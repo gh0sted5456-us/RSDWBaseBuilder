@@ -1,0 +1,11 @@
+{
+  "name": "RSDW Base Builder Live Bridge",
+  "version": "2.9.0",
+  "bridgeType": "native_dll",
+  "port": 47835,
+  "companionApiDefaultPort": 47832,
+  "settingsMenuCompatible": true,
+  "settingsMenuPinGate": true,
+  "settingsMenuAppUrl": "http://127.0.0.1:47835/app",
+  "description": "Zero-polling native C++ UE4SS HTTP bridge with embedded Settings Menu (F6) companion web app, server authority/admin PIN gating, C ABI exports, and Companion API v1 proxy."
+}

@@ -22,6 +22,7 @@ export function createInstanceStore({root,templateForTarget,matrixForPlacement,i
       const mesh=new THREE.InstancedMesh(d.geometry,d.material,capacity);
       mesh.name=`${batch.target.asset_stem||batch.target.target_id} Instances ${i+1}`;
       mesh.count=batch.rows.length;mesh.frustumCulled=batch.spatial;
+      if([d.material].flat().some(m=>m?.transparent))mesh.renderOrder=2;
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);mesh.userData.instanceBatchKey=batch.key;
       if(previous[i])mesh.instanceMatrix.array.set(previous[i].instanceMatrix.array.subarray(0,batch.rows.length*16));
       if(legacy)root.add(mesh);prepareMesh(mesh);return mesh;
@@ -121,6 +122,7 @@ export function createInstanceStore({root,templateForTarget,matrixForPlacement,i
         const capacity=Math.max(count,render?.capacity*2||0,8);
         const meshes=visible[0].template.descriptors.map(d=>{
           const m=new THREE.InstancedMesh(d.geometry,d.material,capacity);m.frustumCulled=false;
+          if([d.material].flat().some(mat=>mat?.transparent))m.renderOrder=2;
           m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);m.name="Visible authored instances";
           prepareMesh(m);root.add(m);return m;
         });render={meshes,capacity,signature:null,depth:[]};renders.set(key,render);

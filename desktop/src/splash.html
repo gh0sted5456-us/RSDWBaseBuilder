@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>RSDW Base Builder</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 520px;
+    height: 332px;
+    overflow: hidden;
+    background: transparent;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
+  }
+  .splash-card {
+    position: relative;
+    width: 504px;
+    height: 316px;
+    margin: 8px;
+    border-radius: 12px;
+    background: #111317;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    box-shadow: 0 20px 48px rgba(0, 0, 0, 0.68);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 24px 28px 22px;
+    overflow: hidden;
+  }
+  .splash-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .splash-eyebrow {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: #8b94a4;
+  }
+  .splash-version {
+    font-size: 11px;
+    font-weight: 500;
+    color: #7c8596;
+    font-variant-numeric: tabular-nums;
+  }
+  .splash-center {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 10px;
+    margin: 2px 0;
+  }
+  .splash-icon {
+    width: 82px;
+    height: 82px;
+    border-radius: 16px;
+    display: block;
+    object-fit: contain;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+  .splash-title {
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    color: #eef1f6;
+  }
+  .splash-sub {
+    margin-top: 2px;
+    font-size: 12px;
+    color: #8892a2;
+  }
+  .splash-footer {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .splash-status-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: #8b94a4;
+  }
+  .splash-pct {
+    font-variant-numeric: tabular-nums;
+    color: #c7ceda;
+    font-weight: 500;
+  }
+  .splash-track {
+    width: 100%;
+    height: 2px;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+  .splash-fill {
+    height: 100%;
+    width: 14%;
+    border-radius: 2px;
+    background: #d2b274;
+    transition: width 220ms ease-out;
+  }
+  .splash-enter-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-top: 4px;
+    min-height: 34px;
+  }
+  .splash-enter-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    height: 32px;
+    padding: 0 18px;
+    border-radius: 7px;
+    border: 1px solid rgba(210, 178, 116, 0.55);
+    background: rgba(210, 178, 116, 0.14);
+    color: #f4e3bd;
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(3px);
+    transition: opacity 180ms ease, transform 180ms ease, background 140ms ease, border-color 140ms ease;
+  }
+  .splash-enter-btn.is-ready {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0);
+  }
+  .splash-enter-btn:hover {
+    background: rgba(210, 178, 116, 0.24);
+    border-color: rgba(210, 178, 116, 0.8);
+  }
+  .splash-kbd {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(0, 0, 0, 0.35);
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #e6ecf5;
+  }
+</style>
+</head>
+<body>
+  <div class="splash-card" id="splash-card">
+    <div class="splash-top">
+      <span class="splash-eyebrow">RuneScape: Dragonwilds</span>
+      <span id="splash-version" class="splash-version">v1.0.0</span>
+    </div>
+    <div class="splash-center">
+      <img class="splash-icon" src="./logo.png" alt="RSDW Base Builder" />
+      <div>
+        <div class="splash-title">RSDW Base Builder</div>
+        <div class="splash-sub">Community Offline Studio &amp; World Placement</div>
+      </div>
+    </div>
+    <div class="splash-footer">
+      <div class="splash-status-row">
+        <span id="splash-status">Initializing studio...</span>
+        <span id="splash-pct" class="splash-pct">14%</span>
+      </div>
+      <div class="splash-track">
+        <div id="splash-fill" class="splash-fill"></div>
+      </div>
+      <div class="splash-enter-row">
+        <button id="splash-enter-btn" class="splash-enter-btn" type="button">
+          <span>Press Enter to Continue</span>
+          <span class="splash-kbd">Enter</span>
+        </button>
+      </div>
+    </div>
+  </div>
+  <script>
+    let splashReady = false;
+    let entered = false;
+
+    function triggerEnter() {
+      if (!splashReady || entered) return;
+      entered = true;
+      if (window.rsdwSplash && typeof window.rsdwSplash.enter === "function") {
+        window.rsdwSplash.enter();
+      }
+    }
+
+    window.__setSplashStatus = function (text, pct, version) {
+      if (text) document.getElementById("splash-status").textContent = text;
+      if (typeof pct === "number") {
+        const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+        document.getElementById("splash-fill").style.width = clamped + "%";
+        document.getElementById("splash-pct").textContent = clamped + "%";
+      }
+      if (version) document.getElementById("splash-version").textContent = "v" + version;
+    };
+
+    window.__setSplashReady = function (version) {
+      splashReady = true;
+      window.__setSplashStatus("Studio ready — press Enter to open", 100, version);
+      const btn = document.getElementById("splash-enter-btn");
+      if (btn) {
+        btn.classList.add("is-ready");
+        btn.focus();
+      }
+    };
+
+    document.getElementById("splash-enter-btn")?.addEventListener("click", triggerEnter);
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        triggerEnter();
+      }
+    });
+  </script>
+</body>
+</html>

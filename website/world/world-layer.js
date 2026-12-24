@@ -11,7 +11,10 @@ const cancelled=()=>new DOMException("World load cancelled","AbortError");
 export async function readWorldDataset(config, version) {
   const read=async path=>{const r=await fetch(new URL(path,config.root));if(!r.ok)throw Error(`${path}: HTTP ${r.status}`);return r.json();};
   const index=await read("WorldIndex.json"),shared=await read(index.shared || "WorldShared.json");
-  if(index.schema!=="RSDW.WorldIndex.v1" || shared.schema!=="RSDW.WorldShared.v1" || index.version!==version || shared.version!==version || config.version!==version)
+  const versionOk = Boolean(config.dynamicVersion)
+    ? (index.version === version && shared.version === version)
+    : (index.version === version && shared.version === version && config.version === version);
+  if(index.schema!=="RSDW.WorldIndex.v1" || shared.schema!=="RSDW.WorldShared.v1" || !versionOk)
     throw Error("World and builder dataset versions do not match");
   const spanning=await read(index.spanning);
   return {config,index,shared,spanning};

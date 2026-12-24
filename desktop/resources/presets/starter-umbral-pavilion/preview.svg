@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" width="640" height="400">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="35%" r="75%">
+      <stop offset="0%" stop-color="#e8a864" stop-opacity="0.28"/>
+      <stop offset="55%" stop-color="#141419"/>
+      <stop offset="100%" stop-color="#0a0a0e"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#e8a864"/>
+      <stop offset="100%" stop-color="#d97a48"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="rgba(255,255,255,0.035)" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="640" height="400" fill="url(#bg)"/>
+  <rect width="640" height="400" fill="url(#grid)"/>
+  <g transform="translate(320, 175)" stroke="url(#gold)" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M-120,-24 Q0,-92 120,-24 Z" fill="rgba(232,168,100,0.08)"/><line x1="-88" y1="-24" x2="-88" y2="72"/><line x1="-32" y1="-24" x2="-32" y2="72"/><line x1="32" y1="-24" x2="32" y2="72"/><line x1="88" y1="-24" x2="88" y2="72"/><rect x="-126" y="72" width="252" height="14" rx="2"/><line x1="-140" y1="86" x2="140" y2="86"/>
+  </g>
+  <line x1="36" y1="322" x2="604" y2="322" stroke="rgba(227,187,114,0.22)" stroke-width="1"/>
+  <text x="36" y="352" fill="#f3eee2" font-family="Segoe UI, system-ui, sans-serif" font-size="22" font-weight="700" letter-spacing="0.3">Umbral Sands Pavilion</text>
+  <text x="36" y="376" fill="#9a9387" font-family="Segoe UI, system-ui, sans-serif" font-size="13" letter-spacing="1.4">PREPACKAGED STARTER • 12 VANILLA PIECES • TIER 4</text>
+</svg>

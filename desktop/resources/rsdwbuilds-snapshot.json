@@ -1,0 +1,2398 @@
+{
+  "schema": "RSDWBaseBuilder.RSDWBuildsSnapshot.v1",
+  "fetchedAt": "2026-12-24T03:20:24.152Z",
+  "builds": [
+    {
+      "id": "rsdwbuilds:builds:planet-endor-millennium-falcon",
+      "source": "rsdwbuilds",
+      "dataset": "builds",
+      "slug": "planet-endor-millennium-falcon",
+      "bundled": true,
+      "name": "Planet Endor - Millennium Falcon",
+      "description": "The Imperial Landing Dock from Planet Endor is heavily defended by TIE-Fighter Squadrons. But the Millennium Falcon has found a way to dock and is now free to enter with full lore accurate interior.",
+      "author": "iAmFrosty",
+      "authors": [
+        "iAmFrosty"
+      ],
+      "tags": [
+        "build",
+        "planet",
+        "endor",
+        "millennium",
+        "falcon",
+        "by-iamfrosty"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/builds/planet-endor-millennium-falcon/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/builds/planet-endor-millennium-falcon/Planet_Endor.png"
+      ],
+      "download_name": "PlanetEndor.json",
+      "download_url": "https://rsdwbuilds.com/data/builds/planet-endor-millennium-falcon/PlanetEndor.json",
+      "page_url": "https://rsdwbuilds.com/builds/?q=planet-endor-millennium-falcon",
+      "youtube": "https://youtu.be/MfA31r8aAxk",
+      "nexusmods": "",
+      "published_unix": 1779485833,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:builds:fellhollow-all-items",
+      "source": "rsdwbuilds",
+      "dataset": "builds",
+      "slug": "fellhollow-all-items",
+      "bundled": true,
+      "name": "Fellhollow All Items",
+      "description": "A Fellhollow Death Themed World.",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "build",
+        "fellhollow",
+        "all",
+        "items",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/builds/fellhollow-all-items/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/builds/fellhollow-all-items/fellhollow_all_items.webp",
+        "https://rsdwbuilds.com/data/builds/fellhollow-all-items/fellhollow_all_items_2.webp"
+      ],
+      "download_name": "Fellhollow_All_Items.json",
+      "download_url": "https://rsdwbuilds.com/data/builds/fellhollow-all-items/Fellhollow_All_Items.json",
+      "page_url": "https://rsdwbuilds.com/builds/?q=fellhollow-all-items",
+      "youtube": "https://www.youtube.com/watch?v=_PbAkVtT1dk",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/149",
+      "published_unix": 1778751980,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:builds:dowdun-all-items",
+      "source": "rsdwbuilds",
+      "dataset": "builds",
+      "slug": "dowdun-all-items",
+      "bundled": true,
+      "name": "Dowdun All Items",
+      "description": "An Official Jagex Featured Cathedral Themed World",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "build",
+        "dowdun",
+        "all",
+        "items",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/builds/dowdun-all-items/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/builds/dowdun-all-items/dowdun_all_items.webp",
+        "https://rsdwbuilds.com/data/builds/dowdun-all-items/dowdun_all_items_2.webp"
+      ],
+      "download_name": "Dowdun_All_Items.json",
+      "download_url": "https://rsdwbuilds.com/data/builds/dowdun-all-items/Dowdun_All_Items.json",
+      "page_url": "https://rsdwbuilds.com/builds/?q=dowdun-all-items",
+      "youtube": "https://www.youtube.com/watch?v=LU4-MwBti8Y",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/214",
+      "published_unix": 1778751547,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:builds:dragonkin-colosseum",
+      "source": "rsdwbuilds",
+      "dataset": "builds",
+      "slug": "dragonkin-colosseum",
+      "bundled": true,
+      "name": "Dragonkin Colosseum",
+      "description": "This is the DRAGONKIN COLOSSEUM, a Colosseum, reminiscent of the Senntisten Colosseum where RuneScape players faced off against Kerapac, the Bound.",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "build",
+        "dragonkin",
+        "colosseum",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/builds/dragonkin-colosseum/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/builds/dragonkin-colosseum/Dragonkin_Colosseum.webp",
+        "https://rsdwbuilds.com/data/builds/dragonkin-colosseum/Dragonkin_Colosseum_2.webp"
+      ],
+      "download_name": "Dragonkin_Colosseum.json",
+      "download_url": "https://rsdwbuilds.com/data/builds/dragonkin-colosseum/Dragonkin_Colosseum.json",
+      "page_url": "https://rsdwbuilds.com/builds/?q=dragonkin-colosseum",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778751547,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:builds:looter-paradise-3",
+      "source": "rsdwbuilds",
+      "dataset": "builds",
+      "slug": "looter-paradise-3",
+      "bundled": true,
+      "name": "Looter Paradise 3",
+      "description": "A building used to store items in the game.",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "build",
+        "looter",
+        "paradise",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/builds/looter-paradise-3/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/builds/looter-paradise-3/looter_paradise_3.webp",
+        "https://rsdwbuilds.com/data/builds/looter-paradise-3/looter_paradise_3_2.webp"
+      ],
+      "download_name": "Looter_Paradise_3.json",
+      "download_url": "https://rsdwbuilds.com/data/builds/looter-paradise-3/Looter_Paradise_3.json",
+      "page_url": "https://rsdwbuilds.com/builds/?q=looter-paradise-3",
+      "youtube": "",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/201",
+      "published_unix": 1778751547,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:builds:lumbridge-lite",
+      "source": "rsdwbuilds",
+      "dataset": "builds",
+      "slug": "lumbridge-lite",
+      "bundled": true,
+      "name": "Lumbridge Lite",
+      "description": "Meticulously recreated OSRS Lumbridge. Includes Lumbridge Castle (with basement), Bob’s Axes, Church, Pub, General Store, Graveyard, H.A.M. entrance, swamp shed, farms, goblin house and both bridges.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "build",
+        "lumbridge",
+        "lite",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/builds/lumbridge-lite/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/builds/lumbridge-lite/lumbridge_lite.webp",
+        "https://rsdwbuilds.com/data/builds/lumbridge-lite/lumbridge_lite_2.webp"
+      ],
+      "download_name": "Lumbridge_Lite.json",
+      "download_url": "https://rsdwbuilds.com/data/builds/lumbridge-lite/Lumbridge_Lite.json",
+      "page_url": "https://rsdwbuilds.com/builds/?q=lumbridge-lite",
+      "youtube": "",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/236",
+      "published_unix": 1778750413,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:builds:grand-exchange",
+      "source": "rsdwbuilds",
+      "dataset": "builds",
+      "slug": "grand-exchange",
+      "bundled": true,
+      "name": "Grand Exchange",
+      "description": "A trading world for progressive players, Trade your items at this central point!",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "build",
+        "grand",
+        "exchange",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/builds/grand-exchange/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/builds/grand-exchange/GrandExchange.webp",
+        "https://rsdwbuilds.com/data/builds/grand-exchange/GrandExchange_2.webp"
+      ],
+      "download_name": "Grand_Exchange.json",
+      "download_url": "https://rsdwbuilds.com/data/builds/grand-exchange/Grand_Exchange.json",
+      "page_url": "https://rsdwbuilds.com/builds/?q=grand-exchange",
+      "youtube": "",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/199",
+      "published_unix": 1778149755,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    }
+  ],
+  "prefabs": [
+    {
+      "id": "rsdwbuilds:prefabs:iron-dresser",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "iron-dresser",
+      "bundled": true,
+      "name": "Iron Dresser",
+      "description": "A triple stacked Iron Chest dresser for cleaner stacking organization.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "iron",
+        "dresser",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/iron-dresser/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/iron-dresser/Iron_Dresser.png"
+      ],
+      "download_name": "Iron_Dresser.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/iron-dresser/Iron_Dresser.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=iron-dresser",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1783371615,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:osrs-decorative-cape-rack",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "osrs-decorative-cape-rack",
+      "bundled": true,
+      "name": "OSRS Decorative Cape Rack",
+      "description": "A non-functional decoration-only cape rack designed after the decorative cape rack found in OSRS in various locations including Draynor Manor.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "osrs",
+        "decorative",
+        "cape",
+        "rack",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/osrs-decorative-cape-rack/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/osrs-decorative-cape-rack/OSRS_Decorative_Cape_Rack.png"
+      ],
+      "download_name": "OSRS_Decorative_Cape_Rack.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/osrs-decorative-cape-rack/OSRS_Decorative_Cape_Rack.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=osrs-decorative-cape-rack",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1783371615,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:osrs-grandfather-clock",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "osrs-grandfather-clock",
+      "bundled": true,
+      "name": "OSRS Grandfather Clock",
+      "description": "A grandfather clock. This can be found in locations of OSRS including Draynor Manor, Lumbridge Village, and others.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "osrs",
+        "grandfather",
+        "clock",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/osrs-grandfather-clock/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/osrs-grandfather-clock/Grandfather_Clock.png"
+      ],
+      "download_name": "OSRS_Grandfather_Clock.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/osrs-grandfather-clock/OSRS_Grandfather_Clock.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=osrs-grandfather-clock",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1783371615,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:osrs-triple-wall-mounted-torch",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "osrs-triple-wall-mounted-torch",
+      "bundled": true,
+      "name": "OSRS Triple Wall Mounted Torch",
+      "description": "A triple wall-mounted torch. This can be found in locations of OSRS including Draynor Manor.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "osrs",
+        "triple",
+        "wall",
+        "mounted",
+        "torch",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/osrs-triple-wall-mounted-torch/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/osrs-triple-wall-mounted-torch/Triple_Wall_Mount_Torch.png"
+      ],
+      "download_name": "Triple_Wall_Mount_Torch.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/osrs-triple-wall-mounted-torch/Triple_Wall_Mount_Torch.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=osrs-triple-wall-mounted-torch",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1783371615,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:osrs-triple-torch-stand",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "osrs-triple-torch-stand",
+      "bundled": true,
+      "name": "OSRS Triple Torch Stand",
+      "description": "A triple torch which matches a candlestick with 3 heads from OSRS.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "osrs",
+        "triple",
+        "torch",
+        "stand",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/osrs-triple-torch-stand/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/osrs-triple-torch-stand/Screenshot_2026-07-03_070913.png"
+      ],
+      "download_name": "Triple_Wood_Torch_Stand.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/osrs-triple-torch-stand/Triple_Wood_Torch_Stand.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=osrs-triple-torch-stand",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1783080707,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:osrs-medium-table-with-tablecloth",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "osrs-medium-table-with-tablecloth",
+      "bundled": true,
+      "name": "OSRS Medium Table With Tablecloth",
+      "description": "A medium floor-size table with a table cloth, found in various spaces in OSRS such as Draynor Manor",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "osrs",
+        "medium",
+        "table",
+        "tablecloth",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/osrs-medium-table-with-tablecloth/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/osrs-medium-table-with-tablecloth/Screenshot_2026-07-03_004016.png"
+      ],
+      "download_name": "OSRS_Medium_Table_With_Tablecloth.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/osrs-medium-table-with-tablecloth/OSRS_Medium_Table_With_Tablecloth.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=osrs-medium-table-with-tablecloth",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1783057390,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:osrs-spooky-cabinet",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "osrs-spooky-cabinet",
+      "bundled": true,
+      "name": "OSRS Spooky Cabinet",
+      "description": "A spooky cabinet from OSRS found in Draynor manor and witch houses.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "osrs",
+        "spooky",
+        "cabinet",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/osrs-spooky-cabinet/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/osrs-spooky-cabinet/Screenshot_2026-07-02_234858.png"
+      ],
+      "download_name": "OSRS_Spooky_Cabinet.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/osrs-spooky-cabinet/OSRS_Spooky_Cabinet.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=osrs-spooky-cabinet",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1783054730,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:osrs-oak-bed",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "osrs-oak-bed",
+      "bundled": true,
+      "name": "OSRS Oak Bed",
+      "description": "A simple larger OSRS Oak Bed designed to match the OSRS large beds. This build model only uses standard build pieces to allow bed functionality without dropped item interference.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "osrs",
+        "oak",
+        "bed",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/osrs-oak-bed/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/osrs-oak-bed/Screenshot_2026-07-01_133656.png"
+      ],
+      "download_name": "OSRS_Bed.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/osrs-oak-bed/OSRS_Bed.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=osrs-oak-bed",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1782931161,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:simple-oak-bed",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "simple-oak-bed",
+      "bundled": true,
+      "name": "Simple Oak Bed",
+      "description": "A simple, larger, oak bed.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "simple",
+        "oak",
+        "bed",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/simple-oak-bed/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/simple-oak-bed/Screenshot_2026-07-01_133502.png"
+      ],
+      "download_name": "Simple_Oak_Bed.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/simple-oak-bed/Simple_Oak_Bed.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=simple-oak-bed",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1782930992,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:gilded-torch",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "gilded-torch",
+      "bundled": true,
+      "name": "Gilded Torch",
+      "description": "A gilded torch.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "gilded",
+        "torch",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/gilded-torch/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/gilded-torch/Screenshot_2026-07-01_120351.png"
+      ],
+      "download_name": "Gilded_Torch.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/gilded-torch/Gilded_Torch.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=gilded-torch",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1782925597,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:osrs-fountain-2",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "osrs-fountain-2",
+      "bundled": true,
+      "name": "OSRS Fountain 2",
+      "description": "An alternate OSRS Fountain Model. This utilizes a different item for the water to give pickup range a smaller radius where impactful.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "osrs",
+        "fountain",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/osrs-fountain-2/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/osrs-fountain-2/Screenshot_2026-07-01_092628.png"
+      ],
+      "download_name": "OSRS_Fountain.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/osrs-fountain-2/OSRS_Fountain.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=osrs-fountain-2",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1782920643,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:osrs-fountain",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "osrs-fountain",
+      "bundled": true,
+      "name": "OSRS Fountain",
+      "description": "A fountain styled after the OSRS Fountain",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "osrs",
+        "fountain",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/osrs-fountain/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/osrs-fountain/Screenshot_2026-07-01_012128.png"
+      ],
+      "download_name": "OSRS_Fountain.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/osrs-fountain/OSRS_Fountain.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=osrs-fountain",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1782886954,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:hanging-iron-lantern",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "hanging-iron-lantern",
+      "bundled": true,
+      "name": "Hanging Iron Lantern",
+      "description": "A hanging iron lantern. Persists world reload.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "hanging",
+        "iron",
+        "lantern",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/hanging-iron-lantern/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/hanging-iron-lantern/Screenshot_2026-06-26_215751.png"
+      ],
+      "download_name": "Hanging_Iron_Lantern.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/hanging-iron-lantern/Hanging_Iron_Lantern.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=hanging-iron-lantern",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1782529407,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:standing-iron-lantern",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "standing-iron-lantern",
+      "bundled": true,
+      "name": "Standing Iron Lantern",
+      "description": "A standing iron lantern. Persists world reload.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "standing",
+        "iron",
+        "lantern",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/standing-iron-lantern/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/standing-iron-lantern/Screenshot_2026-06-26_215728.png"
+      ],
+      "download_name": "Standing_Iron_Lantern.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/standing-iron-lantern/Standing_Iron_Lantern.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=standing-iron-lantern",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1782529407,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:tiny-house",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "tiny-house",
+      "bundled": true,
+      "name": "Tiny House",
+      "description": "The point on the anchor indicates the direction the build will face. The build is level with the anchor. Enjoy!",
+      "author": "AZUH",
+      "authors": [
+        "AZUH"
+      ],
+      "tags": [
+        "prefab",
+        "tiny",
+        "house",
+        "by-azuh"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/tiny-house/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/tiny-house/4a540f9ae98f62b7a5a0766451819fc5.jpg"
+      ],
+      "download_name": "Azuh_Tiny_House.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/tiny-house/Azuh_Tiny_House.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=tiny-house",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1781470230,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:large-house",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "large-house",
+      "bundled": true,
+      "name": "Large House",
+      "description": "The point on the anchor indicates the direction the build will face. The build is level with the anchor. Enjoy!",
+      "author": "AZUH",
+      "authors": [
+        "AZUH"
+      ],
+      "tags": [
+        "prefab",
+        "large",
+        "house",
+        "by-azuh"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/large-house/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/large-house/ad0556471a35e9b6062a0407e47d46a5.jpg"
+      ],
+      "download_name": "Azuh_Large_House.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/large-house/Azuh_Large_House.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=large-house",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1781469802,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:medium-house",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "medium-house",
+      "bundled": true,
+      "name": "Medium House",
+      "description": "The point on the anchor indicates the direction the build will face. The build is level with the anchor. Enjoy!",
+      "author": "AZUH",
+      "authors": [
+        "AZUH"
+      ],
+      "tags": [
+        "prefab",
+        "medium",
+        "house",
+        "by-azuh"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/medium-house/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/medium-house/eaf9a37eaf1f5059a6c255c0da417ff4.jpg"
+      ],
+      "download_name": "Azuh_Medium_House.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/medium-house/Azuh_Medium_House.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=medium-house",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1781469664,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:tower-house",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "tower-house",
+      "bundled": true,
+      "name": "Tower House",
+      "description": "The point on the anchor indicates the direction the build will face. The build is level with the anchor. Enjoy!",
+      "author": "AZUH",
+      "authors": [
+        "AZUH"
+      ],
+      "tags": [
+        "prefab",
+        "tower",
+        "house",
+        "by-azuh"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/tower-house/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/tower-house/918e7c8ba2724e3c03102583fb443dde.jpg"
+      ],
+      "download_name": "Azuh_Tower_House.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/tower-house/Azuh_Tower_House.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=tower-house",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1781469085,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:spiral-staircase-with-railing-2-story",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "spiral-staircase-with-railing-2-story",
+      "bundled": true,
+      "name": "Spiral Staircase With Railing - 2 Story",
+      "description": "A spiral staircase with a railing for 2 stories. Lock anchor to middle of desired foundation for the staircase.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "spiral",
+        "staircase",
+        "railing",
+        "story",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/spiral-staircase-with-railing-2-story/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/spiral-staircase-with-railing-2-story/2_Story.png"
+      ],
+      "download_name": "Spiral_Staircase_With_Railing_2_Story.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/spiral-staircase-with-railing-2-story/Spiral_Staircase_With_Railing_2_Story.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=spiral-staircase-with-railing-2-story",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1781246112,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:spiral-staircase-with-railing-1-story",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "spiral-staircase-with-railing-1-story",
+      "bundled": true,
+      "name": "Spiral Staircase With Railing - 1 Story",
+      "description": "A spiral staircase with a railing for a single story. Lock anchor to middle of desired foundation for the staircase.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "spiral",
+        "staircase",
+        "railing",
+        "story",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/spiral-staircase-with-railing-1-story/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/spiral-staircase-with-railing-1-story/1_Story.png"
+      ],
+      "download_name": "Spiral_Staircase_With_Railing_1_Story.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/spiral-staircase-with-railing-1-story/Spiral_Staircase_With_Railing_1_Story.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=spiral-staircase-with-railing-1-story",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1781245895,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:stocked-bookshelf",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "stocked-bookshelf",
+      "bundled": true,
+      "name": "Stocked Bookshelf",
+      "description": "A bookshelf stocked with 28 books.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "stocked",
+        "bookshelf",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/stocked-bookshelf/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/stocked-bookshelf/Screenshot_2026-06-12_004259.png"
+      ],
+      "download_name": "Stocked_Bookshelf.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/stocked-bookshelf/Stocked_Bookshelf.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=stocked-bookshelf",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1781243065,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:simple-lodestone-hut",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "simple-lodestone-hut",
+      "bundled": true,
+      "name": "Simple Lodestone Hut",
+      "description": "A modest lodestone hut.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "simple",
+        "lodestone",
+        "hut",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/simple-lodestone-hut/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/simple-lodestone-hut/Lodestone_Hut.png"
+      ],
+      "download_name": "Lodestone_Hut.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/simple-lodestone-hut/Lodestone_Hut.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=simple-lodestone-hut",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1781242215,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:cliffside-home",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "cliffside-home",
+      "bundled": true,
+      "name": "Cliffside Home",
+      "description": "A cliffside home restoration of the hillside castle near the Dragonwilds Goblin Castle in Brynmoor.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "cliffside",
+        "home",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/cliffside-home/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/cliffside-home/Cliffside_Home.png"
+      ],
+      "download_name": "Cliffside_Home.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/cliffside-home/Cliffside_Home.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=cliffside-home",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1781241978,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:draynor-village",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "draynor-village",
+      "bundled": true,
+      "name": "Draynor Village",
+      "description": "Draynor Village, often shortened to Draynor, is a small village located between Falador and Lumbridge.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "draynor",
+        "village",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/draynor-village/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/draynor-village/Draynor_Village.png"
+      ],
+      "download_name": "Draynor_Village.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/draynor-village/Draynor_Village.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=draynor-village",
+      "youtube": "",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/279",
+      "published_unix": 1781237267,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:canifis",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "canifis",
+      "bundled": true,
+      "name": "Canifis",
+      "description": "Canifis, formerly known as Kharyrll, is a small town in Morytania inhabited by werewolves in human form.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "canifis",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/canifis/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/canifis/DW_Canifis.png"
+      ],
+      "download_name": "Canifis.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/canifis/Canifis.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=canifis",
+      "youtube": "",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/279",
+      "published_unix": 1781236921,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:wizards-tower",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "wizards-tower",
+      "bundled": true,
+      "name": "Wizards' Tower",
+      "description": "The Wizards' Tower was created at the same time as the founding of the Order of Wizards at the start of the Fifth Age, following the rediscovery of runecrafting.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "wizards",
+        "tower",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/wizards-tower/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/wizards-tower/DW_Wizards_Tower.png"
+      ],
+      "download_name": "Wizards_Tower.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/wizards-tower/Wizards_Tower.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=wizards-tower",
+      "youtube": "",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/279",
+      "published_unix": 1781236616,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:goblin-village",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "goblin-village",
+      "bundled": true,
+      "name": "Goblin Village",
+      "description": "Goblin Village is the main settlement of goblins in Asgarnia. The Goblin Village is ruled by two generals, General Bentnoze and General Wartface, whose differences cause the village to fall into conflict and its inhabitants to attack each other.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "goblin",
+        "village",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/goblin-village/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/goblin-village/DW_Goblin_Village.png"
+      ],
+      "download_name": "Goblin_Village.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/goblin-village/Goblin_Village.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=goblin-village",
+      "youtube": "",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/279",
+      "published_unix": 1781236343,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:falador-party-room",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "falador-party-room",
+      "bundled": true,
+      "name": "Falador Party Room",
+      "description": "The Party Room is a building in north-east Falador, primarily used by players to host drop parties.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "falador",
+        "party",
+        "room",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/falador-party-room/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/falador-party-room/Pete_s_Party_Room.png"
+      ],
+      "download_name": "Pete_s_Party_Room.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/falador-party-room/Pete_s_Party_Room.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=falador-party-room",
+      "youtube": "",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/279",
+      "published_unix": 1781236074,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:white-knights-castle",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "white-knights-castle",
+      "bundled": true,
+      "name": "White Knights' Castle",
+      "description": "The White Knights' Castle is the centre of Falador and base of the White Knights, who are a major political force in Asgarnia and loyal to Saradomin.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "white",
+        "knights",
+        "castle",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/white-knights-castle/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/white-knights-castle/White_Knights_Castle.png"
+      ],
+      "download_name": "White_Knights_Castle.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/white-knights-castle/White_Knights_Castle.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=white-knights-castle",
+      "youtube": "",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/279",
+      "published_unix": 1781235754,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:falador",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "falador",
+      "bundled": true,
+      "name": "Falador",
+      "description": "Falador is the capital city of the Kingdom of Asgarnia. It is home to the iconic White Knight's Castle, and is one of the largest and most major cities, only slightly smaller than Varrock.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "falador",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/falador/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/falador/DW_Falador.png"
+      ],
+      "download_name": "Falador.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/falador/Falador.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=falador",
+      "youtube": "",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/279",
+      "published_unix": 1781235379,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:small-size-ship",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "small-size-ship",
+      "bundled": true,
+      "name": "Small Size Ship",
+      "description": "A Small Sized Ship (300 Pieces)",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "small",
+        "size",
+        "ship",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/small-size-ship/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/small-size-ship/Screenshot_2026-06-11_220356.png"
+      ],
+      "download_name": "Small_Size_Ship.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/small-size-ship/Small_Size_Ship.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=small-size-ship",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1781233478,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:large-size-ship",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "large-size-ship",
+      "bundled": true,
+      "name": "Large Size Ship",
+      "description": "A Large Sized Ship (650 Pieces)",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "large",
+        "size",
+        "ship",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/large-size-ship/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/large-size-ship/Screenshot_2026-06-11_214736.png"
+      ],
+      "download_name": "Large_Size_Ship.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/large-size-ship/Large_Size_Ship.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=large-size-ship",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1781232541,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:port-sarim",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "port-sarim",
+      "bundled": true,
+      "name": "Port Sarim",
+      "description": "Port Sarim is a small port in south-eastern Asgarnia. The port connects to a number of other ports.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "port",
+        "sarim",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/port-sarim/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/port-sarim/Port_Sarim_Card.png"
+      ],
+      "download_name": "Port_Sarim.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/port-sarim/Port_Sarim.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=port-sarim",
+      "youtube": "",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/279",
+      "published_unix": 1781232188,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:medium-size-ship",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "medium-size-ship",
+      "bundled": true,
+      "name": "Medium Size Ship",
+      "description": "A medium sized ship (500 pieces)",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "medium",
+        "size",
+        "ship",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/medium-size-ship/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/medium-size-ship/Screenshot_2026-06-11_171131.png"
+      ],
+      "download_name": "Medium_Size_Ship.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/medium-size-ship/Medium_Size_Ship.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=medium-size-ship",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1781231288,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:hunters-lodge",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "hunters-lodge",
+      "bundled": true,
+      "name": "Hunters Lodge",
+      "description": "A Hunters Lodge",
+      "author": "FriZ",
+      "authors": [
+        "FriZ"
+      ],
+      "tags": [
+        "prefab",
+        "hunters",
+        "lodge",
+        "by-friz"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/hunters-lodge/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/hunters-lodge/HuntersLodge_01.jpg",
+        "https://rsdwbuilds.com/data/prefabs/hunters-lodge/HuntersLodge_02.jpg"
+      ],
+      "download_name": "HuntersLodge.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/hunters-lodge/HuntersLodge.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=hunters-lodge",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1780436152,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:tailor-shop",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "tailor-shop",
+      "bundled": true,
+      "name": "Tailor Shop",
+      "description": "A Tailors Shop",
+      "author": "FriZ",
+      "authors": [
+        "FriZ"
+      ],
+      "tags": [
+        "prefab",
+        "tailor",
+        "shop",
+        "by-friz"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/tailor-shop/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/tailor-shop/TailorShop_01.jpg",
+        "https://rsdwbuilds.com/data/prefabs/tailor-shop/TailorShop_02.jpg"
+      ],
+      "download_name": "TailorShop.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/tailor-shop/TailorShop.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=tailor-shop",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1780436152,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:lumbridge-bobs-axes",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "lumbridge-bobs-axes",
+      "bundled": true,
+      "name": "Lumbridge Bobs Axes",
+      "description": "Bobs Axes from Inevitance's Lumbridge Lite",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "lumbridge",
+        "bobs",
+        "axes",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/lumbridge-bobs-axes/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/lumbridge-bobs-axes/Lumbridge_Bobs_Axes.jpg",
+        "https://rsdwbuilds.com/data/prefabs/lumbridge-bobs-axes/Lumbridge_Bobs_Axes_2.jpg"
+      ],
+      "download_name": "Lumbridge_Bobs_Axes.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/lumbridge-bobs-axes/Lumbridge_Bobs_Axes.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=lumbridge-bobs-axes",
+      "youtube": "",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/236",
+      "published_unix": 1778832552,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:lumbridge-castle",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "lumbridge-castle",
+      "bundled": true,
+      "name": "Lumbridge Castle",
+      "description": "Lumbridge Castle from Inevitance's Lumbridge Lite.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "lumbridge",
+        "castle",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/lumbridge-castle/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/lumbridge-castle/lumbridge_castle.webp",
+        "https://rsdwbuilds.com/data/prefabs/lumbridge-castle/lumbridge_castle_2.webp"
+      ],
+      "download_name": "Lumbridge_Castle.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/lumbridge-castle/Lumbridge_Castle.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=lumbridge-castle",
+      "youtube": "",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/236",
+      "published_unix": 1778832552,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:lumbridge-church",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "lumbridge-church",
+      "bundled": true,
+      "name": "Lumbridge Church",
+      "description": "Lumbridge Church from Inevitance's Lumbridge Lite.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "lumbridge",
+        "church",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/lumbridge-church/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/lumbridge-church/Lumbridge_Church.jpg",
+        "https://rsdwbuilds.com/data/prefabs/lumbridge-church/lumbridge_church_2.webp"
+      ],
+      "download_name": "Lumbridge_Church.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/lumbridge-church/Lumbridge_Church.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=lumbridge-church",
+      "youtube": "",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/236",
+      "published_unix": 1778832552,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:lumbridge-farm",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "lumbridge-farm",
+      "bundled": true,
+      "name": "Lumbridge Farm",
+      "description": "Lumbridge Farm from Inevitance's Lumbridge Lite.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "lumbridge",
+        "farm",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/lumbridge-farm/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/lumbridge-farm/Lumbridge_Farm.webp",
+        "https://rsdwbuilds.com/data/prefabs/lumbridge-farm/lumbridge_farm_2.jpg"
+      ],
+      "download_name": "Lumbridge_Farm.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/lumbridge-farm/Lumbridge_Farm.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=lumbridge-farm",
+      "youtube": "",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/236",
+      "published_unix": 1778832552,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:lumbridge-general-store",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "lumbridge-general-store",
+      "bundled": true,
+      "name": "Lumbridge General Store",
+      "description": "Lumbridge General Store from Inevitance's Lumbridge Lite.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "lumbridge",
+        "general",
+        "store",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/lumbridge-general-store/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/lumbridge-general-store/Lumbridge_General_Store.jpg",
+        "https://rsdwbuilds.com/data/prefabs/lumbridge-general-store/lumbridge_general_store_2.jpg"
+      ],
+      "download_name": "Lumbridge_General_Store.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/lumbridge-general-store/Lumbridge_General_Store.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=lumbridge-general-store",
+      "youtube": "",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/236",
+      "published_unix": 1778832552,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:lumbridge-pub",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "lumbridge-pub",
+      "bundled": true,
+      "name": "Lumbridge Pub",
+      "description": "Lumbridge Pub from Inevitance's Lumbridge Lite.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "lumbridge",
+        "pub",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/lumbridge-pub/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/lumbridge-pub/Lumbridge_Pub.jpg"
+      ],
+      "download_name": "Lumbridge_Pub.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/lumbridge-pub/Lumbridge_Pub.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=lumbridge-pub",
+      "youtube": "",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/236",
+      "published_unix": 1778832552,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:lumbridge-smithing",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "lumbridge-smithing",
+      "bundled": true,
+      "name": "Lumbridge Smithing",
+      "description": "Lumbridge Smithing from Inevitance's Lumbridge Lite.",
+      "author": "Inevitance",
+      "authors": [
+        "Inevitance"
+      ],
+      "tags": [
+        "prefab",
+        "lumbridge",
+        "smithing",
+        "by-inevitance"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/lumbridge-smithing/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/lumbridge-smithing/Lumbridge_Smithing.jpg"
+      ],
+      "download_name": "Lumbridge_Smithing.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/lumbridge-smithing/Lumbridge_Smithing.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=lumbridge-smithing",
+      "youtube": "",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/236",
+      "published_unix": 1778832552,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:simple-home",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "simple-home",
+      "bundled": true,
+      "name": "Simple Home",
+      "description": "A Simple Home",
+      "author": "FriZ",
+      "authors": [
+        "FriZ"
+      ],
+      "tags": [
+        "prefab",
+        "simple",
+        "home",
+        "by-friz"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/simple-home/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/simple-home/simple_home.jpg",
+        "https://rsdwbuilds.com/data/prefabs/simple-home/simeple_home_01.jpg",
+        "https://rsdwbuilds.com/data/prefabs/simple-home/simeple_home_02.jpg"
+      ],
+      "download_name": "Simple_Home.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/simple-home/Simple_Home.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=simple-home",
+      "youtube": "",
+      "nexusmods": "",
+      "published_unix": 1778447647,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:bed-hut",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "bed-hut",
+      "bundled": true,
+      "name": "Bed Hut",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "bed",
+        "hut",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/bed-hut/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/bed-hut/bed_hut.jpg"
+      ],
+      "download_name": "Bed_Hut.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/bed-hut/Bed_Hut.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=bed-hut",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:chests-hut",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "chests-hut",
+      "bundled": true,
+      "name": "Chests Hut",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "chests",
+        "hut",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/chests-hut/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/chests-hut/chests_hut.jpg"
+      ],
+      "download_name": "Chests_Hut.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/chests-hut/Chests_Hut.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=chests-hut",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:combat-training",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "combat-training",
+      "bundled": true,
+      "name": "Combat Training",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "combat",
+        "training",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/combat-training/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/combat-training/combat_training.jpg",
+        "https://rsdwbuilds.com/data/prefabs/combat-training/combat_training_side_view.jpg"
+      ],
+      "download_name": "Combat_Training.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/combat-training/Combat_Training.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=combat-training",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:construction-hut",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "construction-hut",
+      "bundled": true,
+      "name": "Construction Hut",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "construction",
+        "hut",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/construction-hut/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/construction-hut/construction_hut.jpg",
+        "https://rsdwbuilds.com/data/prefabs/construction-hut/construction_hut_close.jpg"
+      ],
+      "download_name": "Construction_Hut.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/construction-hut/Construction_Hut.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=construction-hut",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:cooking-hut",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "cooking-hut",
+      "bundled": true,
+      "name": "Cooking Hut",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "cooking",
+        "hut",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/cooking-hut/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/cooking-hut/cooking_hut.jpg",
+        "https://rsdwbuilds.com/data/prefabs/cooking-hut/cooking_hut_side.jpg"
+      ],
+      "download_name": "Cooking_Hut.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/cooking-hut/Cooking_Hut.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=cooking-hut",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:dining-area",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "dining-area",
+      "bundled": true,
+      "name": "Dining Area",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "dining",
+        "area",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/dining-area/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/dining-area/dining_area.jpg",
+        "https://rsdwbuilds.com/data/prefabs/dining-area/dining_area_close.jpg"
+      ],
+      "download_name": "Dining_Area.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/dining-area/Dining_Area.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=dining-area",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:dragonkin-storage",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "dragonkin-storage",
+      "bundled": true,
+      "name": "Dragonkin Storage",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "dragonkin",
+        "storage",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/dragonkin-storage/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/dragonkin-storage/dragonkin_storage.jpg",
+        "https://rsdwbuilds.com/data/prefabs/dragonkin-storage/dragonkin_storage_close.jpg"
+      ],
+      "download_name": "Dragonkin_Storage.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/dragonkin-storage/Dragonkin_Storage.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=dragonkin-storage",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:fight-pit",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "fight-pit",
+      "bundled": true,
+      "name": "Fight Pit",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "fight",
+        "pit",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/fight-pit/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/fight-pit/fight_pit.jpg"
+      ],
+      "download_name": "Fight_Pit.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/fight-pit/Fight_Pit.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=fight-pit",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:fight-ring",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "fight-ring",
+      "bundled": true,
+      "name": "Fight Ring",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "fight",
+        "ring",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/fight-ring/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/fight-ring/Fight_Ring.jpg"
+      ],
+      "download_name": "Fight_Ring.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/fight-ring/Fight_Ring.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=fight-ring",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:fletching-hut",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "fletching-hut",
+      "bundled": true,
+      "name": "Fletching Hut",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "fletching",
+        "hut",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/fletching-hut/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/fletching-hut/fletching_hut.jpg",
+        "https://rsdwbuilds.com/data/prefabs/fletching-hut/fletching_hut_close.jpg"
+      ],
+      "download_name": "Fletching_Hut.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/fletching-hut/Fletching_Hut.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=fletching-hut",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:kiln-hut",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "kiln-hut",
+      "bundled": true,
+      "name": "Kiln Hut",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "kiln",
+        "hut",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/kiln-hut/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/kiln-hut/kiln_hut.jpg"
+      ],
+      "download_name": "Kiln_Hut.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/kiln-hut/Kiln_Hut.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=kiln-hut",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:lodestone-hut",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "lodestone-hut",
+      "bundled": true,
+      "name": "Lodestone Hut",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "lodestone",
+        "hut",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/lodestone-hut/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/lodestone-hut/lodestone_hut.jpg"
+      ],
+      "download_name": "Lodestone_Hut.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/lodestone-hut/Lodestone_Hut.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=lodestone-hut",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:loom-hut",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "loom-hut",
+      "bundled": true,
+      "name": "Loom Hut",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "loom",
+        "hut",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/loom-hut/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/loom-hut/loom_hut.jpg",
+        "https://rsdwbuilds.com/data/prefabs/loom-hut/loom_hut_close.jpg"
+      ],
+      "download_name": "Loom_Hut.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/loom-hut/Loom_Hut.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=loom-hut",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:manny-hut",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "manny-hut",
+      "bundled": true,
+      "name": "Manny Hut",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "manny",
+        "hut",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/manny-hut/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/manny-hut/manny_hut.jpg"
+      ],
+      "download_name": "Manny_Hut.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/manny-hut/Manny_Hut.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=manny-hut",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:mega-tower",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "mega-tower",
+      "bundled": true,
+      "name": "Mega Tower",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "mega",
+        "tower",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/mega-tower/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/mega-tower/mega_tower.jpg"
+      ],
+      "download_name": "Mega_Tower.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/mega-tower/Mega_Tower.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=mega-tower",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:mini-tower",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "mini-tower",
+      "bundled": true,
+      "name": "Mini Tower",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "mini",
+        "tower",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/mini-tower/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/mini-tower/mini_tower.jpg"
+      ],
+      "download_name": "Mini_Tower.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/mini-tower/Mini_Tower.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=mini-tower",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:ranged-training",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "ranged-training",
+      "bundled": true,
+      "name": "Ranged Training",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "ranged",
+        "training",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/ranged-training/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/ranged-training/ranged_training.jpg"
+      ],
+      "download_name": "Ranged_Training.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/ranged-training/Ranged_Training.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=ranged-training",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:runecrafting-hut",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "runecrafting-hut",
+      "bundled": true,
+      "name": "Runecrafting Hut",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "runecrafting",
+        "hut",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/runecrafting-hut/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/runecrafting-hut/runecrafting_hut.jpg"
+      ],
+      "download_name": "Runecrafting_Hut.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/runecrafting-hut/Runecrafting_Hut.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=runecrafting-hut",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:smithing-hut",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "smithing-hut",
+      "bundled": true,
+      "name": "Smithing Hut",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "smithing",
+        "hut",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/smithing-hut/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/smithing-hut/smithing_hut.jpg",
+        "https://rsdwbuilds.com/data/prefabs/smithing-hut/smithing_hut_back.jpg"
+      ],
+      "download_name": "Smithing_Hut.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/smithing-hut/Smithing_Hut.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=smithing-hut",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:tannery-hut",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "tannery-hut",
+      "bundled": true,
+      "name": "Tannery Hut",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "tannery",
+        "hut",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/tannery-hut/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/tannery-hut/tannery_hut.jpg",
+        "https://rsdwbuilds.com/data/prefabs/tannery-hut/tannery_hut_close.jpg"
+      ],
+      "download_name": "Tannery_Hut.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/tannery-hut/Tannery_Hut.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=tannery-hut",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:weapons-hut",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "weapons-hut",
+      "bundled": true,
+      "name": "Weapons Hut",
+      "description": "This is a prefab from the Dragonkin Colosseum build by Mixolution",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "weapons",
+        "hut",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/weapons-hut/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/weapons-hut/weapons_hut.jpg"
+      ],
+      "download_name": "Weapons_Hut.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/weapons-hut/Weapons_Hut.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=weapons-hut",
+      "youtube": "https://www.youtube.com/watch?v=Ks_kXseZdy8",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/123",
+      "published_unix": 1778392280,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    },
+    {
+      "id": "rsdwbuilds:prefabs:grand-exchange",
+      "source": "rsdwbuilds",
+      "dataset": "prefabs",
+      "slug": "grand-exchange",
+      "bundled": true,
+      "name": "Grand Exchange",
+      "description": "A trading world for progressive players, Trade your items at this central point!",
+      "author": "Mixolution",
+      "authors": [
+        "Mixolution"
+      ],
+      "tags": [
+        "prefab",
+        "grand",
+        "exchange",
+        "by-mixolution"
+      ],
+      "cover_url": "https://rsdwbuilds.com/data/prefabs/grand-exchange/thumbnail.webp",
+      "images": [
+        "https://rsdwbuilds.com/data/prefabs/grand-exchange/grand_exchange.webp",
+        "https://rsdwbuilds.com/data/prefabs/grand-exchange/grand_exchange_2.webp"
+      ],
+      "download_name": "Grand_Exchange.json",
+      "download_url": "https://rsdwbuilds.com/data/prefabs/grand-exchange/Grand_Exchange.json",
+      "page_url": "https://rsdwbuilds.com/prefabs/?q=grand-exchange",
+      "youtube": "",
+      "nexusmods": "https://www.nexusmods.com/runescapedragonwilds/mods/199",
+      "published_unix": 1778149755,
+      "is_modded": false,
+      "required_mods": [],
+      "stats": null
+    }
+  ]
+}

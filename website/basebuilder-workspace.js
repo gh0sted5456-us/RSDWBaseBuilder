@@ -129,7 +129,8 @@ export async function createBuilderWorkspace(host, { defaultMode = "free", world
   async function openDocument(input, { recovery = false, confirm = true } = {}) {
     if (transitioning || host.busy()) throw Error("Finish the current edit first");
     const document = validateProject(input, host.catalog);
-    if (document.dataset.catalog_sha256 !== catalogHash && !host.catalog.compatible_catalog_sha256?.includes(document.dataset.catalog_sha256))
+    const moddedDesktop = Boolean(typeof window !== "undefined" && window.rsdwDesktop?.isDesktop);
+    if (!moddedDesktop && document.dataset.catalog_sha256 !== catalogHash && !host.catalog.compatible_catalog_sha256?.includes(document.dataset.catalog_sha256))
       throw Error("Project catalog identity differs. Automatic catalog migration is not supported.");
     if (document.workspace.authoring_mode === "world" && !worldAvailable) throw Error("Open this world project in the local preview");
     if (confirm && !await confirmReplace()) return false;
@@ -183,8 +184,10 @@ export async function createBuilderWorkspace(host, { defaultMode = "free", world
     if (host.busy() || transitioning) { host.notice("Finish the current edit first"); return; }
     if (copy) { if (saving) await saving.catch(() => {}); projectId = crypto.randomUUID(); revision = 0; saveError = null; epoch++; savedEpoch = 0; }
     const document = validateProject(capture(), host.catalog);
-    host.download(document, `${host.name() || "build"}.rsdwproject.json`);
-    if (copy) await saveNow(); host.notice(copy ? "Project copy saved" : "Project downloaded");
+    const saved = await host.download(document, `${host.name() || "build"}.rsdwproject.json`);
+    if (saved?.canceled) return;
+    if (copy) await saveNow();
+    host.notice(copy ? "Project copy saved" : "Project saved");
   }
   async function recoverLegacy() {
     const issues = [];
@@ -237,6 +240,11 @@ export async function createBuilderWorkspace(host, { defaultMode = "free", world
         }
         if (!options.length) throw Error("No compatible saved revisions; source records retained");
         const preferred = options.find(o => o.recovery && o.document.project_id === latest?.current.project_id) || options[0];
+        if (window.rsdwDesktop?.isDesktop) {
+          await openDocument(preferred.document, { recovery: preferred.recovery, confirm: false });
+          window.dispatchEvent(new CustomEvent("rsdw-workspace-ready"));
+          return;
+        }
         const recover = await host.dialog({ eyebrow: "Project Recovery", title: "Restore project?", showInput: false,
           message: "Choose a saved project to continue.", confirmLabel: "Restore", cancelLabel: "New Project",
           choices: options, choiceValue: preferred.value });
@@ -251,11 +259,22 @@ export async function createBuilderWorkspace(host, { defaultMode = "free", world
     if (defaultMode === "world") await setMode("world");
     markChanged();
   }
-  function action(id, callback) { document.querySelector(id).addEventListener("click", () => Promise.resolve().then(callback).catch(noticeError)); }
-  action("#project-new", () => newProject()); action("#project-save", () => download()); action("#project-copy", () => download(true));
-  const file = document.querySelector("#project-file"); action("#project-open", () => file.click());
-  file.addEventListener("change", async () => { try { if (file.files[0]) await openDocument(JSON.parse(await file.files[0].text())); }
-    catch (error) { noticeError(error); } finally { file.value = ""; } });
+  function action(id, callback) {
+    const btn = document.querySelector(id);
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+      const details = btn.closest("details");
+      if (details) details.open = false;
+      Promise.resolve().then(callback).catch(noticeError);
+    });
+  }
+  const file = document.querySelector("#project-file");
+  if (!window.rsdwDesktop?.isDesktop) {
+    action("#project-new", () => newProject()); action("#project-save", () => download()); action("#project-copy", () => download(true));
+    action("#project-open", () => file.click());
+    file.addEventListener("change", async () => { try { if (file.files[0]) await openDocument(JSON.parse(await file.files[0].text())); }
+      catch (error) { noticeError(error); } finally { file.value = ""; } });
+  }
   for (const button of modeButtons) button.addEventListener("click", () => setMode(button.dataset.workspaceMode).catch(noticeError));
   action("#place-build-world", host.placeBuild);
   document.querySelector("#free-plane-z").addEventListener("change", event => {
@@ -275,6 +294,8 @@ export async function createBuilderWorkspace(host, { defaultMode = "free", world
     isMap: () => mode === "world" && Boolean(world?.isMap()),
     getNavigation: () => world?.getNavigation() || worldState?.navigation,
     getOverviewMetrics: () => world?.getOverviewMetrics(),
+    setSaveOverlayClusters: (clusters) => { world?.setSaveOverlayClusters?.(clusters); },
+    setWorldPaperTheme: (enabled) => { world?.setPaperTheme?.(enabled); },
     async enterLocation(...args) { if (mode !== "world") await setMode("world"); return (await ensureWorld()).enterLocation(...args); },
     async showMap(...args) { if (mode !== "world") await setMode("world"); return (await ensureWorld()).showMap(...args); },
     async returnToBuild() { if (mode !== "world") await setMode("world"); return (await ensureWorld()).returnToBuild(); },

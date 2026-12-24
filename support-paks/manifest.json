@@ -1,0 +1,39 @@
+{
+  "schema": "RSDWBaseBuilder.SupportPaks.v1",
+  "updated_at_utc": "2026-12-24T00:50:25.050Z",
+  "repository": "gh0sted5456-us/RSDWBaseBuilder",
+  "packs": [
+    {
+      "id": "builders-resource-smoothgray",
+      "kit_id": "builders-resource-smoothgray",
+      "name": "Builder's Resource — Smooth Gray Architectural Kit",
+      "shortName": "Builder's Resource (Smooth Gray)",
+      "version": "1.0.0",
+      "pieceCount": 257,
+      "categoryCount": 13,
+      "description": "257 smooth-shaded neutral clay-gray Dragonwilds architectural building templates stripped of decorative overlays, with exact cm/m measurements and BuildingSnapComponent sockets. Ready for building, carving in Prop Builder, or importing into Blender & UE 5.6.",
+      "builderZip": {
+        "fileName": "RSDW-Builders-Resource-SmoothGray.rsdwbuilder.zip",
+        "relPath": "builders-resource/RSDW-Builders-Resource-SmoothGray.rsdwbuilder.zip",
+        "sizeBytes": 4965520,
+        "sha256": "9abe37a184745b6651eb033a26b52b64753d2ddc638d7c32bbddf67b25646d9f",
+        "downloadUrl": "https://raw.githubusercontent.com/gh0sted5456-us/RSDWBaseBuilder/main/support-paks/builders-resource/RSDW-Builders-Resource-SmoothGray.rsdwbuilder.zip"
+      },
+      "modderZip": {
+        "fileName": "RSDW-Builders-Resource-SmoothGray.zip",
+        "relPath": "builders-resource/RSDW-Builders-Resource-SmoothGray.zip",
+        "sizeBytes": 10156726,
+        "sha256": "10c1131e967092b15cfeb43b8f5856792337e636954148c6890576e510879502",
+        "downloadUrl": "https://raw.githubusercontent.com/gh0sted5456-us/RSDWBaseBuilder/main/support-paks/builders-resource/RSDW-Builders-Resource-SmoothGray.zip"
+      },
+      "measurements": {
+        "fileName": "MEASUREMENTS.md",
+        "relPath": "builders-resource/MEASUREMENTS.md",
+        "sizeBytes": 52420,
+        "sha256": "7b29d062e562a45633fd4ab532d0115a09c448bfaca1a21eb2478b651921a409",
+        "rawUrl": "https://raw.githubusercontent.com/gh0sted5456-us/RSDWBaseBuilder/main/support-paks/builders-resource/MEASUREMENTS.md",
+        "webUrl": "https://github.com/gh0sted5456-us/RSDWBaseBuilder/blob/main/support-paks/builders-resource/MEASUREMENTS.md"
+      }
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" width="640" height="400">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="35%" r="75%">
+      <stop offset="0%" stop-color="#9bb8e8" stop-opacity="0.28"/>
+      <stop offset="55%" stop-color="#141419"/>
+      <stop offset="100%" stop-color="#0a0a0e"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#9bb8e8"/>
+      <stop offset="100%" stop-color="#e3bb72"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="rgba(255,255,255,0.035)" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="640" height="400" fill="url(#bg)"/>
+  <rect width="640" height="400" fill="url(#grid)"/>
+  <g transform="translate(320, 175)" stroke="url(#gold)" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M-110,86 L-110,-62 L-82,-62 L-82,-42 L-54,-42 L-54,-62 L-26,-62 L-26,-42 L26,-42 L26,-62 L54,-62 L54,-42 L82,-42 L82,-62 L110,-62 L110,86 Z" fill="rgba(155,184,232,0.06)"/><path d="M-24,86 L-24,30 A24,24 0 0,1 24,30 L24,86"/><path d="M-78,24 L-78,-4 A12,12 0 0,1 -54,-4 L-54,24 Z"/><path d="M54,24 L54,-4 A12,12 0 0,1 78,-4 L78,24 Z"/><line x1="-135" y1="86" x2="135" y2="86"/>
+  </g>
+  <line x1="36" y1="322" x2="604" y2="322" stroke="rgba(227,187,114,0.22)" stroke-width="1"/>
+  <text x="36" y="352" fill="#f3eee2" font-family="Segoe UI, system-ui, sans-serif" font-size="22" font-weight="700" letter-spacing="0.3">Fellhollow Stone Bastion</text>
+  <text x="36" y="376" fill="#9a9387" font-family="Segoe UI, system-ui, sans-serif" font-size="13" letter-spacing="1.4">PREPACKAGED STARTER • 20 VANILLA PIECES • TIER 3</text>
+</svg>

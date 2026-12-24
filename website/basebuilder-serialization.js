@@ -19,11 +19,24 @@ export function jsonTransformFromEditorState(state) {
   };
 }
 
+function extractUeModRoot(rawPath) {
+  const s = String(rawPath || "").trim();
+  if (!s) return "";
+  const sp = s.indexOf(" ");
+  const objPath = sp >= 0 ? s.slice(sp + 1).trim() : s;
+  const gameMod = objPath.match(/^(\/Game\/Mods\/[^/\s.]+)/i);
+  if (gameMod) return gameMod[1];
+  const top = objPath.match(/^(\/[^/\s.]+)/);
+  if (top && !/^\/(Game|Script|Engine)$/i.test(top[1])) return top[1];
+  return "";
+}
+
 export function serializeBuildingJson({placements, buildSchema, buildName, anchorPieceId, allocatePieceId}, generatedUnix = Math.floor(Date.now() / 1000)) {
   const pieces = [];
   const items = [];
   const actors = [];
   const usedPieceIds = new Set();
+  const requiredModsMap = new Map();
   for (const placement of placements.values()) {
     if (placement.hidden) continue;
     if (placement.target.asset_kind !== "building_piece") continue;
@@ -39,6 +52,27 @@ export function serializeBuildingJson({placements, buildSchema, buildName, ancho
     if (placement.hidden) continue;
     const target = placement.target;
     const transform = jsonTransformFromEditorState(placement.state);
+    const modRoot =
+      extractUeModRoot(target.export?.piece_data_name) ||
+      extractUeModRoot(target.export?.class_name) ||
+      extractUeModRoot(target.export?.item_asset_path) ||
+      extractUeModRoot(target.export?.class_path) ||
+      extractUeModRoot(target.export?.actor_class);
+    if (target.is_modded || modRoot) {
+      const kitKey = String(target.mod_kit_id || modRoot || "custom_mod").toLowerCase();
+      let entry = requiredModsMap.get(kitKey);
+      if (!entry) {
+        entry = {
+          kit_id: target.mod_kit_id || "",
+          kit_name: target.mod_kit_name || modRoot || kitKey,
+          ue_mount_roots: new Set(),
+          piece_count: 0,
+        };
+        requiredModsMap.set(kitKey, entry);
+      }
+      if (modRoot) entry.ue_mount_roots.add(modRoot);
+      entry.piece_count += 1;
+    }
     if (target.asset_kind === "building_piece") {
       pieces.push({
         piece_id: Number(placement.metadata.piece_id || allocatePieceId()),
@@ -87,6 +121,14 @@ export function serializeBuildingJson({placements, buildSchema, buildName, ancho
     const anchorPiece = pieces.find((piece) => Number(piece.piece_id) === Number(anchorPieceId));
     out.anchor_piece_id = Number(anchorPieceId);
     out.anchor_piece_data_index = Number(anchorPiece.piece_data_index || 0);
+  }
+  if (requiredModsMap.size > 0) {
+    out.required_mods = [...requiredModsMap.values()].map((m) => ({
+      kit_id: m.kit_id,
+      kit_name: m.kit_name,
+      ue_mount_roots: [...m.ue_mount_roots].sort(),
+      piece_count: m.piece_count,
+    }));
   }
   return out;
 }

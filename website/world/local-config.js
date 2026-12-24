@@ -1,7 +1,9 @@
-// Local prototype data only. Missing outputs must not fall back to a public dataset.
+// Offline World Map dataset served dynamically by the desktop studio server
+// (includes official Ashenfall + Dowdun Underground maps plus auto-discovered modded regions).
 export const LOCAL_WORLD = Object.freeze({
-  version: "1.0.0.5",
-  sectionId: "x3_y1",
-  root: new URL("../../_build/world-region/1.0.0.5/whole-world/", import.meta.url),
-  models: new URL("../../../RSDWModel/1.0.0.5/WebAssets/", import.meta.url),
+  version: "dynamic",
+  dynamicVersion: true,
+  sectionId: "bramblemead-valley",
+  root: new URL("/api/world-map/", typeof location !== "undefined" ? location.origin : "http://127.0.0.1/"),
+  models: new URL("/upstream/models/", typeof location !== "undefined" ? location.origin : "http://127.0.0.1/"),
 });

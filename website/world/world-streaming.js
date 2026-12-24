@@ -9,17 +9,21 @@ export function distanceToSection(point, row) {
   return Math.hypot(...[0,1].map(i=>Math.max(row.bounds_cm.min[i]-point[i],0,point[i]-row.bounds_cm.max[i])));
 }
 export function sectionFocus(row, overview=[]) {
+  if (Array.isArray(row?.focus_cm) && row.focus_cm.length >= 3) {
+    return [...row.focus_cm];
+  }
   const b=row.content_bounds_cm || row.bounds_cm;
   const center=b.min.map((v,i)=>(v+b.max[i])/2);
   for(let i=0;i<2;i++)center[i]=Math.max(row.bounds_cm.min[i],Math.min(row.bounds_cm.max[i],center[i]));
   const tiles=overview.filter(t=>intersectsXY(row.bounds_cm,{min:t.bounds[0],max:t.bounds[1]}))
-    .filter(t=>row.biome==="Caves" || row.biome==="Sand Vaults" || !/Cave|Sand_Vault/i.test(t.material));
+    .filter(t=>row.biome==="Caves" || row.biome==="Sand Vaults" || !/Cave|Sand_Vault/i.test(String(t.material || "")));
   if(row.terrain && tiles.length) {
     const cell=row.bounds_cm.min.map((v,i)=>(v+row.bounds_cm.max[i])/2);
     const point=t=>[0,1].map(i=>(Math.max(t.bounds[0][i],row.bounds_cm.min[i])+Math.min(t.bounds[1][i],row.bounds_cm.max[i]))/2);
-    const name=row.biome.replace(/\W/g,"").toLowerCase(),match=t=>t.material.replace(/\W/g,"").toLowerCase().includes(name);
+    const name=String(row.biome || "").replace(/\W/g,"").toLowerCase(),match=t=>String(t.material || "").replace(/\W/g,"").toLowerCase().includes(name);
     tiles.sort((a,b)=>Number(match(b))-Number(match(a)) || Math.hypot(...point(a).map((v,i)=>v-cell[i]))-Math.hypot(...point(b).map((v,i)=>v-cell[i])));
-    const tile=tiles[0];center.splice(0,2,...point(tile));center[2]=tile.height_max_cm;
+    const tile=tiles[0];center.splice(0,2,...point(tile));
+    if (Number.isFinite(tile.height_max_cm)) center[2]=tile.height_max_cm;
   }
   return center;
 }

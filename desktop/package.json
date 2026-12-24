@@ -1,0 +1,199 @@
+{
+  "name": "rsdw-base-builder-offline",
+  "version": "1.0.0",
+  "description": "Offline desktop editor for RuneScape: Dragonwilds with custom modded building kit extraction, diffing, and export.",
+  "main": "src/main.js",
+  "private": true,
+  "author": "gh0sted5456-us",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gh0sted5456-us/RSDWBaseBuilder.git"
+  },
+  "scripts": {
+    "sync-vendor": "node scripts/sync-vendor.mjs",
+    "start": "npm run sync-vendor && electron .",
+    "dev": "npm run sync-vendor && electron . --dev",
+    "test": "node --test tests/*.test.mjs",
+    "build:extractor": "node scripts/build-extractor.mjs",
+    "dist": "npm run sync-vendor && electron-builder --win --publish never",
+    "dist:win": "npm run sync-vendor && electron-builder --win --publish never",
+    "dist:linux": "npm run sync-vendor && electron-builder --linux --publish never",
+    "dist:mac": "npm run sync-vendor && electron-builder --mac --publish never",
+    "dist:publish": "npm run sync-vendor && electron-builder --publish always"
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.16",
+    "electron-updater": "^6.6.2",
+    "three": "0.184.0"
+  },
+  "devDependencies": {
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.gh0sted5456.rsdwbasebuilder",
+    "productName": "RSDW Base Builder",
+    "copyright": "RSDW Base Builder Community Fork",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build-resources"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../website",
+        "to": "website",
+        "filter": [
+          "**/*",
+          "!**/*.map"
+        ]
+      },
+      {
+        "from": "bin/extractor",
+        "to": "extractor",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "resources/usmap",
+        "to": "usmap",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "mcp",
+        "to": "mcp",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "resources/ue4ss-mod",
+        "to": "ue4ss-mod",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "resources/bridge-pak",
+        "to": "bridge-pak",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "resources/presets",
+        "to": "presets",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "resources/rsdwbuilds-snapshot.json",
+        "to": "rsdwbuilds-snapshot.json"
+      },
+      {
+        "from": "../support-paks",
+        "to": "support-paks",
+        "filter": [
+          "manifest.json",
+          "**/*.md"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build-resources/icon.ico"
+    },
+    "nsis": {
+      "artifactName": "RSDW-Base-Builder-Setup-${version}.${ext}",
+      "license": "build/LICENSE.txt",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "RSDW Base Builder",
+      "installerIcon": "build-resources/icon.ico",
+      "uninstallerIcon": "build-resources/icon.ico",
+      "installerHeaderIcon": "build-resources/icon.ico",
+      "include": "build/installer.nsh"
+    },
+    "portable": {
+      "artifactName": "RSDW-Base-Builder-Portable-${version}.${ext}"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build-resources/icon.png",
+      "category": "Game;Graphics;Development",
+      "maintainer": "RSDW Base Builder Community <gh0sted5456-us@users.noreply.github.com>",
+      "artifactName": "RSDW-Base-Builder-Linux-${version}-${arch}.${ext}"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build-resources/icon.png",
+      "category": "public.app-category.developer-tools",
+      "artifactName": "RSDW-Base-Builder-macOS-${version}-${arch}.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "gh0sted5456-us",
+        "repo": "RSDWBaseBuilder",
+        "releaseType": "release"
+      }
+    ]
+  }
+}

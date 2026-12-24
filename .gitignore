@@ -10,3 +10,18 @@ __pycache__/
 
 *.blend1
 *.blend2
+
+desktop/node_modules/
+desktop/dist/
+desktop/bin/
+desktop/resources/extractor/
+desktop/resources/usmap/*.usmap
+tools/ModExtractor/**/bin/
+tools/ModExtractor/**/obj/
+tools/ModExtractor/_cue4parse/
+tools/BridgeDll/build/
+tools/BridgePak/Saved/
+tools/BridgePak/Intermediate/
+tools/BridgePak/DerivedDataCache/
+/builders-resource/
+

@@ -1,0 +1,25 @@
+{
+  "schema": "RSDWBaseBuilder.Preset.v1",
+  "id": "starter-brynmoor-cottage",
+  "name": "Brynmoor Timber Cottage",
+  "description": "Cozy Tier-1 Brynmoor starter home with 2×2 foundations, windowed timber walls, loft deck, and hipped thatch roof. 100% vanilla — ready to push into any world.",
+  "author": "RSDW Base Builder",
+  "version": "1.0.0",
+  "tags": [
+    "Starter",
+    "Vanilla",
+    "Tier 1",
+    "Cottage"
+  ],
+  "created_at_utc": "2026-12-22T00:00:00.000Z",
+  "updated_at_utc": "2026-12-22T00:00:00.000Z",
+  "stats": {
+    "total_pieces": 20,
+    "building_pieces": 20,
+    "items": 0,
+    "actors": 0,
+    "vanilla_count": 20,
+    "modded_count": 0
+  },
+  "required_mods": []
+}

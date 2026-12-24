@@ -10,13 +10,31 @@
   <link rel="icon" type="image/png" sizes="16x16" href="./shared/assets/favicon_io/favicon-16x16.png" />
   <link rel="icon" href="./shared/assets/favicon_io/favicon.ico" />
   <link rel="manifest" href="./shared/assets/favicon_io/site.webmanifest" />
-  <link rel="preload" href="https://fonts.gstatic.com/s/sofiasans/v20/Yq6T-LCVXSLy9uPBwlATrORKkzApcb8.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="./vendor/fonts/sofia-sans.woff2" as="font" type="font/woff2" crossorigin />
+  <script>
+    (function () {
+      try {
+        if (window.rsdwDesktop && window.rsdwDesktop.isDesktop) {
+          var root = document.documentElement;
+          root.classList.add("is-desktop", "is-desktop-booting");
+          var savedTheme = localStorage.getItem("rsdw_desktop_theme_v1");
+          var savedFamily = localStorage.getItem("rsdw_desktop_theme_family_v1");
+          root.dataset.theme = (savedTheme === "dark" || savedTheme === "light" || savedTheme === "glass") ? savedTheme : "glass";
+          root.dataset.themeFamily = (savedFamily === "architect") ? "architect" : "standard";
+          if (localStorage.getItem("rsdw_desktop_rail_collapsed_v1") === "1") {
+            root.classList.add("is-rail-collapsed");
+          }
+        }
+      } catch (_) {}
+    })();
+  </script>
   <link rel="stylesheet" href="./basebuilder.css" />
+  <link rel="stylesheet" href="./basebuilder-desktop.css" />
   <script type="importmap">
     {
       "imports": {
-        "three": "https://unpkg.com/three@0.184.0/build/three.module.js",
-        "three/addons/": "https://unpkg.com/three@0.184.0/examples/jsm/"
+        "three": "./vendor/three/build/three.module.js",
+        "three/addons/": "./vendor/three/examples/jsm/"
       }
     }
   </script>
@@ -47,7 +65,7 @@
           <a href="https://discord.gg/hPJfrZxPss" target="_blank" rel="noopener noreferrer" role="menuitem">Creative &amp; Sharing</a>
         </div>
       </div>
-      <a class="rsdw-iconbtn" href="https://github.com/RSDWArchive/RSDWBaseBuilder" target="_blank" rel="noopener noreferrer" aria-label="Open GitHub repository" title="GitHub">
+      <a class="rsdw-iconbtn" href="https://github.com/gh0sted5456-us/RSDWBaseBuilder" target="_blank" rel="noopener noreferrer" aria-label="Open GitHub repository" title="GitHub">
         <img src="./shared/assets/github.svg" alt="" />
       </a>
       <div class="rsdw-menu">
@@ -79,6 +97,13 @@
         <button type="button" class="is-active" data-kind="building_piece">Pieces</button>
         <button type="button" data-kind="item">Items</button>
         <button type="button" data-kind="bp">BP</button>
+      </div>
+      <div id="mod-filter-bar" class="mod-filter-bar" hidden>
+        <label class="mod-filter-toggle">
+          <input id="mod-only-checkbox" type="checkbox" />
+          <span>Modded Only</span>
+        </label>
+        <button id="sidebar-open-mod-manager" class="mod-filter-btn" type="button">+ Import Mod Kit</button>
       </div>
 
       <section class="asset-column-section favorites-panel" aria-label="Favorite assets">
@@ -137,26 +162,47 @@
         <details class="project-menu">
           <summary>Project</summary>
           <div class="project-menu-actions">
-            <button id="project-new" type="button">New Project</button>
-            <button id="project-open" type="button">Open Project</button>
-            <button id="project-save" type="button">Save Project</button>
-            <button id="project-copy" type="button">Save Copy</button>
+            <button id="project-new" type="button">New Project…</button>
+            <button id="project-open" type="button">Open / Import Project…</button>
+            <button id="project-save" type="button">Save Project (Ctrl+S)</button>
+            <button id="project-copy" type="button">Save Copy to Projects</button>
+            <button id="project-export-file" type="button">Export Project (.rsdwproject.json)…</button>
+            <button id="project-export-build" type="button">Export Build JSON (.json)…</button>
           </div>
         </details>
         <input id="project-file" type="file" accept=".json,application/json" hidden />
-        <label id="free-plane-field">Plane Z <input id="free-plane-z" type="number" step="10" value="0" aria-label="Free Build plane height in centimeters" /></label>
+        <label id="free-plane-field">Plane Z
+          <button id="free-plane-down" type="button" class="rsdw-plane-step" title="Lower build plane by 1 floor (-300cm / PageDown)">−</button>
+          <input id="free-plane-z" type="number" step="10" value="0" aria-label="Free Build plane height in centimeters" />
+          <button id="free-plane-up" type="button" class="rsdw-plane-step" title="Raise build plane by 1 floor (+300cm / PageUp)">+</button>
+        </label>
+        <div id="build-space-field" class="rsdw-build-space-field" title="Expand horizontal & vertical Free Build workspace">
+          <span>Space</span>
+          <select id="build-space-select" aria-label="Build space size in meters">
+            <option value="120" selected>120m</option>
+            <option value="240">240m</option>
+            <option value="480">480m</option>
+            <option value="960">960m</option>
+            <option value="2000">2000m</option>
+            <option value="4000">4000m</option>
+          </select>
+          <button id="build-space-expand" type="button" title="Double the current build space grid &amp; camera range">+ Expand</button>
+        </div>
         <button id="place-build-world" type="button" hidden>Place Build in World</button>
         <span id="project-save-status" role="status">Unsaved</span>
       <div id="world-workspace" class="world-workspace" hidden>
         <button id="world-map" type="button">World Map</button>
         <button id="world-return-build" type="button">Return to Build</button>
-        <select id="world-area" aria-label="World area"><option value="all">All Areas</option></select>
+        <select id="world-area" aria-label="World realm or area"><option value="all">All Areas</option></select>
+        <select id="world-subregion-select" aria-label="Subregion for zoom or placement"><option value="">All Subregions</option></select>
+        <button id="world-zoom-subregion" type="button" title="Zoom World Map tightly into selected subregion">Zoom Subregion</button>
+        <button id="world-enter-subregion" class="rsdw-btn rsdw-btn--primary" type="button" title="Enter Real-Time 3D Zone View to build &amp; place on the terrain">Enter 3D Zone</button>
         <details class="project-menu world-location-menu">
           <summary>Locations</summary>
           <div class="project-menu-actions">
             <input id="world-search" type="search" placeholder="Find location" aria-label="Find location" />
             <select id="world-section-select" size="7" aria-label="World section"></select>
-            <button id="world-load-section" type="button">Build Here</button>
+            <button id="world-load-section" class="rsdw-btn rsdw-btn--primary" type="button">Enter 3D Zone</button>
           </div>
         </details>
         <details class="project-menu world-advanced-menu">
@@ -177,6 +223,14 @@
             <label><input type="checkbox" data-world-layer="scenery" checked /> Scenery</label>
           </div>
         </details>
+        <div class="ws-toolbar-group" title="Load & inspect buildings directly from a local or dedicated-server .sav world save">
+          <label class="ws-toolbar-check"><input id="ws-load-toggle" type="checkbox" /> Save Buildings</label>
+          <select id="ws-save-select" aria-label="World Save (.sav)"><option value="">Scanning saves…</option></select>
+          <button id="ws-refresh-btn" type="button" title="Refresh buildings from selected .sav file">↻</button>
+          <button id="ws-browse-btn" type="button" title="Browse for any offline or online/dedicated-server .sav file">Browse .sav</button>
+          <label class="ws-toolbar-check ws-toolbar-check--edit" title="World Edit Mode: straight-up remove highlighted buildings or bases from the .sav world save"><input id="ws-edit-mode-toggle" type="checkbox" /> World Edit Mode</label>
+        </div>
+        <span id="world-cursor-coords" class="world-cursor-coords" title="Live UE world coordinates under cursor"></span>
         <span id="world-load-status" role="status">World unloaded</span>
       </div>
       </div>
@@ -234,32 +288,36 @@
                 </div>
                 <div id="selection-hotkeys" class="viewport-hotkey-stack viewport-hotkey-stack--selection viewport-hotkey-panel" aria-hidden="true" hidden>
                     <div class="viewport-hotkey-chip">
+                        <img src="./shared/assets/Keyboard/T_Keys-Standard-F.png" alt="" draggable="false" />
+                        <span>Flip 180</span>
+                    </div>
+                    <div class="viewport-hotkey-chip">
                         <img src="./shared/assets/Keyboard/T_Keys-Standard-Q.png" alt="" draggable="false" />
-                        <span>Snap Selected</span>
-                    </div>
-                    <div class="viewport-hotkey-chip">
-                        <img src="./shared/assets/Keyboard/T_Keys-Standard-E.png" alt="" draggable="false" />
-                        <span>Fast Duplicate</span>
-                    </div>
-                    <div class="viewport-hotkey-chip">
-                        <img src="./shared/assets/Keyboard/T_Keys-Standard-D.png" alt="" draggable="false" />
-                        <span>Directional Duplicate</span>
+                        <span>Snap</span>
                     </div>
                     <div class="viewport-hotkey-chip">
                         <span class="viewport-hotkey-icons">
-                            <img src="./shared/assets/Keyboard/T_Keys-Special-Shift.png" alt="" draggable="false" />
+                            <img src="./shared/assets/Keyboard/T_Keys-Special-Ctrl.png" alt="" draggable="false" />
                             <span class="viewport-hotkey-plus">+</span>
-                            <img src="./shared/assets/Keyboard/T_Keys-Standard-D.png" alt="" draggable="false" />
+                            <img src="./shared/assets/Keyboard/T_Keys-Standard-C.png" alt="" draggable="false" />
                         </span>
-                        <span>Duplicate</span>
+                        <span>Copy</span>
+                    </div>
+                    <div class="viewport-hotkey-chip">
+                        <span class="viewport-hotkey-icons">
+                            <img src="./shared/assets/Keyboard/T_Keys-Special-Ctrl.png" alt="" draggable="false" />
+                            <span class="viewport-hotkey-plus">+</span>
+                            <img src="./shared/assets/Keyboard/T_Keys-Standard-V.png" alt="" draggable="false" />
+                        </span>
+                        <span>Paste</span>
+                    </div>
+                    <div class="viewport-hotkey-chip">
+                        <img src="./shared/assets/Keyboard/T_Keys-Standard-M.png" alt="" draggable="false" />
+                        <span>Multi-Select</span>
                     </div>
                     <div class="viewport-hotkey-chip">
                         <img src="./shared/assets/Keyboard/T_Keys-Standard-X.png" alt="" draggable="false" />
                         <span>Delete</span>
-                    </div>
-                    <div class="viewport-hotkey-chip">
-                        <img src="./shared/assets/Keyboard/T_Keys-Standard-H.png" alt="" draggable="false" />
-                        <span>Hide / Show</span>
                     </div>
                 </div>
                 <div id="preview-hotkeys" class="viewport-hotkey-stack viewport-hotkey-stack--preview viewport-hotkey-panel" aria-hidden="true" hidden>
@@ -306,7 +364,7 @@
                         <span>Rotate Gizmo</span>
                     </div>
                     <div class="viewport-hotkey-chip">
-                        <img src="./shared/assets/Keyboard/T_Keys-Standard-S.png" alt="" draggable="false" />
+                        <img src="./shared/assets/Keyboard/T_Keys-Standard-Y.png" alt="" draggable="false" />
                         <span>Scale Gizmo</span>
                     </div>
                 </div>

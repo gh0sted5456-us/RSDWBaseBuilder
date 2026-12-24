@@ -1,0 +1,3759 @@
+// ============================================================================
+// RSDWBuilderBridge — Zero-Polling Native C++ UE4SS Bridge DLL (v2.1.0)
+// ============================================================================
+// * Zero file polling, zero background timers, zero idle game-thread cost.
+// * Dedicated Winsock2 HTTP server thread on 127.0.0.1:47835 (blocks in accept()).
+// * Re-entrancy-guarded on-demand Game-Thread execution via a single relaxed
+//   atomic check in Unreal::Hook::RegisterProcessEventPreCallback.
+// * Proven RSDW 1.1.0.1+ (CL-267676) Server_SpawnBuilding dispatch:
+//   - 32-byte aligned reflected parameter buffer (4-param & 7-param support)
+//   - InSnappingMode = 2 (EBuildSnappingMode::Free: exact transform as given)
+//   - Verified local host PlayerController + pc->GetBuildModeComponent()
+//   - Safe Free-Build via temporary AddItemByData / RemoveItemByData (zero raw
+//     UE5 memory mutation!) and native free ghosts (bSpawnGhost = true)
+//   - Wall-clock paced batching (4 real / 8 ghost pieces per 100 ms) +
+//     GlobalBuildingManager.GeneratedPieceID spawn confirmation + SEH protection
+// ============================================================================
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+
+#include "ue4ss_abi.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <deque>
+#include <future>
+#include <iomanip>
+#include <mutex>
+#include <set>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#pragma comment(lib, "ws2_32.lib")
+
+namespace
+{
+constexpr const char* BRIDGE_VERSION = "2.9.0";
+constexpr uint16_t BRIDGE_PORT = 47835;
+constexpr uint16_t COMPANION_DEFAULT_PORT = 47832;
+constexpr double PI = 3.14159265358979323846;
+constexpr uint8_t EBUILD_SNAPPING_MODE_FREE = 2; // Proven in RSDW 1.1.0.1 (CL-267676): exact transform as given
+
+// ----------------------------------------------------------------------------
+// SEH-Protected ProcessEvent Wrapper (NO C++ objects with destructors inside!)
+// ----------------------------------------------------------------------------
+bool safe_process_event(RC::Unreal::UObject* obj, RC::Unreal::UFunction* fn, void* parms, unsigned long* out_exc = nullptr)
+{
+    if (!obj || !fn) return false;
+    __try
+    {
+        obj->ProcessEvent(fn, parms);
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        if (out_exc) *out_exc = GetExceptionCode();
+        return false;
+    }
+}
+
+// SEH-Protected UE5 Parameter Initialization / Destruction Helpers
+void safe_init_fn_params(RC::Unreal::UFunction* fn, void* buf, size_t buf_size)
+{
+    if (!fn || !buf || buf_size == 0) return;
+    __try
+    {
+        std::memset(buf, 0, buf_size);
+        for (RC::Unreal::FField* f = fn->GetChildProperties(); f != nullptr; f = f->Next())
+        {
+            auto* prop = static_cast<RC::Unreal::FProperty*>(f);
+            if (prop->GetOffset_Internal() >= 0 && (size_t)prop->GetOffset_Internal() < buf_size)
+            {
+                prop->InitializeValue_InContainer(buf);
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+void safe_destroy_fn_params(RC::Unreal::UFunction* fn, void* buf, size_t buf_size)
+{
+    if (!fn || !buf || buf_size == 0) return;
+    __try
+    {
+        for (RC::Unreal::FField* f = fn->GetChildProperties(); f != nullptr; f = f->Next())
+        {
+            auto* prop = static_cast<RC::Unreal::FProperty*>(f);
+            if (prop->GetOffset_Internal() >= 0 && (size_t)prop->GetOffset_Internal() < buf_size)
+            {
+                prop->DestroyValue_InContainer(buf);
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+// ----------------------------------------------------------------------------
+// Logging & String Utilities
+// ----------------------------------------------------------------------------
+std::string wide_to_utf8(const std::wstring& w)
+{
+    if (w.empty()) return {};
+    int needed = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string out(needed, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+std::wstring utf8_to_wide(const std::string& s)
+{
+    if (s.empty()) return {};
+    int needed = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(needed, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), out.data(), needed);
+    return out;
+}
+
+void log_info(const std::wstring& msg)
+{
+    std::wstring line = L"[RSDWBuilderBridge DLL] " + msg + L"\n";
+    RC::Output::send(line);
+}
+
+std::string json_escape(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size() + 8);
+    out.push_back('"');
+    for (unsigned char c : s)
+    {
+        switch (c)
+        {
+        case '\\': out += "\\\\"; break;
+        case '"': out += "\\\""; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20)
+            {
+                char buf[8];
+                std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+                out += buf;
+            }
+            else
+            {
+                out.push_back((char)c);
+            }
+            break;
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+
+std::string fmt_num(double v)
+{
+    if (!std::isfinite(v)) return "0";
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.4f", v);
+    std::string s(buf);
+    if (s.find('.') != std::string::npos)
+    {
+        while (!s.empty() && s.back() == '0') s.pop_back();
+        if (!s.empty() && s.back() == '.') s.pop_back();
+    }
+    if (s == "-0" || s.empty()) return "0";
+    return s;
+}
+
+std::string to_lower_ascii(std::string s)
+{
+    for (char& c : s)
+    {
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    }
+    return s;
+}
+
+// ----------------------------------------------------------------------------
+// Lightweight Zero-Dependency JSON Parser (for build payloads & options)
+// ----------------------------------------------------------------------------
+struct JsonVal
+{
+    enum Type { Null, Bool, Number, String, Array, Object } type = Null;
+    bool b = false;
+    double n = 0.0;
+    std::string s;
+    std::vector<JsonVal> arr;
+    std::unordered_map<std::string, JsonVal> obj;
+
+    const JsonVal* get(const std::string& k) const
+    {
+        if (type != Object) return nullptr;
+        auto it = obj.find(k);
+        return it == obj.end() ? nullptr : &it->second;
+    }
+    std::string str(const std::string& k, const std::string& def = "") const
+    {
+        const JsonVal* v = get(k);
+        return (v && v->type == String) ? v->s : def;
+    }
+    double num(const std::string& k, double def = 0.0) const
+    {
+        const JsonVal* v = get(k);
+        return (v && v->type == Number) ? v->n : def;
+    }
+    bool boolean(const std::string& k, bool def = false) const
+    {
+        const JsonVal* v = get(k);
+        return (v && v->type == Bool) ? v->b : def;
+    }
+};
+
+struct JsonParser
+{
+    const std::string& src;
+    size_t pos = 0;
+
+    void skip_ws()
+    {
+        while (pos < src.size() && (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '\r' || src[pos] == '\n'))
+            ++pos;
+    }
+
+    bool parse_string(std::string& out)
+    {
+        skip_ws();
+        if (pos >= src.size() || src[pos] != '"') return false;
+        ++pos;
+        out.clear();
+        while (pos < src.size())
+        {
+            char c = src[pos++];
+            if (c == '"') return true;
+            if (c == '\\' && pos < src.size())
+            {
+                char e = src[pos++];
+                switch (e)
+                {
+                case '"': out.push_back('"'); break;
+                case '\\': out.push_back('\\'); break;
+                case '/': out.push_back('/'); break;
+                case 'n': out.push_back('\n'); break;
+                case 'r': out.push_back('\r'); break;
+                case 't': out.push_back('\t'); break;
+                case 'b': out.push_back('\b'); break;
+                case 'f': out.push_back('\f'); break;
+                case 'u':
+                    if (pos + 4 <= src.size())
+                    {
+                        unsigned cp = 0;
+                        for (int i = 0; i < 4; ++i)
+                        {
+                            char h = src[pos++];
+                            cp <<= 4;
+                            if (h >= '0' && h <= '9') cp |= (h - '0');
+                            else if (h >= 'a' && h <= 'f') cp |= (h - 'a' + 10);
+                            else if (h >= 'A' && h <= 'F') cp |= (h - 'A' + 10);
+                        }
+                        if (cp < 0x80) out.push_back((char)cp);
+                        else if (cp < 0x800)
+                        {
+                            out.push_back((char)(0xC0 | (cp >> 6)));
+                            out.push_back((char)(0x80 | (cp & 0x3F)));
+                        }
+                        else
+                        {
+                            out.push_back((char)(0xE0 | (cp >> 12)));
+                            out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+                            out.push_back((char)(0x80 | (cp & 0x3F)));
+                        }
+                    }
+                    break;
+                default: out.push_back(e); break;
+                }
+            }
+            else
+            {
+                out.push_back(c);
+            }
+        }
+        return false;
+    }
+
+    bool parse_value(JsonVal& v)
+    {
+        skip_ws();
+        if (pos >= src.size()) return false;
+        char c = src[pos];
+        if (c == '"')
+        {
+            v.type = JsonVal::String;
+            return parse_string(v.s);
+        }
+        if (c == '{')
+        {
+            v.type = JsonVal::Object;
+            ++pos;
+            skip_ws();
+            if (pos < src.size() && src[pos] == '}') { ++pos; return true; }
+            while (pos < src.size())
+            {
+                std::string key;
+                if (!parse_string(key)) return false;
+                skip_ws();
+                if (pos >= src.size() || src[pos] != ':') return false;
+                ++pos;
+                JsonVal child;
+                if (!parse_value(child)) return false;
+                v.obj.emplace(std::move(key), std::move(child));
+                skip_ws();
+                if (pos < src.size() && src[pos] == ',') { ++pos; continue; }
+                if (pos < src.size() && src[pos] == '}') { ++pos; return true; }
+                return false;
+            }
+            return false;
+        }
+        if (c == '[')
+        {
+            v.type = JsonVal::Array;
+            ++pos;
+            skip_ws();
+            if (pos < src.size() && src[pos] == ']') { ++pos; return true; }
+            while (pos < src.size())
+            {
+                JsonVal child;
+                if (!parse_value(child)) return false;
+                v.arr.push_back(std::move(child));
+                skip_ws();
+                if (pos < src.size() && src[pos] == ',') { ++pos; continue; }
+                if (pos < src.size() && src[pos] == ']') { ++pos; return true; }
+                return false;
+            }
+            return false;
+        }
+        if (src.compare(pos, 4, "true") == 0) { v.type = JsonVal::Bool; v.b = true; pos += 4; return true; }
+        if (src.compare(pos, 5, "false") == 0) { v.type = JsonVal::Bool; v.b = false; pos += 5; return true; }
+        if (src.compare(pos, 4, "null") == 0) { v.type = JsonVal::Null; pos += 4; return true; }
+        if (c == '-' || (c >= '0' && c <= '9'))
+        {
+            const char* start = src.c_str() + pos;
+            char* end = nullptr;
+            double num = std::strtod(start, &end);
+            if (end == start) return false;
+            v.type = JsonVal::Number;
+            v.n = num;
+            pos = (size_t)(end - src.c_str());
+            return true;
+        }
+        return false;
+    }
+};
+
+bool parse_json(const std::string& src, JsonVal& out)
+{
+    JsonParser p{ src };
+    return p.parse_value(out);
+}
+
+// ----------------------------------------------------------------------------
+// UE5 Runtime Reflection Helpers (Called ONLY on Game Thread)
+// ----------------------------------------------------------------------------
+bool is_valid_obj(RC::Unreal::UObject* obj)
+{
+    return obj != nullptr && !obj->IsUnreachable();
+}
+
+std::string extract_ue_mod_root(const std::string& full_or_path)
+{
+    if (full_or_path.empty()) return {};
+    size_t slash = full_or_path.find('/');
+    if (slash == std::string::npos) return {};
+    std::string p = full_or_path.substr(slash);
+    size_t stop = p.find_first_of(" \t\r\n");
+    if (stop != std::string::npos) p = p.substr(0, stop);
+
+    if (p.rfind("/Game/Mods/", 0) == 0)
+    {
+        size_t next = p.find('/', 11);
+        if (next != std::string::npos) return p.substr(0, next);
+        return p;
+    }
+    if (p.rfind("/Game/", 0) == 0 || p.rfind("/Engine/", 0) == 0 || p.rfind("/Script/", 0) == 0)
+    {
+        return {};
+    }
+    size_t second = p.find('/', 1);
+    if (second != std::string::npos) return p.substr(0, second);
+    return {};
+}
+
+struct Vec3 { double x = 0, y = 0, z = 0; };
+struct Rot3 { double pitch = 0, yaw = 0, roll = 0; };
+struct Quat4 { double x = 0, y = 0, z = 0, w = 1; };
+
+Quat4 rotator_to_quat(double pitch_deg, double yaw_deg, double roll_deg)
+{
+    const double d2r = PI / 180.0;
+    double p = pitch_deg * d2r * 0.5;
+    double y = yaw_deg * d2r * 0.5;
+    double r = roll_deg * d2r * 0.5;
+    double sp = std::sin(p), cp = std::cos(p);
+    double sy = std::sin(y), cy = std::cos(y);
+    double sr = std::sin(r), cr = std::cos(r);
+    Quat4 q;
+    q.x = cr * sp * sy - sr * cp * cy;
+    q.y = -cr * sp * cy - sr * cp * sy;
+    q.z = cr * cp * sy - sr * sp * cy;
+    q.w = cr * cp * cy + sr * sp * sy;
+    double len = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    if (len > 1e-12)
+    {
+        q.x /= len; q.y /= len; q.z /= len; q.w /= len;
+    }
+    else
+    {
+        q = { 0, 0, 0, 1 };
+    }
+    return q;
+}
+
+bool call_bool_getter(RC::Unreal::UObject* obj, const wchar_t* fn_name, bool default_val = false)
+{
+    if (!is_valid_obj(obj)) return default_val;
+    auto* fn = obj->GetFunctionByNameInChain(fn_name);
+    if (!is_valid_obj(fn)) return default_val;
+    uint16_t sz = fn->GetParmsSize();
+    if (sz == 0 || sz > 64) return default_val;
+    alignas(16) uint8_t buf[64]{};
+    if (!safe_process_event(obj, fn, buf)) return default_val;
+    return buf[0] != 0;
+}
+
+RC::Unreal::UObject* call_obj_getter(RC::Unreal::UObject* obj, const wchar_t* fn_name)
+{
+    if (!is_valid_obj(obj)) return nullptr;
+    auto* fn = obj->GetFunctionByNameInChain(fn_name);
+    if (!is_valid_obj(fn)) return nullptr;
+    uint16_t sz = fn->GetParmsSize();
+    if (sz < 8 || sz > 64) return nullptr;
+    alignas(16) uint8_t buf[64]{};
+    if (!safe_process_event(obj, fn, buf)) return nullptr;
+    RC::Unreal::UObject* ret = nullptr;
+    std::memcpy(&ret, buf, sizeof(ret));
+    return is_valid_obj(ret) ? ret : nullptr;
+}
+
+void call_void_noarg(RC::Unreal::UObject* obj, const wchar_t* fn_name)
+{
+    if (!is_valid_obj(obj)) return;
+    auto* fn = obj->GetFunctionByNameInChain(fn_name);
+    if (!is_valid_obj(fn)) return;
+    uint16_t sz = fn->GetParmsSize();
+    if (sz > 64) return;
+    alignas(16) uint8_t buf[64]{};
+    safe_process_event(obj, fn, sz > 0 ? (void*)buf : nullptr);
+}
+
+bool call_get_actor_loc_rot(RC::Unreal::UObject* actor, Vec3& out_loc, Rot3& out_rot)
+{
+    if (!is_valid_obj(actor)) return false;
+    auto* fn_loc = actor->GetFunctionByNameInChain(L"K2_GetActorLocation");
+    if (!is_valid_obj(fn_loc)) return false;
+    uint16_t sz = fn_loc->GetParmsSize();
+    if (sz < 12 || sz > 128) return false;
+    alignas(16) uint8_t buf[128]{};
+    if (!safe_process_event(actor, fn_loc, buf)) return false;
+    if (sz >= 24)
+    {
+        double d[3]{};
+        std::memcpy(d, buf, 24);
+        out_loc = { d[0], d[1], d[2] };
+    }
+    else
+    {
+        float f[3]{};
+        std::memcpy(f, buf, 12);
+        out_loc = { f[0], f[1], f[2] };
+    }
+
+    auto* fn_rot = actor->GetFunctionByNameInChain(L"K2_GetActorRotation");
+    if (is_valid_obj(fn_rot))
+    {
+        uint16_t rsz = fn_rot->GetParmsSize();
+        if (rsz >= 12 && rsz <= 128)
+        {
+            alignas(16) uint8_t rbuf[128]{};
+            if (safe_process_event(actor, fn_rot, rbuf))
+            {
+                if (rsz >= 24)
+                {
+                    double d[3]{};
+                    std::memcpy(d, rbuf, 24);
+                    out_rot = { d[0], d[1], d[2] };
+                }
+                else
+                {
+                    float f[3]{};
+                    std::memcpy(f, rbuf, 12);
+                    out_rot = { f[0], f[1], f[2] };
+                }
+            }
+        }
+    }
+    return true;
+}
+
+RC::Unreal::UObject* get_local_player_controller()
+{
+    std::vector<RC::Unreal::UObject*> pcs;
+    RC::Unreal::UObjectGlobals::FindAllOf(L"PlayerController", pcs);
+
+    RC::Unreal::UObject* fallback = nullptr;
+    for (auto* pc : pcs)
+    {
+        if (!is_valid_obj(pc)) continue;
+        std::wstring full = pc->GetFullName();
+        if (full.find(L"Default__") != std::wstring::npos) continue;
+        if (full.find(L"MainMenu") != std::wstring::npos) continue;
+        if (!call_bool_getter(pc, L"IsLocalController", false)) continue;
+
+        void* pawn_ptr = pc->GetValuePtrByPropertyNameInChain(L"AcknowledgedPawn");
+        RC::Unreal::UObject* pawn = pawn_ptr ? *reinterpret_cast<RC::Unreal::UObject**>(pawn_ptr) : nullptr;
+        if (!is_valid_obj(pawn))
+        {
+            void* p2 = pc->GetValuePtrByPropertyNameInChain(L"Pawn");
+            pawn = p2 ? *reinterpret_cast<RC::Unreal::UObject**>(p2) : nullptr;
+        }
+        if (is_valid_obj(pawn)) return pc;
+        if (!fallback) fallback = pc;
+    }
+    return fallback;
+}
+
+RC::Unreal::UObject* get_local_pawn(RC::Unreal::UObject* pc)
+{
+    if (!is_valid_obj(pc)) return nullptr;
+    if (void* p = pc->GetValuePtrByPropertyNameInChain(L"AcknowledgedPawn"))
+    {
+        auto* pawn = *reinterpret_cast<RC::Unreal::UObject**>(p);
+        if (is_valid_obj(pawn)) return pawn;
+    }
+    if (void* p = pc->GetValuePtrByPropertyNameInChain(L"Pawn"))
+    {
+        auto* pawn = *reinterpret_cast<RC::Unreal::UObject**>(p);
+        if (is_valid_obj(pawn)) return pawn;
+    }
+    return nullptr;
+}
+
+RC::Unreal::UObject* get_build_mode_component(RC::Unreal::UObject* pc)
+{
+    if (!is_valid_obj(pc)) return nullptr;
+    // Proven RSDW 1.1.0.1 route: pc:GetBuildModeComponent()
+    if (auto* bmc = call_obj_getter(pc, L"GetBuildModeComponent"))
+        return bmc;
+    if (void* p = pc->GetValuePtrByPropertyNameInChain(L"BuildModeComponent"))
+    {
+        auto* bmc = *reinterpret_cast<RC::Unreal::UObject**>(p);
+        if (is_valid_obj(bmc)) return bmc;
+    }
+    return nullptr;
+}
+
+RC::Unreal::UObject* get_global_building_manager()
+{
+    auto* gbm = RC::Unreal::UObjectGlobals::FindFirstOf(L"GlobalBuildingManager");
+    if (!is_valid_obj(gbm)) return nullptr;
+    if (gbm->GetFullName().find(L"Default__") != std::wstring::npos) return nullptr;
+    return gbm;
+}
+
+int32_t get_newest_piece_id()
+{
+    auto* gbm = get_global_building_manager();
+    if (!is_valid_obj(gbm)) return -1;
+    if (auto* p = static_cast<int32_t*>(gbm->GetValuePtrByPropertyNameInChain(L"GeneratedPieceID")))
+    {
+        return *p;
+    }
+    return -1;
+}
+
+std::vector<RC::Unreal::UObject*> get_player_inventories(RC::Unreal::UObject* pc)
+{
+    std::vector<RC::Unreal::UObject*> out;
+    if (!is_valid_obj(pc)) return out;
+    const wchar_t* names[2] = { L"BP_Components_Inventory", L"BP_Components_PersonalInventory" };
+    for (const wchar_t* n : names)
+    {
+        if (void* p = pc->GetValuePtrByPropertyNameInChain(n))
+        {
+            auto* inv = *reinterpret_cast<RC::Unreal::UObject**>(p);
+            if (is_valid_obj(inv)) out.push_back(inv);
+        }
+    }
+    return out;
+}
+
+// ----------------------------------------------------------------------------
+// Reflected Server_SpawnBuilding Parameter Layout (32-Byte Aligned Buffer)
+// ----------------------------------------------------------------------------
+struct TransformLayout
+{
+    int32_t rot_offset = 0;
+    int32_t rot_size = 32;
+    int32_t trans_offset = 32;
+    int32_t trans_size = 24;
+    int32_t scale_offset = 64;
+    int32_t scale_size = 24;
+    int32_t struct_size = 96;
+};
+
+struct SpawnParamDesc
+{
+    std::string name;
+    std::string class_name;
+    int32_t offset = 0;
+    int32_t size = 0;
+    RC::Unreal::FProperty* prop = nullptr;
+};
+
+struct ReflectedSpawnFn
+{
+    RC::Unreal::UFunction* fn = nullptr;
+    uint16_t parms_size = 0;
+    std::vector<SpawnParamDesc> params;
+    int32_t piece_index_offset = -1;
+    int32_t transform_offset = -1;
+    TransformLayout transform_layout{};
+    RC::Unreal::FBoolProperty* ghost_bool_prop = nullptr;
+    int32_t snapping_mode_offset = -1;
+    int32_t snapping_mode_size = 1;
+    int32_t inv_array_offset = -1; // Only present on older 4-param 1.0.x builds
+    int32_t piece_data_obj_offset = -1;
+    std::string summary;
+};
+
+ReflectedSpawnFn g_spawn_fn_cache{};
+
+void inspect_transform_struct(RC::Unreal::UScriptStruct* st, TransformLayout& layout)
+{
+    if (!is_valid_obj(st)) return;
+    layout.struct_size = st->GetPropertiesSize();
+    for (RC::Unreal::FField* f = st->GetChildProperties(); f != nullptr; f = f->Next())
+    {
+        auto* prop = static_cast<RC::Unreal::FProperty*>(f);
+        std::string pname = to_lower_ascii(wide_to_utf8(prop->GetName()));
+        int32_t off = prop->GetOffset_Internal();
+        int32_t sz = prop->GetElementSize();
+        if (pname == "rotation") { layout.rot_offset = off; layout.rot_size = sz; }
+        else if (pname == "translation") { layout.trans_offset = off; layout.trans_size = sz; }
+        else if (pname == "scale3d") { layout.scale_offset = off; layout.scale_size = sz; }
+    }
+}
+
+void write_transform_into_buf(uint8_t* dst, const TransformLayout& tl,
+                              double x, double y, double z,
+                              double pitch, double yaw, double roll,
+                              double sx, double sy, double sz)
+{
+    Quat4 q = rotator_to_quat(pitch, yaw, roll);
+    if (tl.rot_size >= 32)
+    {
+        double rq[4] = { q.x, q.y, q.z, q.w };
+        std::memcpy(dst + tl.rot_offset, rq, 32);
+    }
+    else if (tl.rot_size >= 16)
+    {
+        float rq[4] = { (float)q.x, (float)q.y, (float)q.z, (float)q.w };
+        std::memcpy(dst + tl.rot_offset, rq, 16);
+    }
+
+    if (tl.trans_size >= 24)
+    {
+        double tr[3] = { x, y, z };
+        std::memcpy(dst + tl.trans_offset, tr, 24);
+    }
+    else if (tl.trans_size >= 12)
+    {
+        float tr[3] = { (float)x, (float)y, (float)z };
+        std::memcpy(dst + tl.trans_offset, tr, 12);
+    }
+
+    if (tl.scale_size >= 24)
+    {
+        double sc[3] = { sx, sy, sz };
+        std::memcpy(dst + tl.scale_offset, sc, 24);
+    }
+    else if (tl.scale_size >= 12)
+    {
+        float sc[3] = { (float)sx, (float)sy, (float)sz };
+        std::memcpy(dst + tl.scale_offset, sc, 12);
+    }
+}
+
+bool ensure_spawn_fn_reflected(RC::Unreal::UObject* bmc)
+{
+    if (g_spawn_fn_cache.fn && is_valid_obj(g_spawn_fn_cache.fn)) return true;
+    if (!is_valid_obj(bmc)) return false;
+
+    auto* fn = bmc->GetFunctionByNameInChain(L"Server_SpawnBuilding");
+    if (!is_valid_obj(fn)) return false;
+
+    ReflectedSpawnFn info{};
+    info.fn = fn;
+    info.parms_size = fn->GetParmsSize();
+    std::ostringstream desc;
+
+    for (RC::Unreal::FField* f = fn->GetChildProperties(); f != nullptr; f = f->Next())
+    {
+        auto* prop = static_cast<RC::Unreal::FProperty*>(f);
+        std::string pname = wide_to_utf8(prop->GetName());
+        if (pname == "ReturnValue") continue;
+        std::string cname;
+        if (auto* fcls = f->ClassPrivate()) cname = wide_to_utf8(fcls->GetName());
+        int32_t off = prop->GetOffset_Internal();
+        int32_t sz = prop->GetElementSize();
+        std::string lname = to_lower_ascii(pname);
+
+        if (!info.params.empty()) desc << ", ";
+        desc << cname << " " << pname << "@0x" << std::hex << off << std::dec;
+        info.params.push_back({ pname, cname, off, sz, prop });
+
+        if ((cname == "IntProperty" || cname == "UInt32Property") &&
+            (lname.find("piece") != std::string::npos || lname.find("index") != std::string::npos ||
+             (info.piece_index_offset < 0 && lname.find("rot") == std::string::npos)))
+        {
+            info.piece_index_offset = off;
+        }
+        else if (cname == "StructProperty" && (info.transform_offset < 0 || lname.find("transform") != std::string::npos))
+        {
+            auto* sp = static_cast<RC::Unreal::FStructProperty*>(prop);
+            auto* st = sp->GetStruct().ObjectPtr;
+            std::string sname = is_valid_obj(st) ? to_lower_ascii(wide_to_utf8(st->GetName())) : "";
+            if (sname == "transform" || lname.find("transform") != std::string::npos)
+            {
+                info.transform_offset = off;
+                inspect_transform_struct(st, info.transform_layout);
+            }
+        }
+        else if (cname == "BoolProperty" && (!info.ghost_bool_prop || lname.find("ghost") != std::string::npos))
+        {
+            info.ghost_bool_prop = static_cast<RC::Unreal::FBoolProperty*>(prop);
+        }
+        else if ((cname == "EnumProperty" || cname == "ByteProperty") &&
+                 (info.snapping_mode_offset < 0 || lname.find("snap") != std::string::npos || lname.find("mode") != std::string::npos))
+        {
+            info.snapping_mode_offset = off;
+            info.snapping_mode_size = sz > 0 ? sz : 1;
+        }
+        else if (cname == "ArrayProperty" && lname.find("inv") != std::string::npos)
+        {
+            info.inv_array_offset = off;
+        }
+        else if (cname == "ObjectProperty" && lname.find("piece") != std::string::npos)
+        {
+            info.piece_data_obj_offset = off;
+        }
+    }
+
+    std::ostringstream full;
+    full << info.params.size() << " params (" << info.parms_size << "B): " << desc.str()
+         << " | FTransform(" << info.transform_layout.struct_size << "B: R@"
+         << info.transform_layout.rot_offset << "/" << info.transform_layout.rot_size
+         << " T@" << info.transform_layout.trans_offset << "/" << info.transform_layout.trans_size
+         << " S@" << info.transform_layout.scale_offset << "/" << info.transform_layout.scale_size << ")"
+         << " | SnappingMode@" << info.snapping_mode_offset;
+    info.summary = full.str();
+    g_spawn_fn_cache = std::move(info);
+    log_info(L"Reflected Server_SpawnBuilding -> " + utf8_to_wide(g_spawn_fn_cache.summary));
+    return true;
+}
+
+// ----------------------------------------------------------------------------
+// Proven Safe Free-Build Inventory Helpers (ZERO Raw UE5 Memory Mutation!)
+// Mirrors Builder's_Plans game.lua G.reqs / G.spawnFree using reflected UFunctions.
+// ----------------------------------------------------------------------------
+struct RawTArrayHeader
+{
+    void* Data;
+    int32_t Num;
+    int32_t Max;
+};
+
+struct ReqStructLayout
+{
+    bool probed = false;
+    bool valid = false;
+    int32_t elem_size = 0;
+    int32_t item_offset = -1;
+    int32_t amount_offset = -1;
+};
+
+ReqStructLayout g_req_layout{};
+
+struct PieceReq
+{
+    RC::Unreal::UObject* item_data = nullptr;
+    int32_t amount = 0;
+};
+
+std::vector<PieceReq> read_piece_requirements(RC::Unreal::UObject* piece_data)
+{
+    std::vector<PieceReq> out;
+    if (!is_valid_obj(piece_data)) return out;
+
+    if (!g_req_layout.probed)
+    {
+        g_req_layout.probed = true;
+        auto* prop = piece_data->GetPropertyByNameInChain(L"Requirements");
+        if (prop)
+        {
+            auto* arr_prop = static_cast<RC::Unreal::FArrayProperty*>(prop);
+            auto* inner = arr_prop->GetInner();
+            if (inner)
+            {
+                auto* sp = static_cast<RC::Unreal::FStructProperty*>(inner);
+                auto* st = sp->GetStruct().ObjectPtr;
+                if (is_valid_obj(st))
+                {
+                    g_req_layout.elem_size = inner->GetElementSize();
+                    if (g_req_layout.elem_size <= 0) g_req_layout.elem_size = st->GetPropertiesSize();
+                    for (RC::Unreal::FField* f = st->GetChildProperties(); f != nullptr; f = f->Next())
+                    {
+                        auto* fp = static_cast<RC::Unreal::FProperty*>(f);
+                        std::string fn = to_lower_ascii(wide_to_utf8(fp->GetName()));
+                        std::string cn = f->ClassPrivate() ? wide_to_utf8(f->ClassPrivate()->GetName()) : "";
+                        int32_t off = fp->GetOffset_Internal();
+                        if ((cn == "ObjectProperty" || fn.find("item") != std::string::npos) && g_req_layout.item_offset < 0)
+                            g_req_layout.item_offset = off;
+                        else if ((cn == "IntProperty" || fn.find("amount") != std::string::npos || fn.find("count") != std::string::npos) && g_req_layout.amount_offset < 0)
+                            g_req_layout.amount_offset = off;
+                    }
+                    g_req_layout.valid = (g_req_layout.elem_size > 0 && g_req_layout.item_offset >= 0 && g_req_layout.amount_offset >= 0);
+                    log_info(L"Reflected Requirements struct -> elem=" + std::to_wstring(g_req_layout.elem_size) +
+                             L"B item@" + std::to_wstring(g_req_layout.item_offset) +
+                             L" amount@" + std::to_wstring(g_req_layout.amount_offset));
+                }
+            }
+        }
+    }
+
+    if (!g_req_layout.valid) return out;
+
+    auto* arr = static_cast<RawTArrayHeader*>(piece_data->GetValuePtrByPropertyNameInChain(L"Requirements"));
+    if (!arr || !arr->Data || arr->Num <= 0 || arr->Num > 64 || arr->Max < arr->Num) return out;
+
+    const uint8_t* base = static_cast<const uint8_t*>(arr->Data);
+    for (int32_t i = 0; i < arr->Num; ++i)
+    {
+        const uint8_t* elem = base + (size_t)i * (size_t)g_req_layout.elem_size;
+        RC::Unreal::UObject* item = nullptr;
+        int32_t amt = 0;
+        std::memcpy(&item, elem + g_req_layout.item_offset, sizeof(item));
+        std::memcpy(&amt, elem + g_req_layout.amount_offset, sizeof(amt));
+        if (is_valid_obj(item) && amt > 0 && amt < 100000)
+        {
+            out.push_back({ item, amt });
+        }
+    }
+    return out;
+}
+
+struct ReflectedInvFns
+{
+    bool probed = false;
+    // GetNumItemsByData(ItemData) -> int32
+    RC::Unreal::UFunction* fn_get_num = nullptr;
+    uint16_t get_num_sz = 0;
+    int32_t get_num_item_off = -1;
+    int32_t get_num_ret_off = -1;
+    // AddItemByData(ItemData, Count, Durability=100.0, EmptyArray)
+    RC::Unreal::UFunction* fn_add = nullptr;
+    uint16_t add_sz = 0;
+    int32_t add_item_off = -1;
+    int32_t add_count_off = -1;
+    int32_t add_dur_off = -1;
+    int32_t add_dur_sz = 4;
+    // RemoveItemByData(ItemData, Count)
+    RC::Unreal::UFunction* fn_rem = nullptr;
+    uint16_t rem_sz = 0;
+    int32_t rem_item_off = -1;
+    int32_t rem_count_off = -1;
+};
+
+ReflectedInvFns g_inv_fns{};
+
+void ensure_inv_fns_reflected(RC::Unreal::UObject* inv)
+{
+    if (g_inv_fns.probed || !is_valid_obj(inv)) return;
+    g_inv_fns.probed = true;
+
+    if (auto* fn = inv->GetFunctionByNameInChain(L"GetNumItemsByData"))
+    {
+        g_inv_fns.fn_get_num = fn;
+        g_inv_fns.get_num_sz = fn->GetParmsSize();
+        for (RC::Unreal::FField* f = fn->GetChildProperties(); f != nullptr; f = f->Next())
+        {
+            auto* p = static_cast<RC::Unreal::FProperty*>(f);
+            std::string cn = f->ClassPrivate() ? wide_to_utf8(f->ClassPrivate()->GetName()) : "";
+            int32_t off = p->GetOffset_Internal();
+            if (cn == "ObjectProperty" && g_inv_fns.get_num_item_off < 0) g_inv_fns.get_num_item_off = off;
+            else if (cn == "IntProperty") g_inv_fns.get_num_ret_off = off;
+        }
+    }
+    if (auto* fn = inv->GetFunctionByNameInChain(L"AddItemByData"))
+    {
+        g_inv_fns.fn_add = fn;
+        g_inv_fns.add_sz = fn->GetParmsSize();
+        std::ostringstream add_desc;
+        for (RC::Unreal::FField* f = fn->GetChildProperties(); f != nullptr; f = f->Next())
+        {
+            auto* p = static_cast<RC::Unreal::FProperty*>(f);
+            std::string pn_raw = wide_to_utf8(p->GetName());
+            std::string pn = to_lower_ascii(pn_raw);
+            std::string cn = f->ClassPrivate() ? wide_to_utf8(f->ClassPrivate()->GetName()) : "";
+            int32_t off = p->GetOffset_Internal();
+            int32_t sz = p->GetElementSize();
+            if (add_desc.tellp() > 0) add_desc << ", ";
+            add_desc << cn << " " << pn_raw << "@0x" << std::hex << off << std::dec << "(" << sz << "B)";
+            if (pn == "returnvalue") continue;
+            if (cn == "ObjectProperty" && g_inv_fns.add_item_off < 0) g_inv_fns.add_item_off = off;
+            else if (cn == "IntProperty" && g_inv_fns.add_count_off < 0) g_inv_fns.add_count_off = off;
+            else if ((cn == "FloatProperty" || cn == "DoubleProperty") && g_inv_fns.add_dur_off < 0)
+            {
+                g_inv_fns.add_dur_off = off;
+                g_inv_fns.add_dur_sz = sz;
+            }
+        }
+        log_info(L"Reflected AddItemByData -> " + utf8_to_wide(add_desc.str()));
+    }
+    if (auto* fn = inv->GetFunctionByNameInChain(L"RemoveItemByData"))
+    {
+        g_inv_fns.fn_rem = fn;
+        g_inv_fns.rem_sz = fn->GetParmsSize();
+        for (RC::Unreal::FField* f = fn->GetChildProperties(); f != nullptr; f = f->Next())
+        {
+            auto* p = static_cast<RC::Unreal::FProperty*>(f);
+            std::string pn = to_lower_ascii(wide_to_utf8(p->GetName()));
+            if (pn == "returnvalue") continue;
+            std::string cn = f->ClassPrivate() ? wide_to_utf8(f->ClassPrivate()->GetName()) : "";
+            int32_t off = p->GetOffset_Internal();
+            if (cn == "ObjectProperty" && g_inv_fns.rem_item_off < 0) g_inv_fns.rem_item_off = off;
+            else if (cn == "IntProperty" && g_inv_fns.rem_count_off < 0) g_inv_fns.rem_count_off = off;
+        }
+    }
+    log_info(L"Reflected Inventory Fns -> GetNum=" + std::to_wstring(g_inv_fns.get_num_sz) +
+             L"B Add=" + std::to_wstring(g_inv_fns.add_sz) +
+             L"B Remove=" + std::to_wstring(g_inv_fns.rem_sz) + L"B");
+}
+
+int32_t inv_get_num(RC::Unreal::UObject* inv, RC::Unreal::UObject* item)
+{
+    if (!is_valid_obj(inv) || !is_valid_obj(item) || !is_valid_obj(g_inv_fns.fn_get_num)) return -1;
+    if (g_inv_fns.get_num_sz == 0 || g_inv_fns.get_num_sz > 256) return -1;
+    if (g_inv_fns.get_num_item_off < 0 || g_inv_fns.get_num_ret_off < 0) return -1;
+    alignas(16) uint8_t buf[256]{};
+    safe_init_fn_params(g_inv_fns.fn_get_num, buf, g_inv_fns.get_num_sz);
+    std::memcpy(buf + g_inv_fns.get_num_item_off, &item, sizeof(item));
+    bool ok = safe_process_event(inv, g_inv_fns.fn_get_num, buf);
+    int32_t ret = -1;
+    if (ok) std::memcpy(&ret, buf + g_inv_fns.get_num_ret_off, sizeof(ret));
+    safe_destroy_fn_params(g_inv_fns.fn_get_num, buf, g_inv_fns.get_num_sz);
+    return ret;
+}
+
+void inv_add_item(RC::Unreal::UObject* inv, RC::Unreal::UObject* item, int32_t count)
+{
+    if (!is_valid_obj(inv) || !is_valid_obj(item) || count <= 0 || !is_valid_obj(g_inv_fns.fn_add)) return;
+    if (g_inv_fns.add_sz == 0 || g_inv_fns.add_sz > 256) return;
+    if (g_inv_fns.add_item_off < 0 || g_inv_fns.add_count_off < 0) return;
+    alignas(16) uint8_t buf[256]{};
+    // Initialize every UE5 FProperty (including TArray out-params!), call, then DestroyValue_InContainer to prevent heap/GC leaks!
+    safe_init_fn_params(g_inv_fns.fn_add, buf, g_inv_fns.add_sz);
+    std::memcpy(buf + g_inv_fns.add_item_off, &item, sizeof(item));
+    std::memcpy(buf + g_inv_fns.add_count_off, &count, sizeof(count));
+    if (g_inv_fns.add_dur_off >= 0)
+    {
+        if (g_inv_fns.add_dur_sz >= 8)
+        {
+            double dur = 100.0;
+            std::memcpy(buf + g_inv_fns.add_dur_off, &dur, sizeof(dur));
+        }
+        else
+        {
+            float dur = 100.0f;
+            std::memcpy(buf + g_inv_fns.add_dur_off, &dur, sizeof(dur));
+        }
+    }
+    safe_process_event(inv, g_inv_fns.fn_add, buf);
+    safe_destroy_fn_params(g_inv_fns.fn_add, buf, g_inv_fns.add_sz);
+}
+
+void inv_remove_item(RC::Unreal::UObject* inv, RC::Unreal::UObject* item, int32_t count)
+{
+    if (!is_valid_obj(inv) || !is_valid_obj(item) || count <= 0 || !is_valid_obj(g_inv_fns.fn_rem)) return;
+    if (g_inv_fns.rem_sz == 0 || g_inv_fns.rem_sz > 256) return;
+    if (g_inv_fns.rem_item_off < 0 || g_inv_fns.rem_count_off < 0) return;
+    alignas(16) uint8_t buf[256]{};
+    safe_init_fn_params(g_inv_fns.fn_rem, buf, g_inv_fns.rem_sz);
+    std::memcpy(buf + g_inv_fns.rem_item_off, &item, sizeof(item));
+    std::memcpy(buf + g_inv_fns.rem_count_off, &count, sizeof(count));
+    safe_process_event(inv, g_inv_fns.fn_rem, buf);
+    safe_destroy_fn_params(g_inv_fns.fn_rem, buf, g_inv_fns.rem_sz);
+}
+
+// ----------------------------------------------------------------------------
+// Spawn Job & Status State
+// ----------------------------------------------------------------------------
+struct SpawnEntry
+{
+    int32_t piece_data_index = 0;
+    RC::Unreal::UObject* piece_data_obj = nullptr;
+    double x = 0, y = 0, z = 0;
+    double pitch = 0, yaw = 0, roll = 0;
+    double scale_x = 1, scale_y = 1, scale_z = 1;
+};
+
+struct ActiveSpawnJob
+{
+    std::string request_id;
+    RC::Unreal::UObject* pc = nullptr;
+    RC::Unreal::UObject* bmc = nullptr;
+    bool spawn_ghost = false;
+    bool free_build = true;
+    std::vector<SpawnEntry> entries;
+    std::vector<int32_t> spawned_piece_ids;
+    size_t cursor = 0;
+    size_t dispatched = 0;
+    size_t failed = 0;
+    size_t skipped = 0;
+    size_t remapped = 0;
+    std::chrono::steady_clock::time_point last_batch_at{};
+    bool exited_build_mode = false;
+};
+
+struct BridgeStatus
+{
+    std::string request_id;
+    std::string command = "idle";
+    std::string state = "idle";
+    size_t total = 0;
+    size_t dispatched = 0;
+    size_t failed = 0;
+    size_t skipped = 0;
+    size_t remapped = 0;
+    std::vector<std::string> missing_mods;
+    std::string message = "Native DLL bridge ready (v2.6.0 zero-polling HTTP)";
+    int64_t updated_unix = 0;
+};
+
+std::mutex g_status_mutex;
+BridgeStatus g_status;
+std::unique_ptr<ActiveSpawnJob> g_active_job;
+
+void set_status(BridgeStatus next)
+{
+    next.updated_unix = (int64_t)std::time(nullptr);
+    std::lock_guard<std::mutex> lock(g_status_mutex);
+    g_status = std::move(next);
+}
+
+std::string serialize_status_json()
+{
+    BridgeStatus st;
+    {
+        std::lock_guard<std::mutex> lock(g_status_mutex);
+        st = g_status;
+    }
+    std::ostringstream os;
+    os << "{"
+       << "\"bridge_type\":\"native_dll\","
+       << "\"bridge_version\":" << json_escape(BRIDGE_VERSION) << ","
+       << "\"updated_unix\":" << st.updated_unix << ","
+       << "\"request_id\":" << json_escape(st.request_id) << ","
+       << "\"command\":" << json_escape(st.command) << ","
+       << "\"state\":" << json_escape(st.state) << ","
+       << "\"total\":" << st.total << ","
+       << "\"dispatched\":" << st.dispatched << ","
+       << "\"failed\":" << st.failed << ","
+       << "\"skipped\":" << st.skipped << ","
+       << "\"remapped\":" << st.remapped << ","
+       << "\"missing_mods\":[";
+    for (size_t i = 0; i < st.missing_mods.size(); ++i)
+    {
+        if (i) os << ",";
+        os << json_escape(st.missing_mods[i]);
+    }
+    os << "],"
+       << "\"message\":" << json_escape(st.message)
+       << "}";
+    return os.str();
+}
+
+// ----------------------------------------------------------------------------
+// Zero-Polling Game-Thread Work Queue
+// ----------------------------------------------------------------------------
+struct GameThreadTask
+{
+    std::function<std::string()> fn;
+    std::promise<std::string> promise;
+};
+
+std::mutex g_queue_mutex;
+std::deque<std::unique_ptr<GameThreadTask>> g_task_queue;
+std::atomic<bool> g_has_pending_work{ false };
+std::atomic<bool> g_unreal_ready{ false };
+std::atomic<bool> g_engine_ticked{ false };
+std::atomic<bool> g_shutting_down{ false };
+
+void update_pending_flag_locked()
+{
+    g_has_pending_work.store(!g_task_queue.empty() || g_active_job != nullptr, std::memory_order_release);
+}
+
+std::string run_on_game_thread(std::function<std::string()> fn, int timeout_ms = 4000)
+{
+    if (!g_unreal_ready.load(std::memory_order_acquire) || !g_engine_ticked.load(std::memory_order_acquire))
+    {
+        return "{\"ok\":false,\"error\":\"Game engine still initializing (waiting for UGameEngine::Tick)\"}";
+    }
+    auto task = std::make_unique<GameThreadTask>();
+    task->fn = std::move(fn);
+    auto fut = task->promise.get_future();
+    {
+        std::lock_guard<std::mutex> lock(g_queue_mutex);
+        g_task_queue.push_back(std::move(task));
+        g_has_pending_work.store(true, std::memory_order_release);
+    }
+    if (fut.wait_for(std::chrono::milliseconds(timeout_ms)) == std::future_status::ready)
+    {
+        return fut.get();
+    }
+    return "{\"ok\":false,\"error\":\"Game thread timed out (is game paused or loading?)\"}";
+}
+
+void clear_all_ue_caches()
+{
+    g_spawn_fn_cache = {};
+    g_inv_fns = {};
+    g_req_layout = {};
+}
+
+void finish_active_job(const std::string& state, const std::string& message)
+{
+    if (!g_active_job) return;
+    auto job = std::move(g_active_job);
+    // Immediately drop all cached UE5 UFunction*/UObject* pointers after every delivery so
+    // level transitions / GC / world exits can NEVER touch stale bridge references!
+    clear_all_ue_caches();
+    BridgeStatus st;
+    st.request_id = job->request_id;
+    st.command = "spawn_build";
+    st.state = state;
+    st.total = job->entries.size();
+    st.dispatched = job->dispatched;
+    st.failed = job->failed;
+    st.skipped = job->skipped;
+    st.remapped = job->remapped;
+    st.message = message;
+    set_status(std::move(st));
+    log_info(L"spawn_build " + utf8_to_wide(state) + L": " + utf8_to_wide(message) + L" (UE caches cleaned up)");
+}
+
+bool spawn_single_entry(ActiveSpawnJob& job, const SpawnEntry& e, int32_t& out_new_id, unsigned long& out_exc)
+{
+    const auto& sf = g_spawn_fn_cache;
+    out_new_id = -1;
+    out_exc = 0;
+
+    if (sf.parms_size == 0 || sf.parms_size > 512) return false;
+
+    // For free real pieces, temporarily grant exact recipe items to player inventory
+    // (proven Builder's_Plans G.spawnFree pattern — zero raw UE5 memory mutation!)
+    struct GrantedItem
+    {
+        RC::Unreal::UObject* inv = nullptr;
+        RC::Unreal::UObject* item = nullptr;
+        int32_t granted = 0;
+        int32_t before = 0;
+    };
+    std::vector<GrantedItem> granted;
+    std::vector<RC::Unreal::UObject*> invs;
+
+    if (!job.spawn_ghost && job.free_build && is_valid_obj(job.pc) && is_valid_obj(e.piece_data_obj))
+    {
+        invs = get_player_inventories(job.pc);
+        if (!invs.empty())
+        {
+            ensure_inv_fns_reflected(invs[0]);
+            auto reqs = read_piece_requirements(e.piece_data_obj);
+            for (const auto& r : reqs)
+            {
+                int32_t need = r.amount;
+                for (auto* inv : invs)
+                {
+                    if (need <= 0 || !is_valid_obj(inv)) continue;
+                    int32_t before = inv_get_num(inv, r.item_data);
+                    if (before < 0) continue;
+                    inv_add_item(inv, r.item_data, need);
+                    int32_t after = inv_get_num(inv, r.item_data);
+                    int32_t got = (after > before) ? (after - before) : 0;
+                    if (got > 0)
+                    {
+                        granted.push_back({ inv, r.item_data, got, before });
+                        need -= got;
+                    }
+                }
+            }
+        }
+    }
+
+    alignas(32) uint8_t buf[512]{};
+    if (sf.piece_index_offset >= 0 && sf.piece_index_offset + 4 <= (int32_t)sf.parms_size)
+    {
+        std::memcpy(buf + sf.piece_index_offset, &e.piece_data_index, sizeof(int32_t));
+    }
+    if (sf.transform_offset >= 0 && sf.transform_offset + sf.transform_layout.struct_size <= (int32_t)sf.parms_size)
+    {
+        write_transform_into_buf(buf + sf.transform_offset, sf.transform_layout,
+                                 e.x, e.y, e.z, e.pitch, e.yaw, e.roll, e.scale_x, e.scale_y, e.scale_z);
+    }
+    if (sf.ghost_bool_prop)
+    {
+        int32_t goff = sf.ghost_bool_prop->GetOffset_Internal();
+        if (goff >= 0 && goff < (int32_t)sf.parms_size)
+            sf.ghost_bool_prop->SetPropertyValue(buf + goff, job.spawn_ghost);
+    }
+    if (sf.snapping_mode_offset >= 0 && sf.snapping_mode_offset + sf.snapping_mode_size <= (int32_t)sf.parms_size)
+    {
+        // EBuildSnappingMode::Free = 2 (use exact transform as given, never rely on interactive build preview)
+        buf[sf.snapping_mode_offset] = EBUILD_SNAPPING_MODE_FREE;
+    }
+    if (sf.inv_array_offset >= 0 && sf.inv_array_offset + (int32_t)sizeof(RawTArrayHeader) <= (int32_t)sf.parms_size)
+    {
+        // Legacy 4-param 1.0.x builds pass TArray<UInventoryComponent*>
+        if (invs.empty() && is_valid_obj(job.pc)) invs = get_player_inventories(job.pc);
+        if (!invs.empty())
+        {
+            RawTArrayHeader hdr{ invs.data(), (int32_t)invs.size(), (int32_t)invs.size() };
+            std::memcpy(buf + sf.inv_array_offset, &hdr, sizeof(hdr));
+        }
+    }
+    if (sf.piece_data_obj_offset >= 0 && is_valid_obj(e.piece_data_obj) &&
+        sf.piece_data_obj_offset + 8 <= (int32_t)sf.parms_size)
+    {
+        std::memcpy(buf + sf.piece_data_obj_offset, &e.piece_data_obj, sizeof(void*));
+    }
+
+    int32_t before_id = get_newest_piece_id();
+    bool called_ok = safe_process_event(job.bmc, sf.fn, buf, &out_exc);
+    int32_t after_id = get_newest_piece_id();
+
+    // Refund any unconsumed temporary items so the player's inventory is never modified
+    for (const auto& g : granted)
+    {
+        int32_t now = inv_get_num(g.inv, g.item);
+        int32_t extra = (now > g.before) ? (now - g.before) : 0;
+        if (extra > 0)
+        {
+            inv_remove_item(g.inv, g.item, std::min(extra, g.granted));
+        }
+    }
+
+    if (!called_ok) return false;
+    if (before_id >= 0 && after_id >= 0)
+    {
+        if (after_id > before_id)
+        {
+            out_new_id = after_id;
+            return true;
+        }
+        return false;
+    }
+    // If GlobalBuildingManager wasn't readable, trust successful ProcessEvent call
+    return true;
+}
+
+void step_active_job_on_game_thread()
+{
+    if (!g_active_job) return;
+
+    // Wall-clock pacing: max 4 real pieces (or 8 ghost pieces) every 100 ms (matches Builder's_Plans!)
+    auto now = std::chrono::steady_clock::now();
+    if (g_active_job->last_batch_at.time_since_epoch().count() != 0)
+    {
+        auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - g_active_job->last_batch_at).count();
+        if (elapsed_ms < 100) return;
+    }
+    g_active_job->last_batch_at = now;
+
+    // Re-validate PlayerController & BuildModeComponent every batch
+    if (!is_valid_obj(g_active_job->pc) || !is_valid_obj(g_active_job->bmc) || !ensure_spawn_fn_reflected(g_active_job->bmc))
+    {
+        finish_active_job("failed", "BuildModeComponent or Server_SpawnBuilding became invalid mid-delivery");
+        return;
+    }
+
+    if (!g_active_job->exited_build_mode)
+    {
+        g_active_job->exited_build_mode = true;
+        call_void_noarg(g_active_job->bmc, L"ExitAnyMode");
+    }
+
+    const int batch_limit = g_active_job->spawn_ghost ? 8 : 4;
+    for (int step = 0; step < batch_limit; ++step)
+    {
+        if (!g_active_job) return;
+        if (g_active_job->cursor >= g_active_job->entries.size())
+        {
+            std::ostringstream msg;
+            msg << "Spawned " << g_active_job->dispatched << " piece(s) ("
+                << g_active_job->failed << " failed, " << g_active_job->skipped << " skipped)";
+            finish_active_job(g_active_job->failed > 0 ? "complete_with_errors" : "complete", msg.str());
+            return;
+        }
+
+        const auto e = g_active_job->entries[g_active_job->cursor++];
+        int32_t new_id = -1;
+        unsigned long exc = 0;
+        if (spawn_single_entry(*g_active_job, e, new_id, exc))
+        {
+            g_active_job->dispatched += 1;
+            if (new_id > 0) g_active_job->spawned_piece_ids.push_back(new_id);
+        }
+        else
+        {
+            g_active_job->failed += 1;
+            if (g_active_job->failed <= 5)
+            {
+                std::wostringstream w;
+                w << L"Piece #" << g_active_job->cursor << L" (idx=" << e.piece_data_index
+                  << L") did not spawn (exc=0x" << std::hex << exc << std::dec << L")";
+                log_info(w.str());
+            }
+            if (exc != 0)
+            {
+                std::ostringstream msg;
+                msg << "Aborted safely after UE5 exception 0x" << std::hex << exc << std::dec
+                    << " (" << g_active_job->dispatched << " spawned before abort)";
+                finish_active_job("failed", msg.str());
+                return;
+            }
+        }
+    }
+
+    if (g_active_job)
+    {
+        if (g_active_job->cursor >= g_active_job->entries.size())
+        {
+            std::ostringstream msg;
+            msg << "Spawned " << g_active_job->dispatched << " piece(s) ("
+                << g_active_job->failed << " failed, " << g_active_job->skipped << " skipped)";
+            finish_active_job(g_active_job->failed > 0 ? "complete_with_errors" : "complete", msg.str());
+            return;
+        }
+        BridgeStatus st;
+        st.request_id = g_active_job->request_id;
+        st.command = "spawn_build";
+        st.state = "spawning";
+        st.total = g_active_job->entries.size();
+        st.dispatched = g_active_job->dispatched;
+        st.failed = g_active_job->failed;
+        st.skipped = g_active_job->skipped;
+        st.remapped = g_active_job->remapped;
+        st.message = "Spawning " + std::to_string(g_active_job->dispatched) + " / " +
+                     std::to_string(g_active_job->entries.size()) + "...";
+        set_status(std::move(st));
+    }
+}
+
+// ----------------------------------------------------------------------------
+// GlobalBuildingManager.BuildingPieces (TMap<int32, FBuildingPieceState>) Capture
+// 100% Runtime-Reflected + SEH-Guarded (captures EVERY instanced vanilla & modded piece!)
+// ----------------------------------------------------------------------------
+struct CapturedWorldPiece
+{
+    int32_t id = 0;
+    int32_t piece_data_index = 0;
+    double x = 0, y = 0, z = 0;
+    double pitch = 0, yaw = 0, roll = 0;
+    bool is_ghosted = false;
+    bool from_actor = false;
+    std::string piece_data_name;
+    std::string class_name;
+    std::vector<int32_t> neighbors;
+};
+
+struct RawScriptSparseArray
+{
+    void* Data;
+    int32_t ArrayNum;
+    int32_t ArrayMax;
+    // FScriptBitArray AllocationFlags (TInlineAllocator<4>):
+    uint32_t InlineFlags[4];
+    uint32_t* SecondaryFlags;
+    int32_t NumBits;
+    int32_t MaxBits;
+};
+
+struct ReflectedBuildingMapLayout
+{
+    bool probed = false;
+    bool valid = false;
+    int32_t key_offset = 0;
+    int32_t value_offset = 8;
+    int32_t elem_stride = 0;
+    // Inside FBuildingPieceState -> ClientVisible:
+    int32_t cv_offset = -1;
+    int32_t idx_offset = -1;
+    int32_t loc_offset = -1;
+    int32_t loc_size = 24;
+    int32_t yaw_offset = -1;
+    int32_t yaw_size = 4;
+    int32_t ghost_offset = -1;
+    uint8_t ghost_mask = 1;
+    // Inside FBuildingPieceState -> ServerOnly:
+    int32_t so_offset = -1;
+    int32_t neighbors_offset = -1;
+};
+
+ReflectedBuildingMapLayout g_bm_layout{};
+
+bool ensure_building_map_reflected(RC::Unreal::UObject* gbm)
+{
+    if (g_bm_layout.probed) return g_bm_layout.valid;
+    if (!is_valid_obj(gbm)) return false;
+    g_bm_layout.probed = true;
+
+    auto* prop = gbm->GetPropertyByNameInChain(L"BuildingPieces");
+    if (!prop) return false;
+    auto* map_prop = static_cast<RC::Unreal::FMapProperty*>(prop);
+    auto* key_prop = map_prop->GetKeyProp();
+    auto* val_prop = map_prop->GetValueProp();
+    if (!key_prop || !val_prop) return false;
+
+    const auto& ml = map_prop->GetMapLayout();
+    int32_t key_size = key_prop->GetElementSize();
+    int32_t val_size = val_prop->GetElementSize();
+    // UE 5.6 FScriptMapLayout: KeyOffset is ALWAYS 0 (not stored), ValueOffset is at +0, SetLayout.Size is at +12
+    g_bm_layout.key_offset = 0;
+    g_bm_layout.value_offset = ml.ValueOffset;
+
+    // Self-verify ValueOffset (for int32 key + 8-byte aligned struct value, ValueOffset is 4 or 8)
+    if (g_bm_layout.value_offset < key_size || g_bm_layout.value_offset > 32)
+    {
+        g_bm_layout.value_offset = (key_size + 7) & ~7;
+    }
+
+    int32_t min_expected = g_bm_layout.value_offset + val_size;
+    int32_t chosen_stride = 0;
+    if (ml.SetLayout.SparseArrayLayout.Size >= min_expected && ml.SetLayout.SparseArrayLayout.Size <= min_expected + 64)
+    {
+        chosen_stride = ml.SetLayout.SparseArrayLayout.Size;
+    }
+    else if (ml.SetLayout.Size >= min_expected && ml.SetLayout.Size <= min_expected + 64)
+    {
+        chosen_stride = ml.SetLayout.Size;
+    }
+    if (chosen_stride <= 0)
+    {
+        // Fallback: TSetElement<TPair<K,V>> = Pair + FSetElementId(4) + int32 HashIndex(4), 8-byte aligned
+        chosen_stride = ((min_expected + 8) + 7) & ~7;
+    }
+    g_bm_layout.elem_stride = chosen_stride;
+
+    auto* val_sp = static_cast<RC::Unreal::FStructProperty*>(val_prop);
+    auto* state_st = val_sp->GetStruct().ObjectPtr;
+    if (!is_valid_obj(state_st)) return false;
+
+    for (RC::Unreal::FField* f = state_st->GetChildProperties(); f != nullptr; f = f->Next())
+    {
+        auto* fp = static_cast<RC::Unreal::FProperty*>(f);
+        std::string fn = to_lower_ascii(wide_to_utf8(fp->GetName()));
+        if (fn == "clientvisible")
+        {
+            g_bm_layout.cv_offset = fp->GetOffset_Internal();
+            auto* cv_st = static_cast<RC::Unreal::FStructProperty*>(fp)->GetStruct().ObjectPtr;
+            if (is_valid_obj(cv_st))
+            {
+                for (RC::Unreal::FField* cf = cv_st->GetChildProperties(); cf != nullptr; cf = cf->Next())
+                {
+                    auto* cfp = static_cast<RC::Unreal::FProperty*>(cf);
+                    std::string cfn = to_lower_ascii(wide_to_utf8(cfp->GetName()));
+                    int32_t coff = cfp->GetOffset_Internal();
+                    int32_t csz = cfp->GetElementSize();
+                    if (cfn == "buildingpiecedataindex") g_bm_layout.idx_offset = coff;
+                    else if (cfn == "location") { g_bm_layout.loc_offset = coff; g_bm_layout.loc_size = csz; }
+                    else if (cfn == "yaw") { g_bm_layout.yaw_offset = coff; g_bm_layout.yaw_size = csz; }
+                    else if (cfn == "bghosted")
+                    {
+                        auto* bp = static_cast<RC::Unreal::FBoolProperty*>(cfp);
+                        g_bm_layout.ghost_offset = coff + bp->GetByteOffset();
+                        g_bm_layout.ghost_mask = bp->GetByteMask();
+                    }
+                }
+            }
+        }
+        else if (fn == "serveronly")
+        {
+            g_bm_layout.so_offset = fp->GetOffset_Internal();
+            auto* so_st = static_cast<RC::Unreal::FStructProperty*>(fp)->GetStruct().ObjectPtr;
+            if (is_valid_obj(so_st))
+            {
+                for (RC::Unreal::FField* sf = so_st->GetChildProperties(); sf != nullptr; sf = sf->Next())
+                {
+                    auto* sfp = static_cast<RC::Unreal::FProperty*>(sf);
+                    std::string sfn = to_lower_ascii(wide_to_utf8(sfp->GetName()));
+                    if (sfn == "neighborbuildingpieceids")
+                    {
+                        g_bm_layout.neighbors_offset = sfp->GetOffset_Internal();
+                    }
+                }
+            }
+        }
+    }
+
+    g_bm_layout.valid = (g_bm_layout.elem_stride > 0 && g_bm_layout.cv_offset >= 0 &&
+                         g_bm_layout.idx_offset >= 0 && g_bm_layout.loc_offset >= 0 && g_bm_layout.yaw_offset >= 0);
+
+    std::wostringstream log;
+    log << L"Reflected BuildingPieces TMap -> keyOff=" << g_bm_layout.key_offset
+        << L" valOff=" << g_bm_layout.value_offset
+        << L" stride=" << g_bm_layout.elem_stride << L" (valSize=" << val_size
+        << L" setSize=" << ml.SetLayout.Size << L" saSize=" << ml.SetLayout.SparseArrayLayout.Size << L")"
+        << L" cv@" << g_bm_layout.cv_offset << L" idx@" << g_bm_layout.idx_offset
+        << L" loc@" << g_bm_layout.loc_offset << L"/" << g_bm_layout.loc_size
+        << L" yaw@" << g_bm_layout.yaw_offset << L"/" << g_bm_layout.yaw_size
+        << L" so@" << g_bm_layout.so_offset << L" nb@" << g_bm_layout.neighbors_offset
+        << L" valid=" << (g_bm_layout.valid ? L"true" : L"false");
+    log_info(log.str());
+    return g_bm_layout.valid;
+}
+
+// Plain POD struct for SEH-protected TMap extraction (no C++ destructors inside __try)
+struct RawCapturedPod
+{
+    int32_t id;
+    int32_t data_idx;
+    double x, y, z;
+    double yaw;
+    uint8_t is_ghost;
+    int32_t nb_count;
+    int32_t nb[16];
+};
+
+int32_t seh_read_building_map_pods(void* map_ptr, const ReflectedBuildingMapLayout* lay,
+                                   RawCapturedPod* out_buf, int32_t max_out, int32_t* out_total_allocated)
+{
+    if (!map_ptr || !lay || !lay->valid) return 0;
+    __try
+    {
+        const auto* sa = reinterpret_cast<const RawScriptSparseArray*>(map_ptr);
+        if (!sa->Data || sa->ArrayNum <= 0 || sa->ArrayNum > 200000 || sa->ArrayMax < sa->ArrayNum)
+            return 0;
+
+        // Choose inline vs secondary bitset
+        const uint32_t* bits = sa->InlineFlags;
+        if (sa->MaxBits > 128)
+        {
+            if (!sa->SecondaryFlags) return 0;
+            bits = sa->SecondaryFlags;
+        }
+        int32_t limit = sa->ArrayNum;
+        if (sa->NumBits > 0 && sa->NumBits < limit) limit = sa->NumBits;
+
+        int32_t written = 0;
+        int32_t alloc_count = 0;
+        const uint8_t* base = static_cast<const uint8_t*>(sa->Data);
+
+        for (int32_t i = 0; i < limit; ++i)
+        {
+            uint32_t word = bits[i >> 5];
+            if ((word & (1u << (i & 31))) == 0) continue;
+            ++alloc_count;
+            if (!out_buf || written >= max_out) continue;
+
+            const uint8_t* elem = base + (size_t)i * (size_t)lay->elem_stride;
+            int32_t piece_id = 0;
+            std::memcpy(&piece_id, elem + lay->key_offset, sizeof(int32_t));
+            if (piece_id < 0) continue;
+
+            const uint8_t* state = elem + lay->value_offset;
+            const uint8_t* cv = state + lay->cv_offset;
+
+            RawCapturedPod pod{};
+            pod.id = piece_id;
+            std::memcpy(&pod.data_idx, cv + lay->idx_offset, sizeof(int32_t));
+
+            if (lay->loc_size >= 24)
+            {
+                double d[3]{};
+                std::memcpy(d, cv + lay->loc_offset, 24);
+                pod.x = d[0]; pod.y = d[1]; pod.z = d[2];
+            }
+            else
+            {
+                float f[3]{};
+                std::memcpy(f, cv + lay->loc_offset, 12);
+                pod.x = f[0]; pod.y = f[1]; pod.z = f[2];
+            }
+
+            if (lay->yaw_size >= 8)
+            {
+                std::memcpy(&pod.yaw, cv + lay->yaw_offset, sizeof(double));
+            }
+            else
+            {
+                float fy = 0.0f;
+                std::memcpy(&fy, cv + lay->yaw_offset, sizeof(float));
+                pod.yaw = (double)fy;
+            }
+
+            if (lay->ghost_offset >= 0)
+            {
+                pod.is_ghost = (cv[lay->ghost_offset] & lay->ghost_mask) ? 1 : 0;
+            }
+
+            if (lay->so_offset >= 0 && lay->neighbors_offset >= 0)
+            {
+                const auto* nb_arr = reinterpret_cast<const RawTArrayHeader*>(state + lay->so_offset + lay->neighbors_offset);
+                if (nb_arr->Data && nb_arr->Num > 0 && nb_arr->Num <= 128 && nb_arr->Max >= nb_arr->Num)
+                {
+                    const int32_t* nb_ids = static_cast<const int32_t*>(nb_arr->Data);
+                    int32_t cnt = nb_arr->Num < 16 ? nb_arr->Num : 16;
+                    pod.nb_count = cnt;
+                    for (int32_t k = 0; k < cnt; ++k) pod.nb[k] = nb_ids[k];
+                }
+            }
+
+            out_buf[written++] = pod;
+        }
+        if (out_total_allocated) *out_total_allocated = alloc_count;
+        return written;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return -1;
+    }
+}
+
+int32_t count_global_building_pieces()
+{
+    auto* gbm = get_global_building_manager();
+    if (!is_valid_obj(gbm) || !ensure_building_map_reflected(gbm)) return -1;
+    void* map_ptr = gbm->GetValuePtrByPropertyNameInChain(L"BuildingPieces");
+    int32_t total = 0;
+    int32_t res = seh_read_building_map_pods(map_ptr, &g_bm_layout, nullptr, 0, &total);
+    return res >= 0 ? total : -1;
+}
+
+bool check_cooked_bridge_pak_mounted()
+{
+    auto* cls = RC::Unreal::FUObjectHashTables::StaticFindObjectByPath(
+        nullptr, L"/Game/Mods/RSDWBuilderBridge/BPFL_RSDWBuilderBridge.BPFL_RSDWBuilderBridge_C", false, false);
+    if (is_valid_obj(cls)) return true;
+    auto* cdo = RC::Unreal::FUObjectHashTables::StaticFindObjectByPath(
+        nullptr, L"/Game/Mods/RSDWBuilderBridge/BPFL_RSDWBuilderBridge.Default__BPFL_RSDWBuilderBridge_C", false, false);
+    if (is_valid_obj(cdo)) return true;
+    auto* actor_cls = RC::Unreal::FUObjectHashTables::StaticFindObjectByPath(
+        nullptr, L"/Game/Mods/RSDWBuilderBridge/BP_RSDWBuilderBridge.BP_RSDWBuilderBridge_C", false, false);
+    return is_valid_obj(actor_cls);
+}
+
+bool call_is_game_paused(RC::Unreal::UObject* world_ctx)
+{
+    if (!is_valid_obj(world_ctx)) return false;
+    auto* gps = RC::Unreal::FUObjectHashTables::StaticFindObjectByPath(
+        nullptr, L"/Script/Engine.Default__GameplayStatics", false, false);
+    if (!is_valid_obj(gps)) return false;
+    auto* fn = gps->GetFunctionByNameInChain(L"IsGamePaused");
+    if (!is_valid_obj(fn)) return false;
+    uint16_t sz = fn->GetParmsSize();
+    if (sz < 9 || sz > 64) return false;
+    alignas(16) uint8_t buf[64]{};
+    safe_init_fn_params(fn, buf, sz);
+    std::memcpy(buf, &world_ctx, sizeof(world_ctx));
+    bool ok = safe_process_event(gps, fn, buf);
+    bool paused = ok && (buf[8] != 0);
+    safe_destroy_fn_params(fn, buf, sz);
+    return paused;
+}
+
+// ----------------------------------------------------------------------------
+// Settings Menu Server Authority / Admin Integration (Dynamic C ABI — Zero Hard Dependency)
+// ----------------------------------------------------------------------------
+std::wstring get_mod_dir_w();
+
+std::atomic<bool> g_sm_local_pin_unlocked{ false };
+std::mutex g_player_name_mutex;
+std::string g_cached_player_name;
+
+HMODULE find_settings_menu_module()
+{
+    std::wstring mod_dir = get_mod_dir_w();
+    if (mod_dir.empty()) return nullptr;
+    size_t slash = mod_dir.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return nullptr;
+    std::wstring mods_dir = mod_dir.substr(0, slash);
+    std::wstring sm_dll = mods_dir + L"\\SettingsMenu\\dlls\\main.dll";
+    return GetModuleHandleW(sm_dll.c_str());
+}
+
+int seh_read_fstring_pod(const void* fstr_ptr, wchar_t* out_buf, int max_chars)
+{
+    if (!fstr_ptr || !out_buf || max_chars <= 1) return 0;
+    __try
+    {
+        struct RawFString { const wchar_t* Data; int32_t Num; int32_t Max; };
+        const auto* fs = reinterpret_cast<const RawFString*>(fstr_ptr);
+        if (!fs->Data || fs->Num <= 0 || fs->Num > 256 || fs->Max < fs->Num) return 0;
+        int len = fs->Num;
+        if (len > 0 && fs->Data[len - 1] == L'\0') --len;
+        if (len <= 0) return 0;
+        if (len >= max_chars) len = max_chars - 1;
+        std::wmemcpy(out_buf, fs->Data, (size_t)len);
+        out_buf[len] = L'\0';
+        return len;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+std::string get_local_player_name(RC::Unreal::UObject* pc)
+{
+    if (!is_valid_obj(pc))
+    {
+        std::lock_guard<std::mutex> lk(g_player_name_mutex);
+        return g_cached_player_name;
+    }
+    RC::Unreal::UObject* ps = nullptr;
+    if (void* p = pc->GetValuePtrByPropertyNameInChain(L"PlayerState"))
+    {
+        ps = *reinterpret_cast<RC::Unreal::UObject**>(p);
+    }
+    if (is_valid_obj(ps))
+    {
+        if (void* name_ptr = ps->GetValuePtrByPropertyNameInChain(L"PlayerNamePrivate"))
+        {
+            wchar_t wbuf[128]{};
+            int n = seh_read_fstring_pod(name_ptr, wbuf, 128);
+            if (n > 0)
+            {
+                std::string name = wide_to_utf8(std::wstring(wbuf, (size_t)n));
+                if (!name.empty())
+                {
+                    std::lock_guard<std::mutex> lk(g_player_name_mutex);
+                    g_cached_player_name = name;
+                    return name;
+                }
+            }
+        }
+    }
+    std::lock_guard<std::mutex> lk(g_player_name_mutex);
+    return g_cached_player_name;
+}
+
+const char* sm_role_name(int role)
+{
+    switch (role)
+    {
+    case 1: return "Standalone";
+    case 2: return "ListenServer";
+    case 3: return "DedicatedServer";
+    case 4: return "RemoteClient";
+    default: return "Menu";
+    }
+}
+
+struct ServerAuthorityState
+{
+    bool sm_loaded = false;
+    std::string sm_version;
+    int role = 0; // 0=Menu, 1=Standalone, 2=ListenServer, 3=DedicatedServer, 4=RemoteClient
+    std::string role_name = "Menu";
+    bool in_world = false;
+    bool ue_has_authority = false;
+    bool is_host = false;
+    bool is_server = false;
+    bool is_client = false;
+    bool is_admin = false;
+    bool has_pin = false;
+    bool cheat_locked = false;
+    bool pin_unlocked = false;
+    bool authorized = false;
+    bool need_pin = false;
+    bool can_summon = false;
+    bool can_export = false;
+    std::string player_name;
+    std::string label = "In Menu";
+    std::string reason;
+};
+
+ServerAuthorityState evaluate_server_authority(bool in_world, bool ue_has_authority, const std::string& player_name)
+{
+    ServerAuthorityState a;
+    a.in_world = in_world;
+    a.ue_has_authority = ue_has_authority;
+    a.player_name = player_name;
+
+    HMODULE sm = find_settings_menu_module();
+    a.sm_loaded = (sm != nullptr);
+
+    using GetIntFn = int(__cdecl*)();
+    using GetStrFn = const char*(__cdecl*)();
+    using IsAdminFn = int(__cdecl*)(const char*);
+
+    int sm_role = -1;
+    bool sm_is_admin = false;
+    bool sm_cheat_locked = false;
+    bool sm_cheat_unlocked = false;
+
+    if (sm)
+    {
+        if (auto fn = reinterpret_cast<GetStrFn>(reinterpret_cast<void*>(GetProcAddress(sm, "SettingsMenu_Version"))))
+        {
+            const char* v = fn();
+            if (v) a.sm_version = v;
+        }
+        if (auto fn = reinterpret_cast<GetIntFn>(reinterpret_cast<void*>(GetProcAddress(sm, "SettingsMenu_GetRole"))))
+        {
+            sm_role = fn();
+        }
+        if (auto fn = reinterpret_cast<GetIntFn>(reinterpret_cast<void*>(GetProcAddress(sm, "SettingsMenu_HasPin"))))
+        {
+            a.has_pin = (fn() != 0);
+        }
+        if (auto fn = reinterpret_cast<GetIntFn>(reinterpret_cast<void*>(GetProcAddress(sm, "SettingsMenu_CheatLockedV1"))))
+        {
+            sm_cheat_locked = (fn() != 0);
+        }
+        if (auto fn = reinterpret_cast<GetIntFn>(reinterpret_cast<void*>(GetProcAddress(sm, "SettingsMenu_CheatUnlockedV1"))))
+        {
+            sm_cheat_unlocked = (fn() != 0);
+        }
+        if (auto fn = reinterpret_cast<IsAdminFn>(reinterpret_cast<void*>(GetProcAddress(sm, "SettingsMenu_IsAdmin"))))
+        {
+            if (!player_name.empty()) sm_is_admin = (fn(player_name.c_str()) != 0);
+        }
+    }
+
+    if (sm_role >= 0 && sm_role <= 4)
+    {
+        a.role = sm_role;
+    }
+    else
+    {
+        if (!in_world) a.role = 0;
+        else a.role = ue_has_authority ? 1 : 4;
+    }
+    // If Settings Menu still reports Menu right after entering a world, prefer live UE world check
+    if (a.role == 0 && in_world)
+    {
+        a.role = ue_has_authority ? 1 : 4;
+    }
+    if (!in_world || a.role == 0)
+    {
+        g_sm_local_pin_unlocked.store(false, std::memory_order_release);
+    }
+
+    a.role_name = sm_role_name(a.role);
+    a.is_host = (a.role == 1 || a.role == 2) || (in_world && ue_has_authority && a.role != 3);
+    a.is_server = (a.role == 2 || a.role == 3);
+    a.is_client = (a.role == 4) || (in_world && !ue_has_authority);
+    a.cheat_locked = sm_cheat_locked;
+    a.pin_unlocked = sm_cheat_unlocked || sm_is_admin || g_sm_local_pin_unlocked.load(std::memory_order_acquire);
+    a.is_admin = (a.is_host || a.is_server || sm_is_admin || a.pin_unlocked);
+
+    if (!in_world)
+    {
+        a.authorized = false;
+        a.need_pin = false;
+        a.can_summon = false;
+        a.can_export = false;
+        a.label = "In Menu";
+        a.reason = "Load into a world to summon or export buildings.";
+    }
+    else if (a.cheat_locked && !a.pin_unlocked)
+    {
+        a.authorized = false;
+        a.need_pin = true;
+        a.can_summon = false;
+        a.can_export = true;
+        a.label = "PIN Locked";
+        a.reason = "Building spawn is locked by Settings Menu / Honest Playthrough. Enter your Admin / Cheat PIN to unlock for this session.";
+    }
+    else if (a.is_client && !a.is_admin)
+    {
+        a.authorized = false;
+        a.need_pin = true;
+        a.can_summon = false;
+        a.can_export = true;
+        a.label = "Guest (PIN Required)";
+        a.reason = "Connected to a server as a non-admin guest. Enter the Settings Menu Server PIN (or be granted admin by the server) to unlock admin controls.";
+    }
+    else if (a.is_client && a.is_admin)
+    {
+        a.authorized = true;
+        a.need_pin = false;
+        a.can_summon = ue_has_authority;
+        a.can_export = true;
+        a.label = ue_has_authority ? "Server Admin" : "Server Admin (Client)";
+        a.reason = ue_has_authority
+            ? "Verified server admin."
+            : "Verified server admin via Settings Menu. Building capture/export is enabled; direct piece spawning requires world host authority.";
+    }
+    else
+    {
+        a.authorized = true;
+        a.need_pin = false;
+        a.can_summon = ue_has_authority;
+        a.can_export = true;
+        if (a.role == 2) a.label = "Host / Admin";
+        else if (a.role == 3) a.label = "Server Authority";
+        else a.label = a.pin_unlocked && a.cheat_locked ? "Solo (PIN Unlocked)" : "Host / Solo";
+        a.reason = "Authorized with world host authority.";
+    }
+    return a;
+}
+
+std::string serialize_authority_json(const ServerAuthorityState& a)
+{
+    std::ostringstream os;
+    os << "{"
+       << "\"sm_loaded\":" << (a.sm_loaded ? "true" : "false") << ","
+       << "\"sm_version\":" << json_escape(a.sm_version) << ","
+       << "\"role\":" << a.role << ","
+       << "\"role_name\":" << json_escape(a.role_name) << ","
+       << "\"in_world\":" << (a.in_world ? "true" : "false") << ","
+       << "\"ue_has_authority\":" << (a.ue_has_authority ? "true" : "false") << ","
+       << "\"is_host\":" << (a.is_host ? "true" : "false") << ","
+       << "\"is_server\":" << (a.is_server ? "true" : "false") << ","
+       << "\"is_client\":" << (a.is_client ? "true" : "false") << ","
+       << "\"is_admin\":" << (a.is_admin ? "true" : "false") << ","
+       << "\"has_pin\":" << (a.has_pin ? "true" : "false") << ","
+       << "\"cheat_locked\":" << (a.cheat_locked ? "true" : "false") << ","
+       << "\"pin_unlocked\":" << (a.pin_unlocked ? "true" : "false") << ","
+       << "\"authorized\":" << (a.authorized ? "true" : "false") << ","
+       << "\"need_pin\":" << (a.need_pin ? "true" : "false") << ","
+       << "\"can_summon\":" << (a.can_summon ? "true" : "false") << ","
+       << "\"can_export\":" << (a.can_export ? "true" : "false") << ","
+       << "\"player_name\":" << json_escape(a.player_name) << ","
+       << "\"label\":" << json_escape(a.label) << ","
+       << "\"reason\":" << json_escape(a.reason)
+       << "}";
+    return os.str();
+}
+
+ServerAuthorityState gt_evaluate_current_authority()
+{
+    auto* pc = get_local_player_controller();
+    auto* pawn = get_local_pawn(pc);
+    bool in_world = is_valid_obj(pawn);
+    bool ue_auth = in_world && call_bool_getter(pc, L"HasAuthority", true);
+    std::string pname = in_world ? get_local_player_name(pc) : std::string();
+    return evaluate_server_authority(in_world, ue_auth, pname);
+}
+
+std::string gt_handle_authority()
+{
+    ServerAuthorityState a = gt_evaluate_current_authority();
+    return "{\"ok\":true,\"authority\":" + serialize_authority_json(a) + "}";
+}
+
+std::string handle_authority_unlock(const std::string& body, int& out_status)
+{
+    JsonVal req;
+    JsonParser parser{ body, 0 };
+    if (!parser.parse_value(req) || req.type != JsonVal::Object)
+    {
+        out_status = 400;
+        return "{\"ok\":false,\"error\":\"Invalid JSON body\"}";
+    }
+    std::string pin = req.str("pin");
+    if (pin.empty())
+    {
+        out_status = 400;
+        return "{\"ok\":false,\"code\":0,\"error\":\"Enter the Server / Admin PIN.\"}";
+    }
+
+    HMODULE sm = find_settings_menu_module();
+    if (!sm)
+    {
+        out_status = 503;
+        return "{\"ok\":false,\"code\":-3,\"error\":\"Settings Menu is not loaded in this game session.\"}";
+    }
+
+    using CheckPinFn = int(__cdecl*)(const char*, const char*);
+    auto fn_check = reinterpret_cast<CheckPinFn>(reinterpret_cast<void*>(GetProcAddress(sm, "SettingsMenu_CheckPin")));
+    auto fn_unlock_helpy = reinterpret_cast<CheckPinFn>(reinterpret_cast<void*>(GetProcAddress(sm, "SettingsMenu_UnlockHelpyV1")));
+    if (!fn_check && !fn_unlock_helpy)
+    {
+        out_status = 503;
+        return "{\"ok\":false,\"code\":-3,\"error\":\"Installed Settings Menu build does not export PIN verification.\"}";
+    }
+
+    std::string pname;
+    {
+        std::lock_guard<std::mutex> lk(g_player_name_mutex);
+        pname = g_cached_player_name;
+    }
+
+    int code = -3;
+    if (fn_check) code = fn_check(pin.c_str(), pname.c_str());
+    int hcode = -3;
+    if (fn_unlock_helpy) hcode = fn_unlock_helpy(pin.c_str(), pname.c_str());
+
+    if (code == 1 || hcode == 1)
+    {
+        g_sm_local_pin_unlocked.store(true, std::memory_order_release);
+        std::string auth_json = run_on_game_thread(gt_handle_authority);
+        JsonVal auth_doc;
+        std::string auth_obj = "{}";
+        if (parse_json(auth_json, auth_doc))
+        {
+            // Re-evaluate directly to return fresh authority block
+            size_t pos = auth_json.find("\"authority\":");
+            if (pos != std::string::npos)
+            {
+                auth_obj = auth_json.substr(pos + 12);
+                if (!auth_obj.empty() && auth_obj.back() == '}') auth_obj.pop_back();
+            }
+        }
+        out_status = 200;
+        return "{\"ok\":true,\"code\":1,\"message\":\"Server Admin unlocked via Settings Menu PIN.\",\"authority\":" + auth_obj + "}";
+    }
+
+    int eff = (code != -3) ? code : hcode;
+    if (eff == -2)
+    {
+        out_status = 429;
+        return "{\"ok\":false,\"code\":-2,\"error\":\"Too many wrong PIN attempts. Wait a minute and try again.\"}";
+    }
+    if (eff == -1)
+    {
+        out_status = 400;
+        return "{\"ok\":false,\"code\":-1,\"error\":\"No Server PIN is configured. Set one in Settings Menu -> Settings -> Hosting.\"}";
+    }
+    out_status = 403;
+    return "{\"ok\":false,\"code\":0,\"error\":\"Wrong Server / Admin PIN.\"}";
+}
+
+// ----------------------------------------------------------------------------
+// Endpoint Handlers (Executed on Game Thread ONLY when HTTP request arrives)
+// ----------------------------------------------------------------------------
+std::string gt_handle_health()
+{
+    auto* pc = get_local_player_controller();
+    auto* pawn = get_local_pawn(pc);
+    auto* bmc = get_build_mode_component(pc);
+    bool in_world = is_valid_obj(pawn);
+    bool is_host = in_world && call_bool_getter(pc, L"HasAuthority", true);
+    std::string player_name = in_world ? get_local_player_name(pc) : std::string();
+    ServerAuthorityState auth = evaluate_server_authority(in_world, is_host, player_name);
+    bool can_spawn = in_world && is_host && auth.authorized && is_valid_obj(bmc) && ensure_spawn_fn_reflected(bmc);
+    bool cooked_pak = check_cooked_bridge_pak_mounted();
+    bool is_paused = in_world && call_is_game_paused(pc);
+
+    std::string map_name;
+    if (in_world && is_valid_obj(pc))
+    {
+        if (auto* w = pc->GetWorld())
+        {
+            map_name = wide_to_utf8(reinterpret_cast<RC::Unreal::UObject*>(w)->GetName());
+        }
+    }
+
+    Vec3 loc{};
+    Rot3 rot{};
+    if (in_world) call_get_actor_loc_rot(pawn, loc, rot);
+
+    std::vector<RC::Unreal::UObject*> piece_assets;
+    RC::Unreal::UObjectGlobals::FindAllOf(L"BuildingPieceData", piece_assets);
+    std::set<std::string> mod_roots;
+    for (auto* a : piece_assets)
+    {
+        if (!is_valid_obj(a)) continue;
+        std::string root = extract_ue_mod_root(wide_to_utf8(a->GetFullName()));
+        if (!root.empty()) mod_roots.insert(root);
+    }
+
+    int32_t newest_id = in_world ? get_newest_piece_id() : -1;
+    int32_t instanced_count = in_world ? count_global_building_pieces() : 0;
+    std::vector<RC::Unreal::UObject*> buildings;
+    if (in_world && instanced_count <= 0) RC::Unreal::UObjectGlobals::FindAllOf(L"BaseBuildingActor", buildings);
+    size_t building_count = instanced_count > 0 ? (size_t)instanced_count : buildings.size();
+
+    std::ostringstream os;
+    os << "{"
+       << "\"ok\":true,"
+       << "\"schema\":\"RSDWBuilderBridge.Player.v2\","
+       << "\"bridge_type\":\"native_dll\","
+       << "\"bridge_version\":" << json_escape(BRIDGE_VERSION) << ","
+       << "\"timestamp_unix\":" << (int64_t)std::time(nullptr) << ","
+       << "\"in_world\":" << (in_world ? "true" : "false") << ","
+       << "\"is_host\":" << (is_host ? "true" : "false") << ","
+       << "\"is_paused\":" << (is_paused ? "true" : "false") << ","
+       << "\"cooked_pak_mounted\":" << (cooked_pak ? "true" : "false") << ","
+       << "\"map_name\":" << json_escape(map_name) << ","
+       << "\"can_spawn\":" << (can_spawn ? "true" : "false") << ","
+       << "\"newest_piece_id\":" << newest_id << ","
+       << "\"spawn_fn_sig\":" << json_escape(g_spawn_fn_cache.summary) << ","
+       << "\"building_count\":" << building_count << ","
+       << "\"loaded_piece_data_count\":" << piece_assets.size() << ","
+       << "\"mounted_mod_roots\":[";
+    bool first = true;
+    for (const auto& r : mod_roots)
+    {
+        if (!first) os << ",";
+        first = false;
+        os << json_escape(r);
+    }
+    os << "],"
+       << "\"x\":" << fmt_num(loc.x) << ","
+       << "\"y\":" << fmt_num(loc.y) << ","
+       << "\"z\":" << fmt_num(loc.z) << ","
+       << "\"pitch\":" << fmt_num(rot.pitch) << ","
+       << "\"yaw\":" << fmt_num(rot.yaw) << ","
+       << "\"roll\":" << fmt_num(rot.roll) << ","
+       << "\"authority\":" << serialize_authority_json(auth) << ","
+       << "\"status\":" << serialize_status_json()
+       << "}";
+    return os.str();
+}
+
+std::string gt_handle_spawn(const std::string& body)
+{
+    if (g_active_job)
+    {
+        return "{\"ok\":false,\"error\":\"Another spawn job is already running\"}";
+    }
+    JsonVal req;
+    JsonParser parser{ body, 0 };
+    if (!parser.parse_value(req) || req.type != JsonVal::Object)
+    {
+        return "{\"ok\":false,\"error\":\"Invalid JSON body\"}";
+    }
+
+    std::string request_id = req.str("request_id", "dll-spawn");
+    std::string mode = req.str("mode", "in_front_of_player");
+    bool spawn_ghost = req.boolean("ghost", false);
+    bool free_build = req.boolean("free_build", !spawn_ghost);
+    bool allow_partial = req.boolean("allow_partial", false);
+    bool override_mod_check = req.boolean("override_mod_check", false);
+    double forward_cm = req.num("forward_cm", 400.0);
+    double yaw_offset = req.num("yaw_offset", 0.0);
+    double z_offset = req.num("z_offset", 0.0);
+
+    // Optional mod mount root overrides (e.g. when a pak or folder name changed: "/Game/Mods/Old" -> "/Game/Mods/New")
+    std::vector<std::pair<std::string, std::string>> mod_root_overrides;
+    if (const JsonVal* ov = req.get("mod_root_overrides"); ov && ov->type == JsonVal::Object)
+    {
+        for (const auto& [from_k, to_v] : ov->obj)
+        {
+            if (to_v.type == JsonVal::String && !from_k.empty() && !to_v.s.empty())
+            {
+                mod_root_overrides.emplace_back(from_k, to_v.s);
+            }
+        }
+    }
+
+    const JsonVal* build = req.get("build");
+    if (!build || build->type != JsonVal::Object) build = &req;
+    const JsonVal* pieces_arr = build->get("pieces");
+    if (!pieces_arr || pieces_arr->type != JsonVal::Array || pieces_arr->arr.empty())
+    {
+        return "{\"ok\":false,\"error\":\"Build JSON contains 0 building pieces\"}";
+    }
+
+    auto* pc = get_local_player_controller();
+    if (!is_valid_obj(pc))
+    {
+        return "{\"ok\":false,\"error\":\"Player is not in a world (local PlayerController unavailable)\"}";
+    }
+    bool ue_auth = call_bool_getter(pc, L"HasAuthority", true);
+    ServerAuthorityState auth = evaluate_server_authority(true, ue_auth, get_local_player_name(pc));
+    if (!auth.authorized)
+    {
+        return "{\"ok\":false,\"authority_denied\":true,\"need_pin\":" + std::string(auth.need_pin ? "true" : "false") +
+               ",\"error\":" + json_escape(auth.reason) + "}";
+    }
+    if (!ue_auth)
+    {
+        return "{\"ok\":false,\"authority_denied\":true,\"error\":\"Live build push requires hosting the world (solo or multiplayer host)\"}";
+    }
+    auto* bmc = get_build_mode_component(pc);
+    if (!is_valid_obj(bmc) || !ensure_spawn_fn_reflected(bmc))
+    {
+        return "{\"ok\":false,\"error\":\"Player is not in a world (BuildModeComponent unavailable)\"}";
+    }
+
+    // Index all loaded BuildingPieceData assets by full path, lowercase asset stem (for renamed paks!), canonical stem (prefix-agnostic for BUILDPIECE_DA_ <-> DA_ patch renames!), AND numeric index
+    auto extract_asset_stem_lower = [](const std::string& p) -> std::string {
+        size_t slash = p.rfind('/');
+        std::string tail = (slash != std::string::npos) ? p.substr(slash + 1) : p;
+        size_t dot = tail.find('.');
+        if (dot != std::string::npos) tail = tail.substr(0, dot);
+        return to_lower_ascii(tail);
+    };
+    auto canonical_piece_stem_lower = [](const std::string& stem_low) -> std::string {
+        if (stem_low.rfind("buildpiece_da_", 0) == 0) return stem_low.substr(14);
+        if (stem_low.rfind("buildpiece_", 0) == 0) return stem_low.substr(11);
+        if (stem_low.rfind("da_", 0) == 0) return stem_low.substr(3);
+        return stem_low;
+    };
+
+    std::vector<RC::Unreal::UObject*> piece_assets;
+    RC::Unreal::UObjectGlobals::FindAllOf(L"BuildingPieceData", piece_assets);
+    std::unordered_map<std::string, std::pair<int32_t, RC::Unreal::UObject*>> by_path;
+    std::unordered_map<std::string, std::pair<int32_t, RC::Unreal::UObject*>> by_stem;
+    std::unordered_map<std::string, std::pair<int32_t, RC::Unreal::UObject*>> by_canonical_stem;
+    std::unordered_map<int32_t, RC::Unreal::UObject*> by_idx;
+    by_path.reserve(piece_assets.size() * 2);
+    by_stem.reserve(piece_assets.size());
+    by_canonical_stem.reserve(piece_assets.size());
+    by_idx.reserve(piece_assets.size());
+    for (auto* a : piece_assets)
+    {
+        if (!is_valid_obj(a)) continue;
+        std::wstring full_w = a->GetFullName();
+        if (full_w.find(L"Default__") != std::wstring::npos) continue;
+        int32_t idx = -1;
+        if (auto* p = static_cast<int32_t*>(a->GetValuePtrByPropertyNameInChain(L"BuildingPieceDataIndex")))
+            idx = *p;
+        if (idx < 0) continue;
+        std::string full = wide_to_utf8(full_w);
+        by_path[full] = { idx, a };
+        size_t sp = full.find(' ');
+        if (sp != std::string::npos) by_path[full.substr(sp + 1)] = { idx, a };
+        std::string stem = extract_asset_stem_lower(full);
+        if (!stem.empty())
+        {
+            by_stem[stem] = { idx, a };
+            std::string canon = canonical_piece_stem_lower(stem);
+            if (!canon.empty() && by_canonical_stem.find(canon) == by_canonical_stem.end())
+            {
+                by_canonical_stem[canon] = { idx, a };
+            }
+        }
+        by_idx[idx] = a;
+    }
+
+    // Parse pieces & compute anchor origin
+    int64_t anchor_id = (int64_t)build->num("anchor_piece_id", -1);
+    bool has_anchor = false;
+    Vec3 origin{};
+    double origin_yaw = 0.0;
+    double sum_x = 0, sum_y = 0, min_z = 1e18;
+
+    struct ParsedRec
+    {
+        std::string pdn;
+        int32_t fallback_idx = -1;
+        double x = 0, y = 0, z = 0, pitch = 0, yaw = 0, roll = 0, sx = 1, sy = 1, sz = 1;
+    };
+    std::vector<ParsedRec> parsed;
+    parsed.reserve(pieces_arr->arr.size());
+    for (const auto& pv : pieces_arr->arr)
+    {
+        if (pv.type != JsonVal::Object) continue;
+        ParsedRec r;
+        r.pdn = pv.str("piece_data_name", "");
+        r.fallback_idx = (int32_t)pv.num("piece_data_index", -1);
+        r.x = pv.num("x", 0); r.y = pv.num("y", 0); r.z = pv.num("z", 0);
+        r.pitch = pv.num("pitch", 0); r.yaw = pv.num("yaw", 0); r.roll = pv.num("roll", 0);
+        r.sx = pv.num("scale_x", 1); r.sy = pv.num("scale_y", 1); r.sz = pv.num("scale_z", 1);
+        sum_x += r.x; sum_y += r.y; if (r.z < min_z) min_z = r.z;
+        if (anchor_id >= 0 && (int64_t)pv.num("piece_id", -2) == anchor_id)
+        {
+            has_anchor = true;
+            origin = { r.x, r.y, r.z };
+            origin_yaw = r.yaw;
+        }
+        parsed.push_back(std::move(r));
+    }
+    if (!has_anchor && !parsed.empty())
+    {
+        origin = { sum_x / (double)parsed.size(), sum_y / (double)parsed.size(), min_z > 1e17 ? 0.0 : min_z };
+        origin_yaw = 0.0;
+    }
+
+    bool relative = (mode == "at_player" || mode == "in_front_of_player");
+    Vec3 target_loc{};
+    double delta_yaw = 0.0;
+    if (relative)
+    {
+        auto* pawn = get_local_pawn(pc);
+        Vec3 ploc{};
+        Rot3 prot{};
+        if (!call_get_actor_loc_rot(pawn, ploc, prot))
+        {
+            return "{\"ok\":false,\"error\":\"Live player pawn location unavailable\"}";
+        }
+        double rad = prot.yaw * PI / 180.0;
+        double fwd = (mode == "in_front_of_player") ? forward_cm : 0.0;
+        target_loc = { ploc.x + std::cos(rad) * fwd, ploc.y + std::sin(rad) * fwd, ploc.z - 88.0 + z_offset };
+        delta_yaw = prot.yaw + yaw_offset - origin_yaw;
+    }
+
+    double cos_t = std::cos(delta_yaw * PI / 180.0);
+    double sin_t = std::sin(delta_yaw * PI / 180.0);
+
+    auto job = std::make_unique<ActiveSpawnJob>();
+    job->request_id = request_id;
+    job->pc = pc;
+    job->bmc = bmc;
+    job->spawn_ghost = spawn_ghost;
+    job->free_build = free_build;
+    std::set<std::string> missing_mods;
+
+    for (const auto& r : parsed)
+    {
+        int32_t live_idx = -1;
+        RC::Unreal::UObject* live_obj = nullptr;
+        bool remapped = false;
+
+        // 1. Exact path match
+        auto it = by_path.find(r.pdn);
+        if (it == by_path.end())
+        {
+            size_t sp = r.pdn.find(' ');
+            if (sp != std::string::npos) it = by_path.find(r.pdn.substr(sp + 1));
+        }
+        // 2. User-specified mod_root_overrides prefix rewrite (e.g. renamed pak mount path)
+        if (it == by_path.end() && !mod_root_overrides.empty())
+        {
+            std::string cand = r.pdn;
+            size_t sp = cand.find(' ');
+            if (sp != std::string::npos) cand = cand.substr(sp + 1);
+            for (const auto& [from_root, to_root] : mod_root_overrides)
+            {
+                if (cand.rfind(from_root, 0) == 0)
+                {
+                    std::string rewritten = to_root + cand.substr(from_root.size());
+                    it = by_path.find(rewritten);
+                    if (it != by_path.end()) break;
+                }
+            }
+        }
+        // 3. Smart asset-stem match (handles renamed mod paks, moved folders, AND BUILDPIECE_DA_ <-> DA_ patch renames!)
+        if (it == by_path.end())
+        {
+            std::string stem = extract_asset_stem_lower(r.pdn);
+            if (!stem.empty())
+            {
+                auto sit = by_stem.find(stem);
+                if (sit != by_stem.end())
+                {
+                    live_idx = sit->second.first;
+                    live_obj = sit->second.second;
+                    remapped = true;
+                }
+                else
+                {
+                    std::string canon = canonical_piece_stem_lower(stem);
+                    auto cit = !canon.empty() ? by_canonical_stem.find(canon) : by_canonical_stem.end();
+                    if (cit != by_canonical_stem.end())
+                    {
+                        live_idx = cit->second.first;
+                        live_obj = cit->second.second;
+                        remapped = true;
+                    }
+                }
+            }
+        }
+        if (it != by_path.end())
+        {
+            live_idx = it->second.first;
+            live_obj = it->second.second;
+            remapped = (live_idx != r.fallback_idx);
+        }
+        else if (live_idx < 0)
+        {
+            std::string mod_root = extract_ue_mod_root(r.pdn);
+            if (!mod_root.empty() && !override_mod_check)
+            {
+                missing_mods.insert(mod_root);
+                job->skipped += 1;
+                continue;
+            }
+            // Only fall back to raw numeric piece_data_index if no piece_data_name was provided;
+            // never silently substitute an unrelated vanilla piece from a stale catalog index (e.g. Zamorak Flag #461 for Wooden Barrel #707)!
+            if (r.pdn.empty() && r.fallback_idx >= 0)
+            {
+                live_idx = r.fallback_idx;
+                auto iit = by_idx.find(live_idx);
+                if (iit != by_idx.end()) live_obj = iit->second;
+            }
+            else
+            {
+                if (!mod_root.empty()) missing_mods.insert(mod_root);
+                job->skipped += 1;
+                continue;
+            }
+        }
+
+        if (remapped) job->remapped += 1;
+        SpawnEntry e;
+        e.piece_data_index = live_idx;
+        e.piece_data_obj = live_obj;
+        e.pitch = r.pitch; e.yaw = r.yaw; e.roll = r.roll;
+        e.scale_x = r.sx; e.scale_y = r.sy; e.scale_z = r.sz;
+        if (relative)
+        {
+            double dx = r.x - origin.x;
+            double dy = r.y - origin.y;
+            double dz = r.z - origin.z;
+            e.x = target_loc.x + (dx * cos_t - dy * sin_t);
+            e.y = target_loc.y + (dx * sin_t + dy * cos_t);
+            e.z = target_loc.z + dz;
+            e.yaw = r.yaw + delta_yaw;
+        }
+        else
+        {
+            e.x = r.x; e.y = r.y; e.z = r.z;
+        }
+        job->entries.push_back(e);
+    }
+
+    // Sort bottom-to-top by Z so foundations spawn before walls/roofs (prevents stability collapses!)
+    std::stable_sort(job->entries.begin(), job->entries.end(), [](const SpawnEntry& a, const SpawnEntry& b) {
+        return a.z < b.z - 1.0;
+    });
+
+    if (!missing_mods.empty() && !allow_partial && !override_mod_check)
+    {
+        BridgeStatus st;
+        st.request_id = request_id;
+        st.command = "spawn_build";
+        st.state = "missing_mods";
+        st.total = parsed.size();
+        st.skipped = job->skipped;
+        st.missing_mods.assign(missing_mods.begin(), missing_mods.end());
+        std::ostringstream msg;
+        msg << "Push blocked — unmounted mod(s): ";
+        bool f = true;
+        for (const auto& m : missing_mods) { if (!f) msg << ", "; f = false; msg << m; }
+        st.message = msg.str();
+        set_status(std::move(st));
+        return "{\"ok\":false,\"error\":" + json_escape(msg.str()) + ",\"status\":" + serialize_status_json() + "}";
+    }
+
+    if (job->entries.empty())
+    {
+        return "{\"ok\":false,\"error\":\"No spawnable building pieces resolved in live game\"}";
+    }
+
+    size_t total_count = job->entries.size();
+    size_t remapped_count = job->remapped;
+    BridgeStatus st;
+    st.request_id = request_id;
+    st.command = "spawn_build";
+    st.state = "spawning";
+    st.total = total_count;
+    st.skipped = job->skipped;
+    st.remapped = remapped_count;
+    st.message = "Spawning " + std::to_string(total_count) + " piece(s) via native DLL v2.1.0 (" +
+                 (spawn_ghost ? "ghosts" : (free_build ? "free-build" : "bag-paid")) + ", Free snapping)";
+    set_status(std::move(st));
+
+    log_info(L"Queued spawn_build: " + std::to_wstring(total_count) + L" piece(s), ghost=" +
+             (spawn_ghost ? L"true" : L"false") + L", free_build=" + (free_build ? L"true" : L"false"));
+
+    g_active_job = std::move(job);
+    g_has_pending_work.store(true, std::memory_order_release);
+
+    std::ostringstream os;
+    os << "{\"ok\":true,\"request_id\":" << json_escape(request_id)
+       << ",\"total\":" << total_count
+       << ",\"remapped\":" << remapped_count
+       << ",\"spawn_fn_sig\":" << json_escape(g_spawn_fn_cache.summary) << "}";
+    return os.str();
+}
+
+std::string gt_handle_capture(const std::string& body)
+{
+    double radius_cm = 5000.0;
+    std::string mode = "connected";
+    bool include_ghosts = false;
+    size_t max_pieces = 4000;
+    if (!body.empty())
+    {
+        JsonVal req;
+        JsonParser p{ body, 0 };
+        if (p.parse_value(req) && req.type == JsonVal::Object)
+        {
+            radius_cm = req.num("radius_cm", 5000.0);
+            mode = req.str("mode", "connected");
+            include_ghosts = req.boolean("include_ghosts", false);
+            double mp = req.num("max_pieces", 4000.0);
+            if (mp >= 1 && mp <= 16000) max_pieces = (size_t)mp;
+        }
+    }
+
+    auto* pc = get_local_player_controller();
+    auto* pawn = get_local_pawn(pc);
+    Vec3 ploc{};
+    Rot3 prot{};
+    if (!call_get_actor_loc_rot(pawn, ploc, prot))
+    {
+        return "{\"ok\":false,\"error\":\"Player pawn unavailable for capture (enter a world first)\"}";
+    }
+
+    // Index all loaded BuildingPieceData assets by BuildingPieceDataIndex -> full name
+    std::vector<RC::Unreal::UObject*> piece_assets;
+    RC::Unreal::UObjectGlobals::FindAllOf(L"BuildingPieceData", piece_assets);
+    std::unordered_map<int32_t, std::string> pdn_by_idx;
+    pdn_by_idx.reserve(piece_assets.size());
+    for (auto* a : piece_assets)
+    {
+        if (!is_valid_obj(a)) continue;
+        std::wstring full_w = a->GetFullName();
+        if (full_w.find(L"Default__") != std::wstring::npos) continue;
+        if (auto* ip = static_cast<int32_t*>(a->GetValuePtrByPropertyNameInChain(L"BuildingPieceDataIndex")))
+        {
+            if (*ip >= 0) pdn_by_idx[*ip] = wide_to_utf8(full_w);
+        }
+    }
+
+    // 1. Read ALL instanced building pieces from GlobalBuildingManager.BuildingPieces
+    std::vector<CapturedWorldPiece> all_world;
+    std::unordered_map<int32_t, size_t> id_to_pos;
+    int32_t map_total_alloc = 0;
+    int32_t map_raw_read = 0;
+    auto* gbm = get_global_building_manager();
+    if (is_valid_obj(gbm) && ensure_building_map_reflected(gbm))
+    {
+        void* map_ptr = gbm->GetValuePtrByPropertyNameInChain(L"BuildingPieces");
+        std::vector<RawCapturedPod> pods(32768);
+        int32_t n = seh_read_building_map_pods(map_ptr, &g_bm_layout, pods.data(), (int32_t)pods.size(), &map_total_alloc);
+        map_raw_read = n;
+        if (n > 0)
+        {
+            all_world.reserve((size_t)n);
+            id_to_pos.reserve((size_t)n);
+            for (int32_t i = 0; i < n; ++i)
+            {
+                const auto& pod = pods[i];
+                if (pod.is_ghost && !include_ghosts) continue;
+                auto it = pdn_by_idx.find(pod.data_idx);
+                if (it == pdn_by_idx.end()) continue;
+
+                CapturedWorldPiece wp;
+                wp.id = pod.id;
+                wp.piece_data_index = pod.data_idx;
+                wp.x = pod.x; wp.y = pod.y; wp.z = pod.z;
+                wp.yaw = pod.yaw;
+                wp.is_ghosted = (pod.is_ghost != 0);
+                wp.piece_data_name = it->second;
+                for (int32_t k = 0; k < pod.nb_count; ++k) wp.neighbors.push_back(pod.nb[k]);
+                id_to_pos[wp.id] = all_world.size();
+                all_world.push_back(std::move(wp));
+            }
+        }
+    }
+
+    // 2. Select pieces by mode ("connected" BFS flood-fill from nearest piece OR "radius")
+    std::vector<CapturedWorldPiece> selected;
+    size_t instanced_selected = 0;
+
+    if (mode == "connected" && !all_world.empty())
+    {
+        // Find nearest piece within 25m of player (dz weighted 0.5x like Builder's_Plans)
+        int32_t start_id = -1;
+        double best_d2 = 2500.0 * 2500.0;
+        for (const auto& wp : all_world)
+        {
+            double dx = wp.x - ploc.x, dy = wp.y - ploc.y, dz = (wp.z - ploc.z) * 0.5;
+            double d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < best_d2) { best_d2 = d2; start_id = wp.id; }
+        }
+        if (start_id >= 0)
+        {
+            std::unordered_set<int32_t> visited;
+            std::deque<int32_t> q;
+            visited.insert(start_id);
+            q.push_back(start_id);
+
+            auto drain_bfs = [&]() {
+                while (!q.empty() && visited.size() < max_pieces)
+                {
+                    int32_t cur = q.front();
+                    q.pop_front();
+                    auto it = id_to_pos.find(cur);
+                    if (it == id_to_pos.end()) continue;
+                    for (int32_t nb : all_world[it->second].neighbors)
+                    {
+                        if (visited.size() >= max_pieces) break;
+                        if (id_to_pos.count(nb) && visited.insert(nb).second) q.push_back(nb);
+                    }
+                }
+            };
+            drain_bfs();
+
+            // 2 proximity passes (<= 300 cm) to include nearby unlinked props/fences/chests belonging to the build
+            for (int pass = 0; pass < 2 && visited.size() < max_pieces; ++pass)
+            {
+                std::vector<Vec3> cur_pts;
+                cur_pts.reserve(visited.size());
+                for (int32_t id : visited)
+                {
+                    const auto& wp = all_world[id_to_pos[id]];
+                    cur_pts.push_back({ wp.x, wp.y, wp.z });
+                }
+                bool added_any = false;
+                for (const auto& wp : all_world)
+                {
+                    if (visited.size() >= max_pieces) break;
+                    if (visited.count(wp.id)) continue;
+                    for (const auto& pt : cur_pts)
+                    {
+                        if (std::abs(wp.x - pt.x) <= 300.0 && std::abs(wp.y - pt.y) <= 300.0 && std::abs(wp.z - pt.z) <= 300.0)
+                        {
+                            if (visited.insert(wp.id).second)
+                            {
+                                q.push_back(wp.id);
+                                added_any = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+                if (!added_any) break;
+                drain_bfs();
+            }
+
+            selected.reserve(visited.size());
+            for (int32_t id : visited)
+            {
+                selected.push_back(all_world[id_to_pos[id]]);
+            }
+            instanced_selected = selected.size();
+        }
+    }
+
+    // Radius capture (or fallback if connected found nothing within 25m and radius_cm > 0)
+    if (selected.empty() && !all_world.empty() && (mode != "connected" || radius_cm > 0.0))
+    {
+        double r2 = radius_cm * radius_cm;
+        for (const auto& wp : all_world)
+        {
+            if (selected.size() >= max_pieces) break;
+            if (radius_cm > 0.0)
+            {
+                double dx = wp.x - ploc.x, dy = wp.y - ploc.y, dz = wp.z - ploc.z;
+                if (dx * dx + dy * dy + dz * dz > r2) continue;
+            }
+            selected.push_back(wp);
+        }
+        instanced_selected = selected.size();
+    }
+
+    // 3. Also append any BaseBuildingActor pieces in range not already captured by GlobalBuildingManager
+    size_t actor_added = 0;
+    std::vector<RC::Unreal::UObject*> actors;
+    RC::Unreal::UObjectGlobals::FindAllOf(L"BaseBuildingActor", actors);
+    double actor_r = (mode == "connected") ? 1000.0 : radius_cm;
+    double actor_r2 = actor_r * actor_r;
+    for (auto* a : actors)
+    {
+        if (selected.size() >= max_pieces) break;
+        if (!is_valid_obj(a)) continue;
+        Vec3 loc{};
+        Rot3 rot{};
+        if (!call_get_actor_loc_rot(a, loc, rot)) continue;
+        if (actor_r > 0.0)
+        {
+            double dx = loc.x - ploc.x, dy = loc.y - ploc.y, dz = loc.z - ploc.z;
+            if (dx * dx + dy * dy + dz * dz > actor_r2) continue;
+        }
+        // Skip duplicates within 5cm of an already-captured instanced piece
+        bool dup = false;
+        for (const auto& s : selected)
+        {
+            if (std::abs(s.x - loc.x) < 5.0 && std::abs(s.y - loc.y) < 5.0 && std::abs(s.z - loc.z) < 5.0)
+            {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) continue;
+
+        std::string cls_name;
+        if (auto* cls = a->GetClassPrivate()) cls_name = wide_to_utf8(cls->GetFullName());
+        std::string pdn;
+        int32_t pd_idx = 0;
+        if (auto* p = static_cast<RC::Unreal::UObject**>(a->GetValuePtrByPropertyNameInChain(L"BuildingPieceData")))
+        {
+            if (is_valid_obj(*p))
+            {
+                pdn = wide_to_utf8((*p)->GetFullName());
+                if (auto* ip = static_cast<int32_t*>((*p)->GetValuePtrByPropertyNameInChain(L"BuildingPieceDataIndex")))
+                    pd_idx = *ip;
+            }
+        }
+        if (pdn.empty() && cls_name.empty()) continue;
+
+        CapturedWorldPiece wp;
+        wp.id = (int32_t)(1000000 + actor_added + 1);
+        wp.piece_data_index = pd_idx;
+        wp.x = loc.x; wp.y = loc.y; wp.z = loc.z;
+        wp.pitch = rot.pitch; wp.yaw = rot.yaw; wp.roll = rot.roll;
+        wp.piece_data_name = pdn;
+        wp.class_name = cls_name;
+        wp.from_actor = true;
+        selected.push_back(std::move(wp));
+        ++actor_added;
+    }
+
+    if (selected.empty())
+    {
+        std::string err = (mode == "connected")
+            ? "No building pieces found within 10m of your character. Stand closer to a build or choose a wider Radius capture."
+            : "No building pieces found within the selected capture radius.";
+        return "{\"ok\":false,\"error\":" + json_escape(err) + "}";
+    }
+
+    // Pick lowest-Z piece closest to centroid as anchor_piece_id
+    double cx = 0, cy = 0, min_z = 1e18;
+    for (const auto& s : selected) { cx += s.x; cy += s.y; if (s.z < min_z) min_z = s.z; }
+    cx /= (double)selected.size();
+    cy /= (double)selected.size();
+    int32_t anchor_id = 1;
+    double best_anchor_score = 1e30;
+
+    std::ostringstream pieces_os;
+    for (size_t i = 0; i < selected.size(); ++i)
+    {
+        const auto& s = selected[i];
+        int32_t out_id = (int32_t)(i + 1);
+        double score = (s.z - min_z) * 10.0 + std::hypot(s.x - cx, s.y - cy);
+        if (score < best_anchor_score) { best_anchor_score = score; anchor_id = out_id; }
+
+        if (i > 0) pieces_os << ",";
+        pieces_os << "{"
+                  << "\"piece_id\":" << out_id << ","
+                  << "\"class_name\":" << json_escape(s.class_name) << ","
+                  << "\"piece_data_name\":" << json_escape(s.piece_data_name) << ","
+                  << "\"piece_data_index\":" << s.piece_data_index << ","
+                  << "\"x\":" << fmt_num(s.x) << ",\"y\":" << fmt_num(s.y) << ",\"z\":" << fmt_num(s.z) << ","
+                  << "\"pitch\":" << fmt_num(s.pitch) << ",\"yaw\":" << fmt_num(s.yaw) << ",\"roll\":" << fmt_num(s.roll) << ","
+                  << "\"scale_x\":1,\"scale_y\":1,\"scale_z\":1,\"stability\":3000,"
+                  << "\"is_ghosted\":" << (s.is_ghosted ? "true" : "false")
+                  << "}";
+    }
+
+    log_info(L"Captured " + std::to_wstring(selected.size()) + L" piece(s) (instanced=" +
+             std::to_wstring(instanced_selected) + L"/" + std::to_wstring(all_world.size()) +
+             L" mapAlloc=" + std::to_wstring(map_total_alloc) + L" rawRead=" + std::to_wstring(map_raw_read) +
+             L", actors=" + std::to_wstring(actor_added) +
+             L", mode=" + utf8_to_wide(mode) + L")");
+
+    std::ostringstream out;
+    out << "{\"ok\":true,\"count\":" << selected.size()
+        << ",\"instanced_count\":" << instanced_selected
+        << ",\"actor_count\":" << actor_added
+        << ",\"mode\":" << json_escape(mode)
+        << ",\"data\":{"
+        << "\"schema\":\"rsdwtools.buildings.v1\","
+        << "\"name\":\"In-Game Capture\","
+        << "\"generated_unix\":" << (int64_t)std::time(nullptr) << ","
+        << "\"anchor_piece_id\":" << anchor_id << ","
+        << "\"count\":" << selected.size() << ","
+        << "\"skipped\":0,\"item_count\":0,\"item_skipped\":0,\"hidden\":0,"
+        << "\"pieces\":[" << pieces_os.str() << "],"
+        << "\"items\":[],\"actors\":[]"
+        << "}}";
+    return out.str();
+}
+
+std::string gt_handle_delete_ghosts()
+{
+    ServerAuthorityState auth = gt_evaluate_current_authority();
+    if (!auth.authorized)
+    {
+        return "{\"ok\":false,\"authority_denied\":true,\"need_pin\":" + std::string(auth.need_pin ? "true" : "false") +
+               ",\"error\":" + json_escape(auth.reason) + "}";
+    }
+    std::vector<RC::Unreal::UObject*> actors;
+    RC::Unreal::UObjectGlobals::FindAllOf(L"BaseBuildingActor", actors);
+    size_t deleted = 0;
+    for (auto* a : actors)
+    {
+        if (!is_valid_obj(a)) continue;
+        bool is_ghost = false;
+        if (auto* bp = a->GetValuePtrByPropertyNameInChain(L"bIsGhosted"))
+            is_ghost = (*static_cast<uint8_t*>(bp) != 0);
+        if (!is_ghost) continue;
+        if (auto* fn = a->GetFunctionByNameInChain(L"K2_DestroyActor"))
+        {
+            if (safe_process_event(a, fn, nullptr)) ++deleted;
+        }
+    }
+    BridgeStatus st;
+    st.command = "delete_ghosts";
+    st.state = "complete";
+    st.total = deleted;
+    st.dispatched = deleted;
+    st.message = "Removed " + std::to_string(deleted) + " ghost piece(s)";
+    set_status(std::move(st));
+    return "{\"ok\":true,\"deleted\":" + std::to_string(deleted) + "}";
+}
+
+std::string gt_handle_cancel()
+{
+    if (g_active_job)
+    {
+        finish_active_job("cancelled", "Cancelled by user");
+    }
+    else
+    {
+        BridgeStatus st;
+        st.command = "cancel";
+        st.state = "idle";
+        st.message = "No active delivery";
+        set_status(std::move(st));
+    }
+    return "{\"ok\":true}";
+}
+
+// ----------------------------------------------------------------------------
+// Blocking Winsock2 HTTP Server Thread (0.0% CPU while idle, Exit-Safe!)
+// + Companion API Discovery, Loopback Client, Settings Menu sm.ask/sm.status
+//   Zero-Polling Watcher & C ABI Exports
+// ----------------------------------------------------------------------------
+std::atomic<SOCKET> g_listen_sock{ INVALID_SOCKET };
+HANDLE g_http_thread = nullptr;
+HANDLE g_sm_thread = nullptr;
+HANDLE g_sm_stop_event = nullptr;
+
+std::wstring get_mod_dir_w()
+{
+    HMODULE hmod = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&get_mod_dir_w),
+            &hmod) ||
+        !hmod)
+    {
+        return {};
+    }
+    wchar_t path_buf[MAX_PATH * 2]{};
+    DWORD n = GetModuleFileNameW(hmod, path_buf, (DWORD)(sizeof(path_buf) / sizeof(wchar_t) - 1));
+    if (n == 0) return {};
+    std::wstring dll_path(path_buf, n);
+    // dlls/main.dll -> parent -> parent = RSDWBuilderBridge mod root
+    size_t slash1 = dll_path.find_last_of(L"\\/");
+    if (slash1 == std::wstring::npos) return {};
+    std::wstring dlls_dir = dll_path.substr(0, slash1);
+    size_t slash2 = dlls_dir.find_last_of(L"\\/");
+    if (slash2 == std::wstring::npos) return dlls_dir;
+    return dlls_dir.substr(0, slash2);
+}
+
+bool read_file_utf8(const std::wstring& path, std::string& out)
+{
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0 || sz.QuadPart > 4 * 1024 * 1024)
+    {
+        CloseHandle(h);
+        return false;
+    }
+    out.resize((size_t)sz.QuadPart);
+    DWORD rd = 0;
+    bool ok = (sz.QuadPart == 0) || (ReadFile(h, out.data(), (DWORD)sz.QuadPart, &rd, nullptr) && rd == (DWORD)sz.QuadPart);
+    CloseHandle(h);
+    return ok;
+}
+
+bool write_file_utf8_atomic(const std::wstring& path, const std::string& content)
+{
+    std::wstring tmp = path + L".tmp";
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD wr = 0;
+    bool ok = content.empty() || (WriteFile(h, content.data(), (DWORD)content.size(), &wr, nullptr) && wr == (DWORD)content.size());
+    CloseHandle(h);
+    if (!ok)
+    {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+}
+
+bool discover_companion_api(uint16_t& out_port, std::string& out_base_url)
+{
+    out_port = COMPANION_DEFAULT_PORT;
+    out_base_url = "http://127.0.0.1:" + std::to_string(COMPANION_DEFAULT_PORT) + "/api/companion/v1";
+    wchar_t appdata[MAX_PATH * 2]{};
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", appdata, (DWORD)(sizeof(appdata) / sizeof(wchar_t) - 1));
+    if (n == 0) return false;
+    std::wstring disc = std::wstring(appdata, n) + L"\\RSDWBaseBuilder\\companion-api.json";
+    std::string raw;
+    if (!read_file_utf8(disc, raw))
+    {
+        disc = std::wstring(appdata, n) + L"\\RSDWBaseBuilder\\bridge.json";
+        if (!read_file_utf8(disc, raw)) return false;
+    }
+    JsonVal root;
+    if (!parse_json(raw, root) || root.type != JsonVal::Object) return false;
+    int p = (int)root.num("port", 0);
+    if (p > 0 && p <= 65535)
+    {
+        out_port = (uint16_t)p;
+        out_base_url = "http://127.0.0.1:" + std::to_string(out_port) + "/api/companion/v1";
+        return true;
+    }
+    return false;
+}
+
+bool loopback_http_request_raw(uint16_t port, const std::string& method, const std::string& path, const std::string& body, int& out_status, std::string& out_content_type, std::string& out_body, int timeout_ms = 2500)
+{
+    out_status = 0;
+    out_content_type = "application/json; charset=utf-8";
+    out_body.clear();
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return false;
+    DWORD tv = (DWORD)timeout_ms;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof(tv));
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    if (connect(s, (sockaddr*)&addr, sizeof(addr)) != 0)
+    {
+        closesocket(s);
+        return false;
+    }
+
+    std::ostringstream req;
+    req << method << " " << path << " HTTP/1.1\r\n"
+        << "Host: 127.0.0.1:" << port << "\r\n"
+        << "Accept: */*\r\n"
+        << "Connection: close\r\n";
+    if (!body.empty() || method == "POST")
+    {
+        req << "Content-Type: application/json\r\n"
+            << "Content-Length: " << body.size() << "\r\n";
+    }
+    req << "\r\n" << body;
+    std::string req_str = req.str();
+    size_t sent = 0;
+    while (sent < req_str.size())
+    {
+        int n = send(s, req_str.data() + sent, (int)(req_str.size() - sent), 0);
+        if (n <= 0) { closesocket(s); return false; }
+        sent += (size_t)n;
+    }
+
+    std::string resp;
+    char buf[8192];
+    for (;;)
+    {
+        int n = recv(s, buf, sizeof(buf), 0);
+        if (n <= 0) break;
+        resp.append(buf, n);
+        if (resp.size() > 16 * 1024 * 1024) break;
+    }
+    closesocket(s);
+
+    size_t hdr_end = resp.find("\r\n\r\n");
+    if (hdr_end == std::string::npos) return false;
+    std::string hdrs = resp.substr(0, hdr_end);
+    size_t sp1 = hdrs.find(' ');
+    if (sp1 != std::string::npos && sp1 + 4 <= hdrs.size())
+    {
+        out_status = std::atoi(hdrs.c_str() + sp1 + 1);
+    }
+    std::string lhdr = to_lower_ascii(hdrs);
+    size_t ct = lhdr.find("content-type:");
+    if (ct != std::string::npos)
+    {
+        size_t vs = ct + 13;
+        while (vs < hdrs.size() && (hdrs[vs] == ' ' || hdrs[vs] == '\t')) ++vs;
+        size_t ve = hdrs.find("\r\n", vs);
+        out_content_type = hdrs.substr(vs, ve == std::string::npos ? std::string::npos : (ve - vs));
+    }
+    out_body = resp.substr(hdr_end + 4);
+    return out_status > 0;
+}
+
+bool loopback_http_request(uint16_t port, const std::string& method, const std::string& path, const std::string& body, int& out_status, std::string& out_body, int timeout_ms = 2500)
+{
+    std::string ct;
+    return loopback_http_request_raw(port, method, path, body, out_status, ct, out_body, timeout_ms);
+}
+
+std::string build_companion_discovery_json()
+{
+    uint16_t port = COMPANION_DEFAULT_PORT;
+    std::string api_url;
+    bool has_file = discover_companion_api(port, api_url);
+    int st = 0;
+    std::string hb;
+    bool online = loopback_http_request(port, "GET", "/api/mcp/health", "", st, hb, 450) && st == 200;
+    std::ostringstream os;
+    os << "{\"ok\":true"
+       << ",\"bridge_version\":" << json_escape(BRIDGE_VERSION)
+       << ",\"bridge_port\":" << BRIDGE_PORT
+       << ",\"bridge_url\":\"http://127.0.0.1:" << BRIDGE_PORT << "\""
+       << ",\"companion_port\":" << port
+       << ",\"companion_api_url\":" << json_escape(api_url)
+       << ",\"companion_discovery_file\":" << (has_file ? "true" : "false")
+       << ",\"companion_api_online\":" << (online ? "true" : "false")
+       << ",\"mod_dir\":" << json_escape(wide_to_utf8(get_mod_dir_w()))
+       << "}";
+    return os.str();
+}
+
+void write_sm_status_snapshot(const std::wstring& mod_dir)
+{
+    if (mod_dir.empty()) return;
+    uint16_t port = COMPANION_DEFAULT_PORT;
+    std::string api_url;
+    discover_companion_api(port, api_url);
+
+    int st = 0;
+    std::string body;
+    bool app_online = loopback_http_request(port, "GET", "/api/companion/v1/health", "", st, body, 900) && st == 200;
+
+    std::string state = "warn";
+    std::string status_line = std::string("Bridge v") + BRIDGE_VERSION + " ready · Desktop app not running";
+    std::string bridge_health = std::string("Native DLL v") + BRIDGE_VERSION + " (127.0.0.1:47835)";
+    std::string desktop_app = "Offline — launch RSDW Base Builder";
+    std::string paks_sync = "Launch RSDW Base Builder to compare loaded vs cached paks";
+
+    if (app_online)
+    {
+        JsonVal doc;
+        if (parse_json(body, doc) && doc.type == JsonVal::Object)
+        {
+            const JsonVal* paks = doc.get("paks");
+            const JsonVal* lib = doc.get("library");
+            int game_mods = paks ? (int)paks->num("gameModsCount", 0) : 0;
+            int synced = paks ? (int)paks->num("syncedCount", 0) : 0;
+            int missing = paks ? (int)paks->num("missingCount", 0) : 0;
+            int presets = lib ? (int)lib->num("presetsCount", 0) : 0;
+            int projects = lib ? (int)lib->num("projectsCount", 0) : 0;
+            state = (missing == 0) ? "on" : "warn";
+            desktop_app = "Connected (" + std::to_string(presets) + " presets, " + std::to_string(projects) + " projects)";
+            paks_sync = std::to_string(synced) + "/" + std::to_string(game_mods) + " game mods cached" +
+                        (missing > 0 ? (" · " + std::to_string(missing) + " missing in app") : " · All synced");
+            status_line = std::string("Bridge v") + BRIDGE_VERSION + " · App Connected · " + paks_sync;
+        }
+    }
+
+    std::ostringstream os;
+    os << "{\"status\":" << json_escape(status_line)
+       << ",\"state\":" << json_escape(state)
+       << ",\"now\":{"
+       << "\"BridgeHealth\":" << json_escape(bridge_health)
+       << ",\"DesktopApp\":" << json_escape(desktop_app)
+       << ",\"PaksSync\":" << json_escape(paks_sync)
+       << ",\"CompanionApi\":" << json_escape(api_url)
+       << "}}";
+    write_file_utf8_atomic(mod_dir + L"\\sm.status.json", os.str());
+}
+
+std::string handle_sm_query_json(const JsonVal& query, const std::wstring& mod_dir)
+{
+    std::string qtype = query.str("type");
+    uint16_t port = COMPANION_DEFAULT_PORT;
+    std::string api_url;
+    discover_companion_api(port, api_url);
+
+    if (qtype == "table")
+    {
+        std::string list_name = query.str("list");
+        if (list_name == "prefabs")
+        {
+            int st = 0;
+            std::string body;
+            if (!loopback_http_request(port, "GET", "/api/companion/v1/prefabs", "", st, body, 1800) || st != 200)
+            {
+                return "{\"rows\":[],\"empty\":\"RSDW Base Builder desktop app is not running. Launch it to browse and summon prefabs.\"}";
+            }
+            JsonVal doc;
+            if (!parse_json(body, doc) || !doc.get("items") || doc.get("items")->type != JsonVal::Array)
+            {
+                return "{\"rows\":[],\"empty\":\"No prefabs found.\"}";
+            }
+            std::ostringstream rows;
+            rows << "{\"rows\":[";
+            bool first = true;
+            for (const auto& item : doc.get("items")->arr)
+            {
+                if (!first) rows << ",";
+                first = false;
+                std::string id = item.str("id");
+                std::string name = item.str("name", id);
+                std::string kind = item.str("kind", "preset");
+                std::string author = item.str("author");
+                int pieces = (int)item.num("pieceCount", 0);
+                bool modded = item.boolean("isModded", false);
+                std::string hint = std::to_string(pieces) + " pcs" + (author.empty() ? "" : (" · " + author));
+                std::string grp = (kind == "project") ? "My Projects" : (modded ? "Modded Prefabs" : "Vanilla Prefabs");
+                rows << "{"
+                     << "\"key\":" << json_escape(id)
+                     << ",\"label\":" << json_escape(name)
+                     << ",\"hint\":" << json_escape(hint)
+                     << ",\"group\":" << json_escape(grp)
+                     << ",\"badge\":{\"text\":" << json_escape(modded ? "Modded" : "Vanilla")
+                     << ",\"state\":" << json_escape(modded ? "warn" : "on") << "}"
+                     << ",\"actions\":["
+                     << "{\"action\":\"summon\",\"label\":\"Summon\"}"
+                     << ",{\"action\":\"ghost\",\"label\":\"Ghost\"}"
+                     << "]}";
+            }
+            rows << "],\"empty\":\"No prefabs or projects saved yet.\"}";
+            return rows.str();
+        }
+        if (list_name == "paks")
+        {
+            int st = 0;
+            std::string body;
+            if (!loopback_http_request(port, "GET", "/api/companion/v1/paks/diff", "", st, body, 1800) || st != 200)
+            {
+                return "{\"rows\":[],\"empty\":\"RSDW Base Builder desktop app is not running. Launch it to compare loaded vs cached paks.\"}";
+            }
+            JsonVal doc;
+            if (!parse_json(body, doc) || !doc.get("loadedGameMods") || doc.get("loadedGameMods")->type != JsonVal::Array)
+            {
+                return "{\"rows\":[],\"empty\":\"No custom building mods detected in game.\"}";
+            }
+            std::ostringstream rows;
+            rows << "{\"rows\":[";
+            bool first = true;
+            for (const auto& m : doc.get("loadedGameMods")->arr)
+            {
+                if (!first) rows << ",";
+                first = false;
+                std::string name = m.str("name");
+                bool cached = m.boolean("cached", false);
+                bool live = m.boolean("mountedLive", false);
+                int pcs = (int)m.num("cachedPieceCount", 0);
+                std::string kind = m.str("kind", "pak");
+                std::string hint = (live ? "Loaded live" : "On disk") + std::string(" · ") + kind +
+                                   (cached ? (" · " + std::to_string(pcs) + " cached pcs") : " · Not cached in Builder");
+                rows << "{"
+                     << "\"key\":" << json_escape(name)
+                     << ",\"label\":" << json_escape(name)
+                     << ",\"hint\":" << json_escape(hint)
+                     << ",\"group\":" << json_escape(cached ? "Cached in Builder" : "Missing in Builder")
+                     << ",\"badge\":{\"text\":" << json_escape(cached ? "Cached" : "Pull Needed")
+                     << ",\"state\":" << json_escape(cached ? "on" : "warn") << "}"
+                     << ",\"actions\":[{\"action\":\"sync\",\"label\":" << json_escape(cached ? "Re-Sync" : "Pull to App") << "}]"
+                     << "}";
+            }
+            rows << "],\"empty\":\"No custom building mods detected in game.\"}";
+            return rows.str();
+        }
+        return "{\"rows\":[]}";
+    }
+
+    if (qtype == "tableAction")
+    {
+        std::string list_name = query.str("list");
+        std::string key = query.str("key");
+        std::string action = query.str("action");
+        if (list_name == "prefabs")
+        {
+            bool ghost = (action == "ghost");
+            std::string req_body = "{\"id\":" + json_escape(key) + ",\"ghost\":" + (ghost ? "true" : "false") + ",\"mode\":\"in_front_of_player\"}";
+            int st = 0;
+            std::string resp;
+            if (!loopback_http_request(port, "POST", "/api/companion/v1/prefabs/import", req_body, st, resp, 2600))
+            {
+                return "{\"error\":\"Could not reach RSDW Base Builder desktop app.\"}";
+            }
+            JsonVal rdoc;
+            if (parse_json(resp, rdoc) && rdoc.boolean("ok", false))
+            {
+                std::string msg = std::string(ghost ? "Summoning ghost: " : "Summoning prefab: ") + rdoc.str("name", key) +
+                                  " (" + std::to_string((int)rdoc.num("pieceCount", 0)) + " pcs)";
+                return "{\"message\":" + json_escape(msg) + "}";
+            }
+            std::string err = parse_json(resp, rdoc) ? rdoc.str("error", "Summon failed") : "Summon failed";
+            return "{\"error\":" + json_escape(err) + "}";
+        }
+        if (list_name == "paks" && action == "sync")
+        {
+            std::string req_body = "{\"modNames\":[" + json_escape(key) + "]}";
+            int st = 0;
+            std::string resp;
+            if (!loopback_http_request(port, "POST", "/api/companion/v1/paks/sync", req_body, st, resp, 2600))
+            {
+                return "{\"error\":\"Could not reach RSDW Base Builder desktop app.\"}";
+            }
+            write_sm_status_snapshot(mod_dir);
+            JsonVal rdoc;
+            if (parse_json(resp, rdoc) && rdoc.boolean("ok", false))
+            {
+                return "{\"message\":" + json_escape(rdoc.str("message", "Sync requested for " + key)) + "}";
+            }
+            return "{\"error\":\"Pak sync request failed.\"}";
+        }
+    }
+
+    if (qtype == "button")
+    {
+        std::string action = query.str("action");
+        if (action == "export_connected" || action == "export_radius")
+        {
+            std::string req_body = (action == "export_connected")
+                ? "{\"mode\":\"connected\",\"saveAs\":\"preset\",\"autoSyncMissingPaks\":true}"
+                : "{\"mode\":\"radius\",\"radiusCm\":3500,\"saveAs\":\"preset\",\"autoSyncMissingPaks\":true}";
+            int st = 0;
+            std::string resp;
+            if (!loopback_http_request(port, "POST", "/api/companion/v1/buildings/export", req_body, st, resp, 2800))
+            {
+                return "{\"error\":\"Launch RSDW Base Builder desktop app to save exported buildings.\"}";
+            }
+            JsonVal rdoc;
+            if (parse_json(resp, rdoc) && rdoc.boolean("ok", false))
+            {
+                write_sm_status_snapshot(mod_dir);
+                std::string msg = "Exported \"" + rdoc.str("name", "Build") + "\" (" + std::to_string((int)rdoc.num("pieceCount", 0)) + " pcs) to Builder Presets";
+                return "{\"message\":" + json_escape(msg) + "}";
+            }
+            std::string err = parse_json(resp, rdoc) ? rdoc.str("error", "Export failed") : "Export failed";
+            return "{\"error\":" + json_escape(err) + "}";
+        }
+        if (action == "sync_all_paks")
+        {
+            int st = 0;
+            std::string resp;
+            if (!loopback_http_request(port, "POST", "/api/companion/v1/paks/sync", "{\"autoDiscoverMissing\":true}", st, resp, 2800))
+            {
+                return "{\"error\":\"Could not reach RSDW Base Builder desktop app.\"}";
+            }
+            write_sm_status_snapshot(mod_dir);
+            JsonVal rdoc;
+            if (parse_json(resp, rdoc) && rdoc.boolean("ok", false))
+            {
+                return "{\"message\":" + json_escape(rdoc.str("message", "Synced missing game paks.")) + "}";
+            }
+            return "{\"error\":\"Sync failed.\"}";
+        }
+        if (action == "delete_ghosts")
+        {
+            std::string resp = run_on_game_thread(gt_handle_delete_ghosts);
+            JsonVal rdoc;
+            int del = parse_json(resp, rdoc) ? (int)rdoc.num("deleted", 0) : 0;
+            return "{\"message\":\"Removed " + std::to_string(del) + " ghost piece(s).\"}";
+        }
+        if (action == "cancel_spawn")
+        {
+            run_on_game_thread(gt_handle_cancel);
+            return "{\"message\":\"Cancelled active summon.\"}";
+        }
+        if (action == "refresh_status")
+        {
+            write_sm_status_snapshot(mod_dir);
+            return "{\"message\":\"Refreshed bridge health & loaded vs cached pak status.\"}";
+        }
+    }
+
+    return "{\"error\":\"Unsupported query\"}";
+}
+
+DWORD WINAPI sm_watcher_thread_proc(LPVOID)
+{
+    std::wstring mod_dir = get_mod_dir_w();
+    if (mod_dir.empty()) return 0;
+    std::wstring sm_json_path = mod_dir + L"\\sm.json";
+    if (GetFileAttributesW(sm_json_path.c_str()) == INVALID_FILE_ATTRIBUTES) return 0;
+
+    write_sm_status_snapshot(mod_dir);
+    HANDLE h_change = FindFirstChangeNotificationW(mod_dir.c_str(), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE);
+    if (h_change == INVALID_HANDLE_VALUE) return 0;
+
+    int64_t last_serial = -1;
+    std::wstring ask_path = mod_dir + L"\\sm.ask.json";
+    std::wstring ans_path = mod_dir + L"\\sm.answer.json";
+
+    HANDLE waits[2] = { g_sm_stop_event, h_change };
+    while (!g_shutting_down.load(std::memory_order_acquire))
+    {
+        DWORD w = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+        if (w == WAIT_OBJECT_0 || g_shutting_down.load(std::memory_order_acquire)) break;
+        if (w == WAIT_OBJECT_0 + 1)
+        {
+            std::string ask_raw;
+            if (read_file_utf8(ask_path, ask_raw))
+            {
+                JsonVal ask_doc;
+                if (parse_json(ask_raw, ask_doc) && ask_doc.type == JsonVal::Object)
+                {
+                    int64_t serial = (int64_t)ask_doc.num("serial", -1);
+                    const JsonVal* q = ask_doc.get("query");
+                    if (serial >= 0 && serial != last_serial && q && q->type == JsonVal::Object)
+                    {
+                        last_serial = serial;
+                        std::string result_json = handle_sm_query_json(*q, mod_dir);
+                        std::string ans = "{\"serial\":" + std::to_string(serial) + ",\"result\":" + result_json + "}";
+                        write_file_utf8_atomic(ans_path, ans);
+                    }
+                }
+            }
+            FindNextChangeNotification(h_change);
+        }
+    }
+
+    FindCloseChangeNotification(h_change);
+    return 0;
+}
+
+std::string dispatch_bridge_request_internal(const std::string& method, const std::string& path, const std::string& body, int& out_status)
+{
+    out_status = 200;
+    if (method == "GET" && path == "/ping")
+    {
+        std::ostringstream pos;
+        pos << "{\"ok\":true,\"bridge_version\":" << json_escape(BRIDGE_VERSION)
+            << ",\"engine_ticked\":" << (g_engine_ticked.load(std::memory_order_acquire) ? "true" : "false") << "}";
+        return pos.str();
+    }
+    if (method == "GET" && path == "/companion")
+    {
+        return build_companion_discovery_json();
+    }
+    if (method == "GET" && path == "/authority")
+    {
+        return run_on_game_thread(gt_handle_authority);
+    }
+    if (method == "POST" && path == "/authority/unlock")
+    {
+        return handle_authority_unlock(body, out_status);
+    }
+    if (method == "GET" && path == "/health")
+    {
+        return run_on_game_thread(gt_handle_health);
+    }
+    if (method == "GET" && path == "/status")
+    {
+        return serialize_status_json();
+    }
+    if (method == "POST" && path == "/spawn")
+    {
+        return run_on_game_thread([b = body]() { return gt_handle_spawn(b); }, 10000);
+    }
+    if (method == "POST" && path == "/capture")
+    {
+        return run_on_game_thread([b = body]() { return gt_handle_capture(b); }, 10000);
+    }
+    if (method == "POST" && path == "/delete-ghosts")
+    {
+        return run_on_game_thread(gt_handle_delete_ghosts);
+    }
+    if (method == "POST" && path == "/cancel")
+    {
+        return run_on_game_thread(gt_handle_cancel);
+    }
+    out_status = 404;
+    return "{\"ok\":false,\"error\":\"Not Found\"}";
+}
+
+void send_http_response_typed(SOCKET client, int status_code, const char* status_text, const std::string& content_type, const std::string& payload)
+{
+    std::ostringstream hdr;
+    hdr << "HTTP/1.1 " << status_code << " " << status_text << "\r\n"
+        << "Content-Type: " << content_type << "\r\n"
+        << "Cache-Control: no-store\r\n"
+        << "Access-Control-Allow-Origin: *\r\n"
+        << "Connection: close\r\n"
+        << "Content-Length: " << payload.size() << "\r\n\r\n";
+    std::string full = hdr.str();
+    full.append(payload);
+    size_t sent = 0;
+    while (sent < full.size())
+    {
+        int n = send(client, full.data() + sent, (int)(full.size() - sent), 0);
+        if (n <= 0) break;
+        sent += (size_t)n;
+    }
+}
+
+void send_http_response(SOCKET client, int status_code, const char* status_text, const std::string& json_body)
+{
+    send_http_response_typed(client, status_code, status_text, "application/json; charset=utf-8", json_body);
+}
+
+bool read_http_request(SOCKET client, std::string& method, std::string& path, std::string& raw_target, std::string& body)
+{
+    DWORD tv = 5000;
+    setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
+    std::string raw;
+    raw.reserve(4096);
+    char buf[4096];
+    size_t header_end = std::string::npos;
+    size_t content_len = 0;
+
+    while (header_end == std::string::npos)
+    {
+        int n = recv(client, buf, sizeof(buf), 0);
+        if (n <= 0) return false;
+        raw.append(buf, n);
+        header_end = raw.find("\r\n\r\n");
+        if (raw.size() > 65536 && header_end == std::string::npos) return false;
+    }
+
+    std::string headers = raw.substr(0, header_end);
+    size_t line_end = headers.find("\r\n");
+    std::string req_line = headers.substr(0, line_end);
+    size_t sp1 = req_line.find(' ');
+    size_t sp2 = (sp1 != std::string::npos) ? req_line.find(' ', sp1 + 1) : std::string::npos;
+    if (sp1 == std::string::npos || sp2 == std::string::npos) return false;
+    method = req_line.substr(0, sp1);
+    raw_target = req_line.substr(sp1 + 1, sp2 - sp1 - 1);
+    path = raw_target;
+    size_t q = path.find('?');
+    if (q != std::string::npos) path = path.substr(0, q);
+
+    std::string lower_hdrs = to_lower_ascii(headers);
+    size_t cl_pos = lower_hdrs.find("content-length:");
+    if (cl_pos != std::string::npos)
+    {
+        content_len = (size_t)std::strtoull(lower_hdrs.c_str() + cl_pos + 15, nullptr, 10);
+    }
+    if (content_len > 32 * 1024 * 1024) return false;
+
+    body = raw.substr(header_end + 4);
+    while (body.size() < content_len)
+    {
+        int n = recv(client, buf, sizeof(buf), 0);
+        if (n <= 0) break;
+        body.append(buf, n);
+    }
+    if (body.size() > content_len) body.resize(content_len);
+    return true;
+}
+
+void close_listen_socket_once()
+{
+    SOCKET s = g_listen_sock.exchange(INVALID_SOCKET, std::memory_order_acq_rel);
+    if (s != INVALID_SOCKET)
+    {
+        shutdown(s, SD_BOTH);
+        closesocket(s);
+    }
+}
+
+DWORD WINAPI http_server_thread_proc(LPVOID)
+{
+    WSADATA wsa{};
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+    {
+        if (!g_shutting_down.load(std::memory_order_acquire)) log_info(L"WSAStartup failed");
+        return 0;
+    }
+
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return 0;
+
+    int opt = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(BRIDGE_PORT);
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+
+    if (bind(s, (sockaddr*)&addr, sizeof(addr)) == SOCKET_ERROR || listen(s, 8) == SOCKET_ERROR)
+    {
+        if (!g_shutting_down.load(std::memory_order_acquire)) log_info(L"Failed to bind 127.0.0.1:47835");
+        closesocket(s);
+        return 0;
+    }
+
+    g_listen_sock.store(s, std::memory_order_release);
+    if (!g_shutting_down.load(std::memory_order_acquire))
+    {
+        log_info(L"Zero-polling HTTP bridge v2.9.0 listening on http://127.0.0.1:47835");
+    }
+
+    while (!g_shutting_down.load(std::memory_order_acquire))
+    {
+        SOCKET client = accept(s, nullptr, nullptr);
+        if (client == INVALID_SOCKET)
+        {
+            if (g_shutting_down.load(std::memory_order_acquire)) break;
+            // Avoid tight spin if socket was closed externally
+            if (g_listen_sock.load(std::memory_order_acquire) == INVALID_SOCKET) break;
+            Sleep(10);
+            continue;
+        }
+        if (g_shutting_down.load(std::memory_order_acquire))
+        {
+            closesocket(client);
+            break;
+        }
+        std::string method, path, raw_target, body;
+        if (read_http_request(client, method, path, raw_target, body))
+        {
+            if (method == "OPTIONS")
+            {
+                send_http_response(client, 204, "No Content", "");
+            }
+            else if (method == "GET" && (path == "/app" || path == "/app/"))
+            {
+                std::wstring html_path = get_mod_dir_w() + L"\\app\\index.html";
+                std::string html;
+                if (read_file_utf8(html_path, html) && !html.empty())
+                {
+                    send_http_response_typed(client, 200, "OK", "text/html; charset=utf-8", html);
+                }
+                else
+                {
+                    send_http_response_typed(client, 404, "Not Found", "text/plain; charset=utf-8", "Companion app/index.html not found.");
+                }
+            }
+            else if (path.rfind("/companion-api", 0) == 0)
+            {
+                uint16_t cport = COMPANION_DEFAULT_PORT;
+                std::string curl;
+                discover_companion_api(cport, curl);
+                std::string suffix = raw_target.substr(14); // strip "/companion-api"
+                if (suffix.empty()) suffix = "/health";
+                int st = 0;
+                std::string ct, resp;
+                if (loopback_http_request_raw(cport, method, "/api/companion/v1" + suffix, body, st, ct, resp, 25000))
+                {
+                    send_http_response_typed(client, st, st < 400 ? "OK" : "Error", ct, resp);
+                }
+                else
+                {
+                    send_http_response(client, 503, "Service Unavailable", "{\"ok\":false,\"offline\":true,\"error\":\"RSDW Base Builder desktop program is not running.\"}");
+                }
+            }
+            else if (method == "GET" && path.rfind("/companion-asset/", 0) == 0)
+            {
+                uint16_t cport = COMPANION_DEFAULT_PORT;
+                std::string curl;
+                discover_companion_api(cport, curl);
+                std::string asset_target = raw_target.substr(16); // keep leading '/' e.g. /presets-data/...
+                bool allowed = (asset_target.rfind("/presets-data/", 0) == 0 || asset_target.rfind("/projects-data/", 0) == 0);
+                int st = 0;
+                std::string ct, resp;
+                if (allowed && loopback_http_request_raw(cport, "GET", asset_target, "", st, ct, resp, 5000))
+                {
+                    send_http_response_typed(client, st, st < 400 ? "OK" : "Not Found", ct, resp);
+                }
+                else
+                {
+                    send_http_response_typed(client, 404, "Not Found", "text/plain; charset=utf-8", "Asset not found");
+                }
+            }
+            else
+            {
+                int status = 200;
+                std::string resp = dispatch_bridge_request_internal(method, path, body, status);
+                const char* st_txt = (status == 200) ? "OK" : (status == 400 ? "Bad Request" : (status == 403 ? "Forbidden" : (status == 429 ? "Too Many Requests" : (status == 503 ? "Service Unavailable" : "Not Found"))));
+                send_http_response(client, status, st_txt, resp);
+            }
+        }
+        closesocket(client);
+    }
+
+    close_listen_socket_once();
+    return 0;
+}
+
+// ----------------------------------------------------------------------------
+// UE4SS Mod Class & Lifecycle
+// ----------------------------------------------------------------------------
+class RSDWBuilderBridgeMod final : public RC::CppUserModBase
+{
+  public:
+    RSDWBuilderBridgeMod() : RC::CppUserModBase()
+    {
+        ModName = L"RSDWBuilderBridge";
+        ModVersion = L"2.9.0";
+        ModDescription = L"Zero-polling native HTTP, Settings Menu App & UE5 EngineTick bridge for RSDW Base Builder";
+        ModAuthors = L"gh0sted5456-us";
+        ModIntendedSDKVersion = L"4.0.0";
+
+        register_on_unreal_init([](RC::CppUserModBase*) {
+            g_unreal_ready.store(true, std::memory_order_release);
+            // Hook UGameEngine::Tick (post) instead of ProcessEvent:
+            // * Guaranteed on Game Thread AFTER GameThreadId is initialized (zero "GetGameThreadId called too early" errors!)
+            // * Zero ProcessEvent re-entrancy when calling Server_SpawnBuilding / AddItemByData
+            // * Single atomic check once per frame (~60 Hz, 0.0% idle CPU)
+            RC::Unreal::Hook::RegisterEngineTickPostCallback([](RC::Unreal::UEngine*, float) {
+                try
+                {
+                    if (g_shutting_down.load(std::memory_order_relaxed)) return;
+                    if (!g_engine_ticked.load(std::memory_order_relaxed))
+                    {
+                        g_engine_ticked.store(true, std::memory_order_release);
+                    }
+                    if (!g_has_pending_work.load(std::memory_order_relaxed)) return;
+
+                    static thread_local bool s_in_callback = false;
+                    if (s_in_callback) return;
+
+                    struct ReentryGuard
+                    {
+                        bool& flag;
+                        explicit ReentryGuard(bool& f) : flag(f) { flag = true; }
+                        ~ReentryGuard() { flag = false; }
+                    } guard(s_in_callback);
+
+                    std::unique_ptr<GameThreadTask> task;
+                    {
+                        std::lock_guard<std::mutex> lock(g_queue_mutex);
+                        if (!g_task_queue.empty())
+                        {
+                            task = std::move(g_task_queue.front());
+                            g_task_queue.pop_front();
+                        }
+                    }
+                    if (task)
+                    {
+                        try
+                        {
+                            task->promise.set_value(task->fn());
+                        }
+                        catch (...)
+                        {
+                            task->promise.set_value("{\"ok\":false,\"error\":\"Exception on game thread\"}");
+                        }
+                    }
+                    else if (g_active_job)
+                    {
+                        step_active_job_on_game_thread();
+                    }
+
+                    {
+                        std::lock_guard<std::mutex> lock(g_queue_mutex);
+                        update_pending_flag_locked();
+                    }
+                }
+                catch (...)
+                {
+                    // Never allow any C++ exception to escape into UE4SS hook manager!
+                }
+            });
+            log_info(L"Unreal initialized — native zero-polling v2.6.0 EngineTick dispatcher active.");
+        });
+
+        g_shutting_down.store(false, std::memory_order_release);
+        g_sm_stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        g_http_thread = CreateThread(nullptr, 0, http_server_thread_proc, nullptr, 0, nullptr);
+        g_sm_thread = CreateThread(nullptr, 0, sm_watcher_thread_proc, nullptr, 0, nullptr);
+    }
+
+    ~RSDWBuilderBridgeMod() override
+    {
+        g_shutting_down.store(true, std::memory_order_release);
+        g_unreal_ready.store(false, std::memory_order_release);
+        g_has_pending_work.store(false, std::memory_order_release);
+        g_active_job.reset();
+        close_listen_socket_once();
+        if (g_sm_stop_event) SetEvent(g_sm_stop_event);
+        if (g_http_thread)
+        {
+            // Bounded wait — never deadlock under Windows Loader Lock during ExitProcess()
+            WaitForSingleObject(g_http_thread, 400);
+            CloseHandle(g_http_thread);
+            g_http_thread = nullptr;
+        }
+        if (g_sm_thread)
+        {
+            WaitForSingleObject(g_sm_thread, 400);
+            CloseHandle(g_sm_thread);
+            g_sm_thread = nullptr;
+        }
+        if (g_sm_stop_event)
+        {
+            CloseHandle(g_sm_stop_event);
+            g_sm_stop_event = nullptr;
+        }
+    }
+};
+
+} // namespace
+
+extern "C"
+{
+    __declspec(dllexport) RC::CppUserModBase* start_mod()
+    {
+        return new RSDWBuilderBridgeMod();
+    }
+
+    __declspec(dllexport) void uninstall_mod(RC::CppUserModBase* mod)
+    {
+        delete mod;
+    }
+
+    __declspec(dllexport) const char* RSDWBridge_GetVersion()
+    {
+        return BRIDGE_VERSION;
+    }
+
+    __declspec(dllexport) int RSDWBridge_GetPort()
+    {
+        return (int)BRIDGE_PORT;
+    }
+
+    __declspec(dllexport) int RSDWBridge_GetCompanionApiUrl(char* out_buf, int out_cap)
+    {
+        if (!out_buf || out_cap <= 0) return 0;
+        uint16_t port = COMPANION_DEFAULT_PORT;
+        std::string url;
+        discover_companion_api(port, url);
+        int len = (int)std::min<size_t>(url.size(), (size_t)(out_cap - 1));
+        std::memcpy(out_buf, url.data(), (size_t)len);
+        out_buf[len] = '\0';
+        return len;
+    }
+
+    __declspec(dllexport) int RSDWBridge_SettingsPage(void* /*hostWindow*/, wchar_t* url, uint32_t capacity)
+    {
+        if (!url || capacity == 0)
+        {
+            return 1;
+        }
+        const wchar_t* page_url = L"http://127.0.0.1:47835/app";
+        size_t len = std::wcslen(page_url);
+        if (len + 1 > (size_t)capacity) return 0;
+        std::wmemcpy(url, page_url, len + 1);
+        return 1;
+    }
+
+    __declspec(dllexport) int RSDWBridge_RequestJson(const char* method, const char* path, const char* body, char* out_buf, int out_cap)
+    {
+        if (!method || !path || !out_buf || out_cap <= 0) return -1;
+        int status = 200;
+        std::string resp = dispatch_bridge_request_internal(method, path, body ? body : "", status);
+        int len = (int)std::min<size_t>(resp.size(), (size_t)(out_cap - 1));
+        std::memcpy(out_buf, resp.data(), (size_t)len);
+        out_buf[len] = '\0';
+        return status;
+    }
+}

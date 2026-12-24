@@ -1,0 +1,479 @@
+diff --git a/CUE4Parse-Conversion/Dto/MeshDto.cs b/CUE4Parse-Conversion/Dto/MeshDto.cs
+index 2750fe7..13c056f 100644
+--- a/CUE4Parse-Conversion/Dto/MeshDto.cs
++++ b/CUE4Parse-Conversion/Dto/MeshDto.cs
+@@ -314,7 +314,35 @@ public StaticMeshDto(UHoudiniStaticMesh mesh, ExportOptions options) : base(mesh
+ 
+     private void ParseMeshRenderData(FStaticMeshRenderData renderData, ExportOptions options, USplineMeshComponent? spline = null)
+     {
+-        foreach (var sourceLodIndex in options.MeshQuality.GetRange(renderData.LODs!.Length, i => renderData.LODs[i].SkipLod))
++        var lodIndices = options.MeshQuality.GetRange(renderData.LODs!.Length, i => renderData.LODs[i].SkipLod);
++        if (options.MaxLodTriangles > 0 && renderData.LODs.Length > 1 && options.MeshQuality == EMeshQuality.Highest)
++        {
++            uint chosen = lodIndices.Count > 0 ? lodIndices[0] : 0;
++            uint bestAbove = chosen;
++            int bestAboveTris = int.MaxValue;
++            bool foundUnder = false;
++            for (uint i = 0; i < (uint)renderData.LODs.Length; i++)
++            {
++                var lodRes = renderData.LODs[i];
++                if (lodRes.SkipLod || lodRes.IndexBuffer?.Buffer == null) continue;
++                int tris = lodRes.IndexBuffer.Buffer.Length / 3;
++                if (tris < 24 && i > 0) continue;
++                if (tris <= options.MaxLodTriangles)
++                {
++                    chosen = i;
++                    foundUnder = true;
++                    break;
++                }
++                if (tris < bestAboveTris)
++                {
++                    bestAboveTris = tris;
++                    bestAbove = i;
++                }
++            }
++            lodIndices = [foundUnder ? chosen : bestAbove];
++        }
++
++        foreach (var sourceLodIndex in lodIndices)
+         {
+             var screenSize = 0.0f;
+             if (sourceLodIndex < renderData.ScreenSize.Length)
+diff --git a/CUE4Parse-Conversion/Formats/Materials/GltfMaterialFormat.cs b/CUE4Parse-Conversion/Formats/Materials/GltfMaterialFormat.cs
+index fedc83c..f55a351 100644
+--- a/CUE4Parse-Conversion/Formats/Materials/GltfMaterialFormat.cs
++++ b/CUE4Parse-Conversion/Formats/Materials/GltfMaterialFormat.cs
+@@ -58,7 +58,12 @@ public void Apply(PbrMaterialDto source, MaterialBuilder material)
+ 
+         try
+         {
+-            var image = GetTexture(new FMaterialTexture(texture, channel is KnownChannel.Normal, opacity, layout, alpha));
++            var maxDim = options.MaxTextureSize > 0
++                ? (channel is KnownChannel.Normal or KnownChannel.MetallicRoughness or KnownChannel.Occlusion
++                    ? Math.Max(256, options.MaxTextureSize / 2)
++                    : options.MaxTextureSize)
++                : 0;
++            var image = GetTexture(new FMaterialTexture(texture, channel is KnownChannel.Normal, opacity, layout, alpha), maxDim);
+             if (image == null)
+                 return null;
+ 
+@@ -72,7 +77,7 @@ public void Apply(PbrMaterialDto source, MaterialBuilder material)
+         }
+     }
+ 
+-    private ImageBuilder? GetTexture(FMaterialTexture source)
++    private ImageBuilder? GetTexture(FMaterialTexture source, int maxDim = 0)
+     {
+         if (_images.TryGetValue(source, out var cached))
+             return cached;
+@@ -82,9 +87,11 @@ public void Apply(PbrMaterialDto source, MaterialBuilder material)
+         var path = GetReusableTexturePath(source.Texture, allowJpeg: !source.NeedsConversion && source.Alpha is not EMaterialTextureAlpha.Preserve);
+         var opacityPath = source.Opacity != null ? GetReusableTexturePath(source.Opacity) : null;
+ 
+-        var data = !source.NeedsConversion && path != null && File.Exists(path)
++        var mustReencode = maxDim > 0;
++
++        var data = !source.NeedsConversion && !mustReencode && path != null && File.Exists(path)
+             ? File.ReadAllBytes(path)
+-            : MaterialTextureConverter.Encode(source, options, path, opacityPath);
++            : MaterialTextureConverter.Encode(source, options, path, opacityPath, maxDim);
+ 
+         if (data == null)
+             return null;
+diff --git a/CUE4Parse-Conversion/Materials/MaterialParameters.cs b/CUE4Parse-Conversion/Materials/MaterialParameters.cs
+index cdd7bf5..dd09322 100644
+--- a/CUE4Parse-Conversion/Materials/MaterialParameters.cs
++++ b/CUE4Parse-Conversion/Materials/MaterialParameters.cs
+@@ -11,20 +11,29 @@ namespace CUE4Parse_Conversion.Materials;
+ /// <summary>Parses material inheritance and resolves PBR values from known parameter aliases.</summary>
+ internal sealed partial class MaterialParameters
+ {
+-    private static readonly string[] _baseColorTextures = [..CMaterialParams2.Diffuse[0], "Base", CMaterialParams2.FallbackDiffuse];
+-    private static readonly string[] _normalTextures = [..CMaterialParams2.Normals[0], CMaterialParams2.FallbackNormals];
+-    private static readonly string[] _emissiveTextures = CMaterialParams2.Emissive[0];
++    private static readonly string[] _baseColorTextures = [..CMaterialParams2.Diffuse[0], "BC", "BCR", "BCC", "BCA", "Base", "BaseColor", "BaseColor Map", "BaseColor_VT", "BaseColor VT", "Base Color", "Base Color Map", "Base Colour", "Base Colour Map", "PM_Diffuse", "Albedo", "Diffuse", "Illumination", "MainTex", "ColorMap", CMaterialParams2.FallbackDiffuse];
++    private static readonly string[] _normalTextures = [..CMaterialParams2.Normals[0], "N", "NM", "NRM", "Normal", "Normal Map", "Normal_VT", "Normal VT", "PM_Normals", "NormalMap", CMaterialParams2.FallbackNormals];
++    private static readonly string[] _emissiveTextures = [..CMaterialParams2.Emissive[0], "Illumination", "Emissive_VT", "Emissive VT", "PM_Emissive"];
+     private static readonly string[] _occlusionTextures = ["AO", "AmbientOcclusion", "AmbientOcclusionTexture", "Occlusion", "OcclusionTexture"];
+ 
+     // Generic "Color" parameters do not reliably identify an emissive multiplier!
+-    private static readonly string[] _emissiveColors = [..CMaterialParams2.EmissiveColors[0].Where(name => name != "Color")];
++    private static readonly string[] _emissiveColors = [..CMaterialParams2.EmissiveColors[0].Where(name => name != "Color"), "Light", "GlowColor", "EmissiveTint", "EmissionColor"];
++
++    private static readonly string[] _customBaseColorTints = [
++        "TintGlass", "GlassTint", "GlassColor", "CrystalColor", "CrystalTint", "StainedGlassColor",
++        "Tint", "BaseTint", "ColorTint", "BaseColorTint", "MainColor", "PrimaryColor",
++        "Colour Multiplier", "Color Multiplier",
++        "AlbedoColor", "DiffuseTint", "SurfaceColor", "OakTone", "WoodTone", "WoodColor",
++        "StoneColor", "BrickColor", "MetalColor", "ClothColor", "FoliageColor",
++        "BaseColor", "Base_Color", "Color_A", "ColorA", "Color"
++    ];
+ 
+     private static readonly string[] _metallicMultipliers = ["Main_MetalValue", "MetallicScale", "Metallic Multiply", "Metallic Amount"];
+     private static readonly string[] _roughnessMultipliers = ["Main_RoughValue", "RoughnessScale", "Roughness Multiply", "Roughness Amount"];
+-    private static readonly string[] _metallicConstants = ["MetallicValue", "Metallic", "Main_MetalValue"];
+-    private static readonly string[] _roughnessConstants = ["RoughnessValue", "RoughnessMax", "SpecRoughnessMax", "Roughness", "Main_RoughValue", "CorneaRoughness"];
+-    private static readonly string[] _opacity = ["Opacity"];
+-    private static readonly string[] _opacityMask = ["OpacityMask"];
++    private static readonly string[] _metallicConstants = ["MetallicValue", "Metallic", "Metal", "Metalness", "MetallicFactor", "Main_MetalValue"];
++    private static readonly string[] _roughnessConstants = ["RoughnessValue", "RoughnessMax", "SpecRoughnessMax", "Roughness", "Rough", "RoughnessFactor", "Main_RoughValue", "CorneaRoughness"];
++    private static readonly string[] _opacity = ["Opacity", "Opasity", "GlassOpacity", "OpacityMin", "OpacityMax", "Transparency", "Translucency", "Alpha", "OpacityAmount", "OpacityMultiplier", "OpacityScale", "OpacityValue", "FresnelOpacity"];
++    private static readonly string[] _opacityMask = ["OpacityMask", "Opacity", "Opasity"];
+ 
+     private static readonly HashSet<string> _secondaryPackedTextures = new(CMaterialParams2.SpecularMasks.Skip(1).SelectMany(names => names), StringComparer.OrdinalIgnoreCase);
+ 
+@@ -187,8 +196,63 @@ static void Copy(CMaterialParams2 source, CMaterialParams2 target)
+     public UTexture2D? GetEmissiveTexture() => GetTexture(_emissiveTextures);
+     public UTexture2D? GetOcclusionTexture() => GetTexture(_occlusionTextures, matchSuffix: true);
+ 
+-    public FLinearColor? GetBaseColorTint() => GetColor(CMaterialParams2.DiffuseColors[0]);
+-    public FLinearColor? GetEmissiveColor() => GetColor(_emissiveColors);
++    public FLinearColor? GetBaseColorTint()
++    {
++        if (GetColor(CMaterialParams2.DiffuseColors[0]) is { } std)
++            return std;
++        if (GetColor(_customBaseColorTints) is { } custom)
++            return custom;
++
++        // Generic procedural/color-driven shader fallback (e.g., OakTone, SlateTint, PrimaryHue)
++        foreach (var layer in Layers)
++        {
++            foreach (var (name, color) in layer.Colors)
++            {
++                if (color.R <= 0.0001f && color.G <= 0.0001f && color.B <= 0.0001f) continue;
++                if (name.Contains("Emissive", StringComparison.OrdinalIgnoreCase) ||
++                    name.Contains("Light", StringComparison.OrdinalIgnoreCase) ||
++                    name.Contains("Glow", StringComparison.OrdinalIgnoreCase) ||
++                    name.Contains("Patina", StringComparison.OrdinalIgnoreCase) ||
++                    name.Contains("Veil", StringComparison.OrdinalIgnoreCase) ||
++                    name.Contains("Rim", StringComparison.OrdinalIgnoreCase) ||
++                    name.Contains("Mask", StringComparison.OrdinalIgnoreCase) ||
++                    name.Contains("Shadow", StringComparison.OrdinalIgnoreCase))
++                    continue;
++                if (name.Contains("Tint", StringComparison.OrdinalIgnoreCase) ||
++                    name.Contains("Tone", StringComparison.OrdinalIgnoreCase) ||
++                    name.Contains("Color", StringComparison.OrdinalIgnoreCase) ||
++                    name.Contains("Albedo", StringComparison.OrdinalIgnoreCase) ||
++                    name.Contains("Diffuse", StringComparison.OrdinalIgnoreCase) ||
++                    name.Contains("Base", StringComparison.OrdinalIgnoreCase))
++                    return color;
++            }
++        }
++        return null;
++    }
++
++    public (FLinearColor Color, float Amount)? GetPatinaBlend()
++    {
++        var patina = GetColor(["PatinaColor", "MossColor", "AccentColor"]);
++        if (!patina.HasValue) return null;
++        var amount = GetScalar(["PatinaAmount", "MossAmount", "Weathering"], 0f);
++        if (amount <= 0.001f) return null;
++        return (patina.Value, amount);
++    }
++
++    public FLinearColor? GetEmissiveColor()
++    {
++        var em = GetColor(_emissiveColors);
++        if (em.HasValue && (em.Value.R > 0.001f || em.Value.G > 0.001f || em.Value.B > 0.001f))
++            return em;
++        var veil = GetColor(["Veil"]);
++        if (veil.HasValue && Math.Max(veil.Value.R, Math.Max(veil.Value.G, veil.Value.B)) > 0.15f)
++        {
++            var steady = GetScalar(["Steady", "Pulse"], 0f);
++            if (steady > 0.05f)
++                return new FLinearColor(veil.Value.R * 0.65f, veil.Value.G * 0.65f, veil.Value.B * 0.65f, 1f);
++        }
++        return em;
++    }
+ 
+     public float GetMetallic(bool hasPackedTexture)
+     {
+@@ -213,9 +277,38 @@ public float GetOpacity(EBlendMode blendMode)
+         if (blendMode == EBlendMode.BLEND_Opaque)
+             return 1;
+ 
++        var hasMin = TryGetScalarRaw("OpacityMin", out var opMin);
++        var hasMax = TryGetScalarRaw("OpacityMax", out var opMax);
++        if (hasMin && hasMax)
++            return Clamp((opMin + opMax) * 0.5f);
++
+         return GetScalar(_opacity, 1);
+     }
+ 
++    public bool HasExplicitScalar(string[] names)
++    {
++        foreach (var layer in Layers)
++        {
++            if (layer.TryGetScalar(out _, names))
++                return true;
++        }
++        return false;
++    }
++
++    public bool HasExplicitRoughness() => HasExplicitScalar(_roughnessConstants) || HasExplicitScalar(_roughnessMultipliers);
++    public bool HasExplicitOpacity() => HasExplicitScalar(_opacity);
++
++    private bool TryGetScalarRaw(string name, out float value)
++    {
++        foreach (var layer in Layers)
++        {
++            if (layer.TryGetScalar(out value, [name]))
++                return true;
++        }
++        value = 0f;
++        return false;
++    }
++
+     public (UTexture2D? Texture, EMaterialTextureLayout Layout) GetPackedTexture()
+     {
+         foreach (var layer in Layers)
+@@ -266,19 +359,28 @@ public float GetOpacity(EBlendMode blendMode)
+     // Stolen from https://github.com/FModel/Snooper/blob/3ad5b935cd07cc4b0ba05f452a5b0f6bea0778b6/Snooper/Rendering/Cache/MaterialNode.cs#L316
+     private static bool IsBaseColorTexture(string parameterName, UTexture texture)
+     {
+-        if (texture.CompressionSettings is not (TextureCompressionSettings.TC_Default or TextureCompressionSettings.TC_BC7 or TextureCompressionSettings.TC_LQ) ||
++        if (parameterName.Contains("Normal", StringComparison.OrdinalIgnoreCase) ||
++            parameterName.EndsWith("_N", StringComparison.OrdinalIgnoreCase) ||
++            parameterName.EndsWith("_NRM", StringComparison.OrdinalIgnoreCase) ||
++            parameterName.Contains("ORM", StringComparison.OrdinalIgnoreCase) ||
++            parameterName.Contains("Roughness", StringComparison.OrdinalIgnoreCase) ||
++            parameterName.Contains("Metallic", StringComparison.OrdinalIgnoreCase) ||
++            parameterName.Contains("Specular", StringComparison.OrdinalIgnoreCase))
++            return false;
++
++        if (texture.CompressionSettings is not (TextureCompressionSettings.TC_Default or TextureCompressionSettings.TC_BC7 or TextureCompressionSettings.TC_LQ or TextureCompressionSettings.TC_EditorIcon or TextureCompressionSettings.TC_VectorDisplacementmap) ||
+             texture.LODGroup is TextureGroup.TEXTUREGROUP_WorldNormalMap or TextureGroup.TEXTUREGROUP_CharacterNormalMap or
+                 TextureGroup.TEXTUREGROUP_WeaponNormalMap or TextureGroup.TEXTUREGROUP_VehicleNormalMap or
+                 TextureGroup.TEXTUREGROUP_WorldSpecular or TextureGroup.TEXTUREGROUP_CharacterSpecular or
+                 TextureGroup.TEXTUREGROUP_WeaponSpecular or TextureGroup.TEXTUREGROUP_VehicleSpecular or
+-                TextureGroup.TEXTUREGROUP_UI or TextureGroup.TEXTUREGROUP_Lightmap or TextureGroup.TEXTUREGROUP_Shadowmap or
++                TextureGroup.TEXTUREGROUP_Lightmap or TextureGroup.TEXTUREGROUP_Shadowmap or
+                 TextureGroup.TEXTUREGROUP_Skybox or TextureGroup.TEXTUREGROUP_ImpostorNormalDepth || OcclusionName().IsMatch(parameterName))
+             return false;
+ 
+         if (DiffuseName().IsMatch(parameterName))
+             return true;
+ 
+-        return texture.SRGB && !EmissiveName().IsMatch(parameterName);
++        return (texture.SRGB || texture.CompressionSettings == TextureCompressionSettings.TC_EditorIcon) && !EmissiveName().IsMatch(parameterName);
+     }
+ 
+     private FLinearColor? GetColor(string[] names)
+diff --git a/CUE4Parse-Conversion/Materials/PbrMaterialConverter.cs b/CUE4Parse-Conversion/Materials/PbrMaterialConverter.cs
+index 37b2050..ae3e879 100644
+--- a/CUE4Parse-Conversion/Materials/PbrMaterialConverter.cs
++++ b/CUE4Parse-Conversion/Materials/PbrMaterialConverter.cs
+@@ -17,10 +17,70 @@ public static PbrMaterialDto Convert(MaterialParameters parameters)
+         var (emission, emissive) = ResolveEmissive(parameters);
+         var (opacity, opacityFromAlpha) = blendMode is EBlendMode.BLEND_Opaque ? default : ResolveOpacity(parameters.Source);
+         var baseColor = ResolveBaseColor(parameters, blendMode);
++        var baseColorTex = parameters.GetBaseColorTexture();
++        var roughness = parameters.GetRoughness(orm != null);
++        var metallic = parameters.GetMetallic(orm != null);
++
++        var isTranslucentBlend = blendMode is
++            EBlendMode.BLEND_Translucent or
++            EBlendMode.BLEND_Additive or
++            EBlendMode.BLEND_AlphaComposite or
++            EBlendMode.BLEND_TranslucentGreyTransmittance or
++            EBlendMode.BLEND_TranslucentColoredTransmittance;
++
++        var matName = parameters.Source.Name ?? "";
++        var isGlassNamed = IsGlassMaterialName(matName);
+ 
+         // This is just a guess to prevent making whole mesh invisible
+         // should be replaced with something better but for now I have no idea
+-        var useOpacity = blendMode is EBlendMode.BLEND_Masked ? twoSided || opacity != null || baseColor.W < 1 : blendMode is EBlendMode.BLEND_Translucent or EBlendMode.BLEND_Additive or EBlendMode.BLEND_AlphaComposite;
++        var useOpacity = blendMode is EBlendMode.BLEND_Masked
++            ? twoSided || opacity != null || baseColor.W < 1
++            : isTranslucentBlend || (isGlassNamed && baseColor.W < 0.99f);
++
++        // Cooked UE5 master glass UMaterials strip constant graph nodes (BaseColor/Opacity/Roughness),
++        // which would otherwise fall back to solid opaque matte white (1,1,1,1, roughness=1).
++        if ((isTranslucentBlend || isGlassNamed) && baseColorTex == null && opacity == null)
++        {
++            var (inferredRgb, inferredAlpha, inferredRoughness) = InferGlassAppearance(matName);
++
++            bool isWhiteFallback = baseColor.X > 0.96f && baseColor.Y > 0.96f && baseColor.Z > 0.96f;
++            if (isWhiteFallback && (isGlassNamed || isTranslucentBlend))
++            {
++                baseColor.X = inferredRgb.X;
++                baseColor.Y = inferredRgb.Y;
++                baseColor.Z = inferredRgb.Z;
++            }
++
++            if (baseColor.W >= 0.98f && !parameters.HasExplicitOpacity())
++            {
++                baseColor.W = inferredAlpha;
++                useOpacity = true;
++            }
++
++            if (orm == null && roughness >= 0.95f && !parameters.HasExplicitRoughness())
++            {
++                roughness = inferredRoughness;
++            }
++
++            if (isGlassNamed || isTranslucentBlend)
++            {
++                twoSided = true;
++            }
++        }
++        else if (isGlassNamed)
++        {
++            // Textured stained/leaded glass: preserve glossiness & double-sided rendering
++            if (orm == null && roughness >= 0.9f && !parameters.HasExplicitRoughness())
++            {
++                roughness = 0.18f;
++            }
++            if (isTranslucentBlend && baseColor.W >= 0.98f && opacity == null && !parameters.HasExplicitOpacity())
++            {
++                baseColor.W = 0.72f;
++                useOpacity = true;
++            }
++            twoSided = true;
++        }
+ 
+         Lazy<PbrMaterialDto?>? parent = null;
+         if (parameters.Depth is not EMaterialDepth.TopLayerOnly)
+@@ -31,13 +91,13 @@ public static PbrMaterialDto Convert(MaterialParameters parameters)
+         return new PbrMaterialDto(parameters.Depth, parent)
+         {
+             BaseColor = baseColor,
+-            Metallic = parameters.GetMetallic(orm != null),
+-            Roughness = parameters.GetRoughness(orm != null),
++            Metallic = metallic,
++            Roughness = roughness,
+             Emissive = emission,
+             BlendMode = blendMode,
+             AlphaCutoff = cutoff,
+             DoubleSided = twoSided,
+-            BaseColorTexture = parameters.GetBaseColorTexture(),
++            BaseColorTexture = baseColorTex,
+             NormalTexture = parameters.GetNormalTexture(),
+             OcclusionTexture = parameters.GetOcclusionTexture(),
+             OrmTexture = orm,
+@@ -48,13 +108,57 @@ public static PbrMaterialDto Convert(MaterialParameters parameters)
+         };
+     }
+ 
++    private static bool IsGlassMaterialName(string name)
++    {
++        if (string.IsNullOrWhiteSpace(name)) return false;
++        var n = name.ToLowerInvariant();
++        return n.Contains("glass") || n.Contains("crystal") || n.Contains("windowpane") ||
++               n.Contains("frosted") || n.Contains("transluc") || n.Contains("sugarglass");
++    }
++
++    private static (Vector3 LinearRgb, float Alpha, float Roughness) InferGlassAppearance(string name)
++    {
++        var n = (name ?? "").ToLowerInvariant();
++        // Linear RGB values (glTF baseColorFactor is linear)
++        if (n.Contains("amber") || n.Contains("honey"))
++            return (new Vector3(0.68f, 0.28f, 0.04f), 0.50f, 0.12f);
++        if (n.Contains("gold") || n.Contains("yellow"))
++            return (new Vector3(0.76f, 0.50f, 0.08f), 0.48f, 0.12f);
++        if (n.Contains("jade") || n.Contains("emerald") || n.Contains("green"))
++            return (new Vector3(0.08f, 0.44f, 0.24f), 0.50f, 0.14f);
++        if (n.Contains("ruby") || n.Contains("red") || n.Contains("crimson") || n.Contains("rose"))
++            return (new Vector3(0.58f, 0.06f, 0.08f), 0.52f, 0.14f);
++        if (n.Contains("violet") || n.Contains("purple") || n.Contains("amethyst"))
++            return (new Vector3(0.32f, 0.12f, 0.56f), 0.52f, 0.14f);
++        if (n.Contains("sky") || n.Contains("azure") || n.Contains("blue") || n.Contains("sapphire"))
++            return (new Vector3(0.16f, 0.48f, 0.78f), 0.44f, 0.10f);
++        if (n.Contains("pixel") || n.Contains("stained") || n.Contains("mosaic"))
++            return (new Vector3(0.24f, 0.54f, 0.66f), 0.52f, 0.16f);
++        if (n.Contains("frost") || n.Contains("milk") || n.Contains("cloud") || n.Contains("ice"))
++            return (new Vector3(0.74f, 0.82f, 0.88f), 0.58f, 0.36f);
++        if (n.Contains("smoke") || n.Contains("dark") || n.Contains("tint"))
++            return (new Vector3(0.14f, 0.18f, 0.22f), 0.54f, 0.12f);
++        if (n.Contains("crystal") || n.Contains("sugar"))
++            return (new Vector3(0.56f, 0.78f, 0.90f), 0.40f, 0.08f);
++        // Clean / clear window glass default
++        return (new Vector3(0.68f, 0.82f, 0.88f), 0.30f, 0.08f);
++    }
++
+     private static Vector4 ResolveBaseColor(MaterialParameters parameters, EBlendMode blendMode)
+     {
+         var tint = Vector4.One;
+         var rules = new MeshExportRules(parameters.Source.Game);
+         if (rules.UseDiffuseColor && parameters.GetBaseColorTint() is { } color)
+         {
+-            tint = new Vector4(Clamp(color.R), Clamp(color.G), Clamp(color.B), 1);
++            float r = Clamp(color.R), g = Clamp(color.G), b = Clamp(color.B);
++            if (parameters.GetPatinaBlend() is { } patina)
++            {
++                var blend = Math.Clamp(patina.Amount * 0.35f, 0f, 0.45f);
++                r = r * (1f - blend) + Clamp(patina.Color.R) * blend;
++                g = g * (1f - blend) + Clamp(patina.Color.G) * blend;
++                b = b * (1f - blend) + Clamp(patina.Color.B) * blend;
++            }
++            tint = new Vector4(r, g, b, 1);
+         }
+ 
+         tint.W = parameters.GetOpacity(blendMode);
+diff --git a/CUE4Parse-Conversion/Options/ExportOptions.cs b/CUE4Parse-Conversion/Options/ExportOptions.cs
+index 6ac7f06..6a0ef4c 100644
+--- a/CUE4Parse-Conversion/Options/ExportOptions.cs
++++ b/CUE4Parse-Conversion/Options/ExportOptions.cs
+@@ -21,12 +21,16 @@ public class ExportOptions(
+     int pngCompressionLevel = 3,
+     bool tgaRleCompression = true,
+     bool includeDisabledMeshSections = false,
+-    EAnimatedTextureFormat animatedTextureFormat = EAnimatedTextureFormat.Auto)
++    EAnimatedTextureFormat animatedTextureFormat = EAnimatedTextureFormat.Auto,
++    int maxLodTriangles = 0,
++    int maxTextureSize = 0)
+ {
+     public readonly EMeshFormat MeshFormat = meshFormat;
+     public readonly ENaniteMeshFormat NaniteMeshFormat = naniteMeshFormat;
+     public readonly EMeshQuality MeshQuality = meshQuality;
+     public readonly bool IncludeDisabledMeshSections = includeDisabledMeshSections;
++    public readonly int MaxLodTriangles = Math.Max(0, maxLodTriangles);
++    public readonly int MaxTextureSize = Math.Max(0, maxTextureSize);
+ 
+     public readonly ETexturePlatform TexturePlatform = texturePlatform;
+     public readonly ETextureFormat TextureFormat = meshFormat == EMeshFormat.USD ? ETextureFormat.Png : textureFormat; // USD pipeline requires PNG textures
+diff --git a/CUE4Parse-Conversion/Textures/MaterialTextureConverter.cs b/CUE4Parse-Conversion/Textures/MaterialTextureConverter.cs
+index 69915a5..f74e5f0 100644
+--- a/CUE4Parse-Conversion/Textures/MaterialTextureConverter.cs
++++ b/CUE4Parse-Conversion/Textures/MaterialTextureConverter.cs
+@@ -22,7 +22,7 @@ internal readonly record struct FMaterialTexture(UTexture Texture, bool InvertNo
+ /// <summary>Converts material images into PNGs with PBR channels, opacity and normal orientation.</summary>
+ internal static class MaterialTextureConverter
+ {
+-    public static unsafe byte[]? Encode(FMaterialTexture source, ExportOptions options, string? sourcePath = null, string? opacityPath = null)
++    public static unsafe byte[]? Encode(FMaterialTexture source, ExportOptions options, string? sourcePath = null, string? opacityPath = null, int maxDimension = 0)
+     {
+         using var bitmap = ReadTexture(source.Texture, options, sourcePath);
+         if (bitmap == null)
+@@ -33,7 +33,15 @@ internal static class MaterialTextureConverter
+         var width = Math.Max(bitmap.Width, mask?.Width ?? 0);
+         var height = Math.Max(bitmap.Height, mask?.Height ?? 0);
+ 
+-        using var prepared = convert && (bitmap.ColorType is not SKColorType.Rgba8888 || bitmap.Width != width || bitmap.Height != height) ? PrepareTexture(bitmap, width, height) : null;
++        int cap = maxDimension > 0 ? maxDimension : options.MaxTextureSize;
++        if (cap > 0 && Math.Max(width, height) > cap)
++        {
++            var scale = (double)cap / Math.Max(width, height);
++            width = Math.Max(1, (int)Math.Round(width * scale));
++            height = Math.Max(1, (int)Math.Round(height * scale));
++        }
++
++        using var prepared = (convert || bitmap.Width != width || bitmap.Height != height) && (bitmap.ColorType is not SKColorType.Rgba8888 || bitmap.Width != width || bitmap.Height != height) ? PrepareTexture(bitmap, width, height) : null;
+         using var pixels = (prepared ?? bitmap).PeekPixels();
+         if (convert)
+         {
+@@ -50,6 +58,13 @@ internal static class MaterialTextureConverter
+             }
+         }
+ 
++        // Use compact JPEG for opaque non-normal glTF textures when JPEG format is selected
++        if (options.TextureFormat == ETextureFormat.Jpeg && !source.InvertNormalY && source.Alpha == EMaterialTextureAlpha.Ignore && mask == null)
++        {
++            using var encodedJpg = pixels.Encode(SKEncodedImageFormat.Jpeg, Math.Clamp(options.TextureQuality, 65, 95));
++            if (encodedJpg != null) return encodedJpg.ToArray();
++        }
++
+         using var encoded = pixels.Encode(TextureEncoder.GetPngOptions(options));
+         return encoded.ToArray();
+     }
