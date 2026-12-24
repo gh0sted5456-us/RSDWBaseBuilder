@@ -7,9 +7,11 @@ const { ensureAppDataDirs, readJsonSafe, writeJsonAtomic } = require("./appdata"
 const BRIDGE_MOD_NAME = "RSDWBuilderBridge";
 const HEARTBEAT_TTL_SEC = 6;
 const NATIVE_BRIDGE_URL = "http://127.0.0.1:47835";
+const NATIVE_BRIDGE_GRACE_MS = 12000;
 let cachedProcCheck = { ts: 0, result: { running: false, processName: "", pid: 0, platform: "" } };
 let inflightProcCheck = null;
 let lastNativeCapture = null;
+const lastGoodNativeStateByUrl = new Map(); // bridgeUrl -> { ts, payload }
 const sha256FileCache = new Map(); // path -> { mtimeMs, size, hash }
 
 async function requestNativeBridge(method, endpoint, bodyObj = null, { bridgeUrl = NATIVE_BRIDGE_URL, timeoutMs = 1200 } = {}) {
@@ -183,6 +185,7 @@ async function getBridgeHealthReport({ installs = [], envPaths = {}, appDataRoot
     appDataRoot,
     bridgeUrl,
     skipHttp: !gameProcess.running && !forceProcessScan,
+    gameRunning: Boolean(gameProcess.running),
   });
   const installStatus = getUe4ssBridgeInstallStatus(installs, envPaths, { pakMode });
   return evaluateBridgeHealth({ gameProcess, liveState, installStatus });
@@ -709,21 +712,92 @@ function readLiveBridgeState(appDataRoot = "") {
   });
 }
 
-async function readLiveBridgeStateAsync({ appDataRoot = "", bridgeUrl = NATIVE_BRIDGE_URL, skipHttp = false } = {}) {
+async function readLiveBridgeStateAsync({
+  appDataRoot = "",
+  bridgeUrl = NATIVE_BRIDGE_URL,
+  skipHttp = false,
+  gameRunning = false,
+  timeoutMs = 2200,
+  graceMs = NATIVE_BRIDGE_GRACE_MS,
+} = {}) {
   const liveDir = ensureLiveDir(appDataRoot);
-  if (!skipHttp) {
+  const key = String(bridgeUrl || NATIVE_BRIDGE_URL).replace(/\/$/, "");
+  if (skipHttp) {
+    lastGoodNativeStateByUrl.delete(key);
+    return readLiveBridgeState(appDataRoot);
+  }
+
+  try {
+    const data = await requestNativeBridge("GET", "/health", null, { bridgeUrl: key, timeoutMs });
+    if (data && data.ok !== false) {
+      const payload = formatLiveBridgePayload(data, {
+        liveDir,
+        bridgeType: "native_dll",
+        ageSec: 0,
+        statusFallback: data.status || null,
+      });
+      lastGoodNativeStateByUrl.set(key, { ts: Date.now(), payload });
+      return payload;
+    }
+    if (data && data.ok === false) {
+      // Bridge HTTP server IS alive (e.g. engine still initializing or brief game-thread hitch)
+      const cached = lastGoodNativeStateByUrl.get(key);
+      if (cached && Date.now() - cached.ts <= graceMs) {
+        return {
+          ...cached.payload,
+          playerAgeSec: Math.max(0, Math.round((Date.now() - cached.ts) / 1000)),
+        };
+      }
+      const initPayload = formatLiveBridgePayload(
+        {
+          ok: true,
+          in_world: false,
+          can_spawn: false,
+          bridge_version: data.bridge_version || "",
+          status: { state: "initializing", message: String(data.error || "Game engine initializing...") },
+        },
+        { liveDir, bridgeType: "native_dll", ageSec: 0 }
+      );
+      lastGoodNativeStateByUrl.set(key, { ts: Date.now(), payload: initPayload });
+      return initPayload;
+    }
+  } catch {
+    // Transient /health timeout or hitch — verify lightweight /ping before dropping offline
     try {
-      const data = await requestNativeBridge("GET", "/health", null, { bridgeUrl, timeoutMs: 900 });
-      if (data && data.ok !== false) {
-        return formatLiveBridgePayload(data, {
-          liveDir,
-          bridgeType: "native_dll",
-          ageSec: 0,
-          statusFallback: data.status || null,
-        });
+      const ping = await requestNativeBridge("GET", "/ping", null, { bridgeUrl: key, timeoutMs: 700 });
+      if (ping && ping.ok !== false) {
+        const cached = lastGoodNativeStateByUrl.get(key);
+        if (cached && Date.now() - cached.ts <= graceMs) {
+          return {
+            ...cached.payload,
+            playerAgeSec: Math.max(0, Math.round((Date.now() - cached.ts) / 1000)),
+          };
+        }
+        const pingPayload = formatLiveBridgePayload(
+          {
+            ok: true,
+            in_world: false,
+            can_spawn: false,
+            bridge_version: ping.bridge_version || "",
+            status: {
+              state: ping.engine_ticked ? "busy" : "initializing",
+              message: ping.engine_ticked ? "Bridge alive (game loading)..." : "Game engine initializing...",
+            },
+          },
+          { liveDir, bridgeType: "native_dll", ageSec: 0 }
+        );
+        lastGoodNativeStateByUrl.set(key, { ts: Date.now(), payload: pingPayload });
+        return pingPayload;
       }
     } catch {
-      // Native DLL not listening yet — fall back to legacy file telemetry if present
+      // Both /health and /ping failed — apply short grace window only while game process is running
+      const cached = lastGoodNativeStateByUrl.get(key);
+      if (gameRunning && cached && Date.now() - cached.ts <= graceMs) {
+        return {
+          ...cached.payload,
+          playerAgeSec: Math.max(0, Math.round((Date.now() - cached.ts) / 1000)),
+        };
+      }
     }
   }
   return readLiveBridgeState(appDataRoot);

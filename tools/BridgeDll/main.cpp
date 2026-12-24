@@ -47,7 +47,7 @@
 
 namespace
 {
-constexpr const char* BRIDGE_VERSION = "2.9.0";
+constexpr const char* BRIDGE_VERSION = "2.9.1";
 constexpr uint16_t BRIDGE_PORT = 47835;
 constexpr uint16_t COMPANION_DEFAULT_PORT = 47832;
 constexpr double PI = 3.14159265358979323846;
@@ -2062,6 +2062,20 @@ std::string handle_authority_unlock(const std::string& body, int& out_status)
 // ----------------------------------------------------------------------------
 // Endpoint Handlers (Executed on Game Thread ONLY when HTTP request arrives)
 // ----------------------------------------------------------------------------
+std::mutex g_health_cache_mutex;
+std::string g_last_health_json;
+int64_t g_last_health_ms = 0;
+std::vector<std::string> g_cached_mod_roots;
+size_t g_cached_piece_data_count = 0;
+int64_t g_cached_mod_roots_ms = 0;
+
+int64_t steady_now_ms()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
 std::string gt_handle_health()
 {
     auto* pc = get_local_player_controller();
@@ -2088,14 +2102,22 @@ std::string gt_handle_health()
     Rot3 rot{};
     if (in_world) call_get_actor_loc_rot(pawn, loc, rot);
 
-    std::vector<RC::Unreal::UObject*> piece_assets;
-    RC::Unreal::UObjectGlobals::FindAllOf(L"BuildingPieceData", piece_assets);
-    std::set<std::string> mod_roots;
-    for (auto* a : piece_assets)
+    // Cache the expensive 3,600+ object FindAllOf(L"BuildingPieceData") scan for 5 seconds
+    int64_t now_ms = steady_now_ms();
+    if (g_cached_mod_roots_ms == 0 || (now_ms - g_cached_mod_roots_ms) >= 5000)
     {
-        if (!is_valid_obj(a)) continue;
-        std::string root = extract_ue_mod_root(wide_to_utf8(a->GetFullName()));
-        if (!root.empty()) mod_roots.insert(root);
+        std::vector<RC::Unreal::UObject*> piece_assets;
+        RC::Unreal::UObjectGlobals::FindAllOf(L"BuildingPieceData", piece_assets);
+        std::set<std::string> mod_roots;
+        for (auto* a : piece_assets)
+        {
+            if (!is_valid_obj(a)) continue;
+            std::string root = extract_ue_mod_root(wide_to_utf8(a->GetFullName()));
+            if (!root.empty()) mod_roots.insert(root);
+        }
+        g_cached_mod_roots.assign(mod_roots.begin(), mod_roots.end());
+        g_cached_piece_data_count = piece_assets.size();
+        g_cached_mod_roots_ms = now_ms;
     }
 
     int32_t newest_id = in_world ? get_newest_piece_id() : -1;
@@ -2120,10 +2142,10 @@ std::string gt_handle_health()
        << "\"newest_piece_id\":" << newest_id << ","
        << "\"spawn_fn_sig\":" << json_escape(g_spawn_fn_cache.summary) << ","
        << "\"building_count\":" << building_count << ","
-       << "\"loaded_piece_data_count\":" << piece_assets.size() << ","
+       << "\"loaded_piece_data_count\":" << g_cached_piece_data_count << ","
        << "\"mounted_mod_roots\":[";
     bool first = true;
-    for (const auto& r : mod_roots)
+    for (const auto& r : g_cached_mod_roots)
     {
         if (!first) os << ",";
         first = false;
@@ -2908,26 +2930,66 @@ bool discover_companion_api(uint16_t& out_port, std::string& out_base_url)
 {
     out_port = COMPANION_DEFAULT_PORT;
     out_base_url = "http://127.0.0.1:" + std::to_string(COMPANION_DEFAULT_PORT) + "/api/companion/v1";
-    wchar_t appdata[MAX_PATH * 2]{};
-    DWORD n = GetEnvironmentVariableW(L"APPDATA", appdata, (DWORD)(sizeof(appdata) / sizeof(wchar_t) - 1));
-    if (n == 0) return false;
-    std::wstring disc = std::wstring(appdata, n) + L"\\RSDWBaseBuilder\\companion-api.json";
-    std::string raw;
-    if (!read_file_utf8(disc, raw))
+
+    std::vector<std::wstring> base_dirs;
+    wchar_t buf[MAX_PATH * 2]{};
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", buf, (DWORD)(sizeof(buf) / sizeof(wchar_t) - 1));
+    if (n > 0) base_dirs.emplace_back(buf, n);
+    // WinGDK MSIX containers can virtualize %APPDATA%; also check real %USERPROFILE%\AppData\Roaming
+    DWORD nu = GetEnvironmentVariableW(L"USERPROFILE", buf, (DWORD)(sizeof(buf) / sizeof(wchar_t) - 1));
+    if (nu > 0)
     {
-        disc = std::wstring(appdata, n) + L"\\RSDWBaseBuilder\\bridge.json";
-        if (!read_file_utf8(disc, raw)) return false;
+        std::wstring real_roaming = std::wstring(buf, nu) + L"\\AppData\\Roaming";
+        if (base_dirs.empty() || base_dirs[0] != real_roaming) base_dirs.push_back(real_roaming);
     }
-    JsonVal root;
-    if (!parse_json(raw, root) || root.type != JsonVal::Object) return false;
-    int p = (int)root.num("port", 0);
-    if (p > 0 && p <= 65535)
+
+    for (const auto& base : base_dirs)
     {
-        out_port = (uint16_t)p;
-        out_base_url = "http://127.0.0.1:" + std::to_string(out_port) + "/api/companion/v1";
-        return true;
+        for (const wchar_t* fname : { L"\\RSDWBaseBuilder\\companion-api.json", L"\\RSDWBaseBuilder\\bridge.json" })
+        {
+            std::string raw;
+            if (!read_file_utf8(base + fname, raw)) continue;
+            JsonVal root;
+            if (!parse_json(raw, root) || root.type != JsonVal::Object) continue;
+            int p = (int)root.num("port", 0);
+            if (p > 0 && p <= 65535)
+            {
+                out_port = (uint16_t)p;
+                out_base_url = "http://127.0.0.1:" + std::to_string(out_port) + "/api/companion/v1";
+                return true;
+            }
+        }
     }
     return false;
+}
+
+std::string decode_chunked_body(const std::string& raw)
+{
+    std::string out;
+    out.reserve(raw.size());
+    size_t pos = 0;
+    while (pos < raw.size())
+    {
+        size_t line_end = raw.find("\r\n", pos);
+        if (line_end == std::string::npos) break;
+        std::string size_str = raw.substr(pos, line_end - pos);
+        size_t semi = size_str.find(';');
+        if (semi != std::string::npos) size_str = size_str.substr(0, semi);
+        char* endp = nullptr;
+        unsigned long long chunk_len = std::strtoull(size_str.c_str(), &endp, 16);
+        if (endp == size_str.c_str()) return raw;
+        pos = line_end + 2;
+        if (chunk_len == 0) break;
+        if (pos + (size_t)chunk_len > raw.size())
+        {
+            out.append(raw, pos, raw.size() - pos);
+            break;
+        }
+        out.append(raw, pos, (size_t)chunk_len);
+        pos += (size_t)chunk_len;
+        if (pos + 2 <= raw.size() && raw[pos] == '\r' && raw[pos + 1] == '\n') pos += 2;
+    }
+    return out;
 }
 
 bool loopback_http_request_raw(uint16_t port, const std::string& method, const std::string& path, const std::string& body, int& out_status, std::string& out_content_type, std::string& out_body, int timeout_ms = 2500)
@@ -2999,7 +3061,19 @@ bool loopback_http_request_raw(uint16_t port, const std::string& method, const s
         size_t ve = hdrs.find("\r\n", vs);
         out_content_type = hdrs.substr(vs, ve == std::string::npos ? std::string::npos : (ve - vs));
     }
-    out_body = resp.substr(hdr_end + 4);
+    std::string raw_body = resp.substr(hdr_end + 4);
+    size_t te = lhdr.find("transfer-encoding:");
+    if (te != std::string::npos)
+    {
+        size_t te_end = lhdr.find("\r\n", te);
+        std::string te_val = lhdr.substr(te, te_end == std::string::npos ? std::string::npos : (te_end - te));
+        if (te_val.find("chunked") != std::string::npos)
+        {
+            out_body = decode_chunked_body(raw_body);
+            return out_status > 0;
+        }
+    }
+    out_body = std::move(raw_body);
     return out_status > 0;
 }
 
@@ -3040,7 +3114,7 @@ void write_sm_status_snapshot(const std::wstring& mod_dir)
 
     int st = 0;
     std::string body;
-    bool app_online = loopback_http_request(port, "GET", "/api/companion/v1/health", "", st, body, 900) && st == 200;
+    bool app_online = loopback_http_request(port, "GET", "/api/companion/v1/health?skipBridge=1", "", st, body, 1500) && st == 200;
 
     std::string state = "warn";
     std::string status_line = std::string("Bridge v") + BRIDGE_VERSION + " ready · Desktop app not running";
@@ -3353,7 +3427,51 @@ std::string dispatch_bridge_request_internal(const std::string& method, const st
     }
     if (method == "GET" && path == "/health")
     {
-        return run_on_game_thread(gt_handle_health);
+        if (!g_unreal_ready.load(std::memory_order_acquire) || !g_engine_ticked.load(std::memory_order_acquire))
+        {
+            ServerAuthorityState init_auth = evaluate_server_authority(false, false, "");
+            std::ostringstream ios;
+            ios << "{"
+                << "\"ok\":true,"
+                << "\"initializing\":true,"
+                << "\"schema\":\"RSDWBuilderBridge.Player.v2\","
+                << "\"bridge_type\":\"native_dll\","
+                << "\"bridge_version\":" << json_escape(BRIDGE_VERSION) << ","
+                << "\"timestamp_unix\":" << (int64_t)std::time(nullptr) << ","
+                << "\"in_world\":false,\"is_host\":false,\"is_paused\":false,\"cooked_pak_mounted\":false,"
+                << "\"map_name\":\"\",\"can_spawn\":false,\"newest_piece_id\":-1,\"spawn_fn_sig\":\"\","
+                << "\"building_count\":0,\"loaded_piece_data_count\":0,\"mounted_mod_roots\":[],"
+                << "\"x\":0,\"y\":0,\"z\":0,\"pitch\":0,\"yaw\":0,\"roll\":0,"
+                << "\"authority\":" << serialize_authority_json(init_auth) << ","
+                << "\"status\":{\"bridge_type\":\"native_dll\",\"bridge_version\":" << json_escape(BRIDGE_VERSION)
+                << ",\"state\":\"initializing\",\"message\":\"Game engine initializing...\"}"
+                << "}";
+            return ios.str();
+        }
+        int64_t now_ms = steady_now_ms();
+        {
+            std::lock_guard<std::mutex> lk(g_health_cache_mutex);
+            if (!g_last_health_json.empty() && (now_ms - g_last_health_ms) < 250)
+            {
+                return g_last_health_json;
+            }
+        }
+        std::string fresh = run_on_game_thread(gt_handle_health, 1800);
+        if (fresh.find("\"ok\":true") != std::string::npos)
+        {
+            std::lock_guard<std::mutex> lk(g_health_cache_mutex);
+            g_last_health_json = fresh;
+            g_last_health_ms = steady_now_ms();
+            return fresh;
+        }
+        {
+            std::lock_guard<std::mutex> lk(g_health_cache_mutex);
+            if (!g_last_health_json.empty() && (steady_now_ms() - g_last_health_ms) < 10000)
+            {
+                return g_last_health_json;
+            }
+        }
+        return fresh;
     }
     if (method == "GET" && path == "/status")
     {
@@ -3464,55 +3582,12 @@ void close_listen_socket_once()
     }
 }
 
-DWORD WINAPI http_server_thread_proc(LPVOID)
+std::atomic<int> g_active_http_workers{ 0 };
+
+void handle_http_client(SOCKET client)
 {
-    WSADATA wsa{};
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+    try
     {
-        if (!g_shutting_down.load(std::memory_order_acquire)) log_info(L"WSAStartup failed");
-        return 0;
-    }
-
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) return 0;
-
-    int opt = 1;
-    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
-
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(BRIDGE_PORT);
-    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-
-    if (bind(s, (sockaddr*)&addr, sizeof(addr)) == SOCKET_ERROR || listen(s, 8) == SOCKET_ERROR)
-    {
-        if (!g_shutting_down.load(std::memory_order_acquire)) log_info(L"Failed to bind 127.0.0.1:47835");
-        closesocket(s);
-        return 0;
-    }
-
-    g_listen_sock.store(s, std::memory_order_release);
-    if (!g_shutting_down.load(std::memory_order_acquire))
-    {
-        log_info(L"Zero-polling HTTP bridge v2.9.0 listening on http://127.0.0.1:47835");
-    }
-
-    while (!g_shutting_down.load(std::memory_order_acquire))
-    {
-        SOCKET client = accept(s, nullptr, nullptr);
-        if (client == INVALID_SOCKET)
-        {
-            if (g_shutting_down.load(std::memory_order_acquire)) break;
-            // Avoid tight spin if socket was closed externally
-            if (g_listen_sock.load(std::memory_order_acquire) == INVALID_SOCKET) break;
-            Sleep(10);
-            continue;
-        }
-        if (g_shutting_down.load(std::memory_order_acquire))
-        {
-            closesocket(client);
-            break;
-        }
         std::string method, path, raw_target, body;
         if (read_http_request(client, method, path, raw_target, body))
         {
@@ -3539,7 +3614,7 @@ DWORD WINAPI http_server_thread_proc(LPVOID)
                 std::string curl;
                 discover_companion_api(cport, curl);
                 std::string suffix = raw_target.substr(14); // strip "/companion-api"
-                if (suffix.empty()) suffix = "/health";
+                if (suffix.empty()) suffix = "/health?skipBridge=1";
                 int st = 0;
                 std::string ct, resp;
                 if (loopback_http_request_raw(cport, method, "/api/companion/v1" + suffix, body, st, ct, resp, 25000))
@@ -3577,7 +3652,79 @@ DWORD WINAPI http_server_thread_proc(LPVOID)
                 send_http_response(client, status, st_txt, resp);
             }
         }
-        closesocket(client);
+    }
+    catch (...)
+    {
+    }
+    closesocket(client);
+    g_active_http_workers.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+DWORD WINAPI http_server_thread_proc(LPVOID)
+{
+    WSADATA wsa{};
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+    {
+        if (!g_shutting_down.load(std::memory_order_acquire)) log_info(L"WSAStartup failed");
+        return 0;
+    }
+
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return 0;
+
+    int opt = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(BRIDGE_PORT);
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+
+    if (bind(s, (sockaddr*)&addr, sizeof(addr)) == SOCKET_ERROR || listen(s, 32) == SOCKET_ERROR)
+    {
+        if (!g_shutting_down.load(std::memory_order_acquire)) log_info(L"Failed to bind 127.0.0.1:47835");
+        closesocket(s);
+        return 0;
+    }
+
+    g_listen_sock.store(s, std::memory_order_release);
+    if (!g_shutting_down.load(std::memory_order_acquire))
+    {
+        log_info(L"Zero-polling concurrent HTTP bridge v2.9.1 listening on http://127.0.0.1:47835");
+    }
+
+    while (!g_shutting_down.load(std::memory_order_acquire))
+    {
+        SOCKET client = accept(s, nullptr, nullptr);
+        if (client == INVALID_SOCKET)
+        {
+            if (g_shutting_down.load(std::memory_order_acquire)) break;
+            // Avoid tight spin if socket was closed externally
+            if (g_listen_sock.load(std::memory_order_acquire) == INVALID_SOCKET) break;
+            Sleep(10);
+            continue;
+        }
+        if (g_shutting_down.load(std::memory_order_acquire))
+        {
+            closesocket(client);
+            break;
+        }
+        if (g_active_http_workers.load(std::memory_order_acquire) >= 24)
+        {
+            send_http_response(client, 503, "Service Unavailable", "{\"ok\":false,\"error\":\"Bridge HTTP worker limit reached\"}");
+            closesocket(client);
+            continue;
+        }
+        g_active_http_workers.fetch_add(1, std::memory_order_acq_rel);
+        try
+        {
+            std::thread(handle_http_client, client).detach();
+        }
+        catch (...)
+        {
+            g_active_http_workers.fetch_sub(1, std::memory_order_acq_rel);
+            closesocket(client);
+        }
     }
 
     close_listen_socket_once();
@@ -3593,7 +3740,7 @@ class RSDWBuilderBridgeMod final : public RC::CppUserModBase
     RSDWBuilderBridgeMod() : RC::CppUserModBase()
     {
         ModName = L"RSDWBuilderBridge";
-        ModVersion = L"2.9.0";
+        ModVersion = L"2.9.1";
         ModDescription = L"Zero-polling native HTTP, Settings Menu App & UE5 EngineTick bridge for RSDW Base Builder";
         ModAuthors = L"gh0sted5456-us";
         ModIntendedSDKVersion = L"4.0.0";

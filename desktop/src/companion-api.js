@@ -18,6 +18,39 @@ const {
 } = require("./game-bridge");
 
 const COMPANION_API_VERSION = "1.0.0";
+const PAKS_DIFF_CACHE_TTL_MS = 15000;
+const INSTALLS_CACHE_TTL_MS = 30000;
+const paksDiffCache = new Map(); // cacheKey -> { ts, value }
+const installsCache = new Map(); // cacheKey -> { ts, value }
+
+function invalidateCompanionPaksCache(appDataRoot = "") {
+  if (!appDataRoot) {
+    paksDiffCache.clear();
+    installsCache.clear();
+    return;
+  }
+  for (const key of [...paksDiffCache.keys()]) {
+    if (key.startsWith(`${appDataRoot}|`)) paksDiffCache.delete(key);
+  }
+  for (const key of [...installsCache.keys()]) {
+    if (key.startsWith(`${appDataRoot}|`)) installsCache.delete(key);
+  }
+}
+
+function getCachedInstallsForCompanion(cfg, appDataRoot = "", { force = false } = {}) {
+  const configured =
+    Array.isArray(cfg?.gameInstallPaths) && cfg.gameInstallPaths.length
+      ? cfg.gameInstallPaths
+      : cfg?.gameInstallPath || "";
+  const cacheKey = `${appDataRoot || "default"}|${JSON.stringify(configured)}`;
+  const hit = installsCache.get(cacheKey);
+  if (!force && hit && Date.now() - hit.ts < INSTALLS_CACHE_TTL_MS) {
+    return hit.value;
+  }
+  const value = detectGameInstalls(configured);
+  installsCache.set(cacheKey, { ts: Date.now(), value });
+  return value;
+}
 
 function normalizeModKey(raw) {
   return String(raw || "")
@@ -38,20 +71,37 @@ async function computeLoadedVsCachedPaksDiff({
   envPaths = {},
   bridgeUrl = NATIVE_BRIDGE_URL,
   liveHealth = null,
+  skipBridge = false,
+  force = false,
 } = {}) {
   const cfg = loadConfig(appDataRoot);
-  const installs = detectGameInstalls(cfg.gameInstallPath || "");
+  const mountedKey = Array.isArray(liveHealth?.live?.player?.mountedModRoots)
+    ? liveHealth.live.player.mountedModRoots.join(",")
+    : skipBridge
+      ? "skip"
+      : "live";
+  const diffCacheKey = `${appDataRoot || "default"}|${bridgeUrl}|${mountedKey}`;
+  if (!force) {
+    const cached = paksDiffCache.get(diffCacheKey);
+    if (cached && Date.now() - cached.ts < PAKS_DIFF_CACHE_TTL_MS) {
+      return cached.value;
+    }
+  }
+
+  const installs = getCachedInstallsForCompanion(cfg, appDataRoot, { force });
   const primaryInstall = installs[0] || null;
 
   const health =
     liveHealth ||
-    (await getBridgeHealthReport({
-      installs,
-      envPaths,
-      appDataRoot,
-      bridgeUrl,
-      pakMode: cfg.bridgePakMode || "auto",
-    }).catch(() => null));
+    (skipBridge
+      ? null
+      : await getBridgeHealthReport({
+          installs,
+          envPaths,
+          appDataRoot,
+          bridgeUrl,
+          pakMode: cfg.bridgePakMode || "auto",
+        }).catch(() => null));
 
   const mountedModRoots = Array.isArray(health?.live?.player?.mountedModRoots)
     ? health.live.player.mountedModRoots.filter(Boolean)
@@ -202,7 +252,7 @@ async function computeLoadedVsCachedPaksDiff({
     return !keys.some((key) => gameKeySet.has(key));
   });
 
-  return {
+  const result = {
     ok: true,
     gameRoot: primaryInstall?.gameRoot || "",
     bridgeOnline: Boolean(health?.live?.online),
@@ -220,6 +270,8 @@ async function computeLoadedVsCachedPaksDiff({
       missingCount: missingInProgram.length,
     },
   };
+  paksDiffCache.set(diffCacheKey, { ts: Date.now(), value: result });
+  return result;
 }
 
 function summarizeRequiredMods(buildJson) {
@@ -255,17 +307,18 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
     onLibraryChanged = null,
   } = ctx;
 
-  // Allow local WebView2 / Settings Menu UI requests cleanly
+  // Allow local WebView2 / Settings Menu UI requests cleanly (always send Content-Length so Node never uses chunked encoding!)
   const send = (status, payload) => {
-    const body = JSON.stringify(payload);
+    const buf = Buffer.from(JSON.stringify(payload), "utf8");
     res.writeHead(status, {
       "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": buf.length,
       "Cache-Control": "no-store",
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type, Accept",
     });
-    res.end(body);
+    res.end(buf);
   };
 
   if (req.method === "OPTIONS") {
@@ -282,21 +335,32 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
 
   try {
     // 1. GET /api/companion/v1/health — Unified Desktop App + Bridge + Settings Menu + Pak Sync summary
+    // Note: pass ?skipBridge=1 from the in-game Settings Menu companion app to avoid circular loopback back to 127.0.0.1:47835!
     if (req.method === "GET" && (route === "/" || route === "/health")) {
+      const skipBridge =
+        urlObj?.searchParams?.get("skipBridge") === "1" ||
+        urlObj?.searchParams?.get("skipBridge") === "true";
+      const force =
+        urlObj?.searchParams?.get("force") === "1" ||
+        urlObj?.searchParams?.get("force") === "true";
       const cfg = loadConfig(appDataRoot);
-      const installs = detectGameInstalls(cfg.gameInstallPath || "");
-      const health = await getBridgeHealthReport({
-        installs,
-        envPaths,
-        appDataRoot,
-        bridgeUrl,
-        pakMode: cfg.bridgePakMode || "auto",
-      });
+      const installs = getCachedInstallsForCompanion(cfg, appDataRoot, { force });
+      const health = skipBridge
+        ? null
+        : await getBridgeHealthReport({
+            installs,
+            envPaths,
+            appDataRoot,
+            bridgeUrl,
+            pakMode: cfg.bridgePakMode || "auto",
+          });
       const diff = await computeLoadedVsCachedPaksDiff({
         appDataRoot,
         envPaths,
         bridgeUrl,
         liveHealth: health,
+        skipBridge,
+        force,
       });
       const presets = listPresets({ appDataRoot, envPaths });
       const projects = listProjects({ appDataRoot });
@@ -306,27 +370,41 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
         appVersion,
         companionApiUrl: serverBaseUrl ? `${serverBaseUrl}/api/companion/v1` : "",
         nativeBridgeUrl: bridgeUrl,
-        bridge: {
-          healthState: health.healthState,
-          pillLabel: health.pillLabel,
-          headline: health.headline,
-          online: Boolean(health.live?.online),
-          inWorld: Boolean(health.live?.inWorld),
-          canSpawn: Boolean(health.live?.canSpawn),
-          bridgeVersion: health.live?.player?.bridgeVersion || health.installs?.bundled?.version || "",
-          player: health.live?.player || null,
-          settingsMenuDetected: Boolean(health.installs?.settingsMenuDetected),
-          bridgePakMode: cfg.bridgePakMode || "auto",
-          targets: (health.installs?.targets || []).map((t) => ({
-            platform: t.platform,
-            installed: t.installed,
-            installedVersion: t.installedVersion,
-            settingsMenuDetected: t.settingsMenuDetected,
-            effectivePakRoute: t.effectivePakRoute,
-            pakDir: t.pakDir,
-            pakInstalled: t.pakInstalled,
-          })),
-        },
+        bridge: health
+          ? {
+              healthState: health.healthState,
+              pillLabel: health.pillLabel,
+              headline: health.headline,
+              online: Boolean(health.live?.online),
+              inWorld: Boolean(health.live?.inWorld),
+              canSpawn: Boolean(health.live?.canSpawn),
+              bridgeVersion: health.live?.player?.bridgeVersion || health.installs?.bundled?.version || "",
+              player: health.live?.player || null,
+              settingsMenuDetected: Boolean(health.installs?.settingsMenuDetected),
+              bridgePakMode: cfg.bridgePakMode || "auto",
+              targets: (health.installs?.targets || []).map((t) => ({
+                platform: t.platform,
+                installed: t.installed,
+                installedVersion: t.installedVersion,
+                settingsMenuDetected: t.settingsMenuDetected,
+                effectivePakRoute: t.effectivePakRoute,
+                pakDir: t.pakDir,
+                pakInstalled: t.pakInstalled,
+              })),
+            }
+          : {
+              healthState: "skipped",
+              pillLabel: "App Ready",
+              headline: "Desktop Companion API Ready",
+              online: true,
+              inWorld: false,
+              canSpawn: false,
+              bridgeVersion: "",
+              player: null,
+              settingsMenuDetected: false,
+              bridgePakMode: cfg.bridgePakMode || "auto",
+              targets: [],
+            },
         paks: diff.summary,
         library: {
           presetsCount: presets.length,
@@ -338,7 +416,19 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
 
     // 2. GET /api/companion/v1/paks/diff — Live Loaded Game Paks vs Cached Program Paks
     if (req.method === "GET" && route === "/paks/diff") {
-      const diff = await computeLoadedVsCachedPaksDiff({ appDataRoot, envPaths, bridgeUrl });
+      const skipBridge =
+        urlObj?.searchParams?.get("skipBridge") === "1" ||
+        urlObj?.searchParams?.get("skipBridge") === "true";
+      const force =
+        urlObj?.searchParams?.get("force") === "1" ||
+        urlObj?.searchParams?.get("force") === "true";
+      const diff = await computeLoadedVsCachedPaksDiff({
+        appDataRoot,
+        envPaths,
+        bridgeUrl,
+        skipBridge,
+        force,
+      });
       send(200, diff);
       return true;
     }
@@ -353,6 +443,7 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
         ? body.pakPaths.map((s) => String(s || "").trim()).filter(Boolean)
         : [];
       const autoDiscoverMissing = body?.autoDiscoverMissing !== false;
+      invalidateCompanionPaksCache(appDataRoot);
 
       if (typeof onSyncPaks === "function") {
         const result = await onSyncPaks({
@@ -360,12 +451,13 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
           pakPaths: requestedPaths,
           autoDiscoverMissing,
         });
+        invalidateCompanionPaksCache(appDataRoot);
         send(200, { ok: true, ...result });
         return true;
       }
 
       // Fallback when running standalone (e.g. unit tests without Electron main handler)
-      const diff = await computeLoadedVsCachedPaksDiff({ appDataRoot, envPaths, bridgeUrl });
+      const diff = await computeLoadedVsCachedPaksDiff({ appDataRoot, envPaths, bridgeUrl, force: true });
       const targets = requestedMods.length
         ? diff.loadedGameMods.filter((m) =>
             requestedMods.some((r) => normalizeModKey(r) === normalizeModKey(m.name) || normalizeModKey(r) === normalizeModKey(m.mountRoot))
@@ -634,6 +726,7 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
       }
 
       onLibraryChanged?.({ savedPreset, savedProject });
+      invalidateCompanionPaksCache(appDataRoot);
 
       send(200, {
         ok: true,
@@ -674,5 +767,6 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
 module.exports = {
   COMPANION_API_VERSION,
   computeLoadedVsCachedPaksDiff,
+  invalidateCompanionPaksCache,
   handleCompanionApiRequest,
 };

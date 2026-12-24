@@ -551,10 +551,10 @@
 
       if (state.gameHealth?.in_world) {
         gLight.className = "light is-ok";
-        gTxt.textContent = "In-World v" + (state.gameHealth.bridge_version || "2.9.0");
+        gTxt.textContent = "In-World v" + (state.gameHealth.bridge_version || "2.9.1");
       } else if (state.gameHealth?.ok) {
         gLight.className = "light is-warn";
-        gTxt.textContent = "In-Menu v" + (state.gameHealth.bridge_version || "2.9.0");
+        gTxt.textContent = "In-Menu v" + (state.gameHealth.bridge_version || "2.9.1");
       } else {
         gLight.className = "light is-off";
         gTxt.textContent = "Bridge Offline";
@@ -674,7 +674,7 @@
       grid.innerHTML = `
         <div class="stat">
           <div class="stat__label">In-Game Bridge</div>
-          <div class="stat__val">${p?.in_world ? "In-World" : p?.ok ? "In-Menu" : "Offline"} (v${esc(p?.bridge_version || "2.9.0")})</div>
+          <div class="stat__val">${p?.in_world ? "In-World" : p?.ok ? "In-Menu" : "Offline"} (v${esc(p?.bridge_version || "2.9.1")})</div>
         </div>
         <div class="stat">
           <div class="stat__label">Server Authority / Admin</div>
@@ -740,31 +740,38 @@
       });
     }
 
-    async function refreshAll() {
-      try { state.gameHealth = await apiJson("/health"); } catch { state.gameHealth = null; }
-      updateLights();
+    let refreshInFlight = false;
+    async function refreshAll(force = false) {
+      if (refreshInFlight) return;
+      refreshInFlight = true;
       try {
-        state.appHealth = await apiJson("/companion-api/health");
-        state.appOnline = Boolean(state.appHealth?.ok);
-      } catch {
-        state.appHealth = null;
-        state.appOnline = false;
-      }
-      updateLights();
+        try { state.gameHealth = await apiJson("/health"); } catch { state.gameHealth = null; }
+        updateLights();
+        try {
+          state.appHealth = await apiJson("/companion-api/health?skipBridge=1" + (force ? "&force=1" : ""));
+          state.appOnline = Boolean(state.appHealth?.ok);
+        } catch {
+          state.appHealth = null;
+          state.appOnline = false;
+        }
+        updateLights();
 
-      if (state.appOnline) {
-        const [pf, pd] = await Promise.all([
-          apiJson("/companion-api/prefabs").catch(() => null),
-          apiJson("/companion-api/paks/diff").catch(() => null),
-        ]);
-        state.prefabs = pf?.items || [];
-        state.paksDiff = pd;
-      } else {
-        state.prefabs = [];
-        state.paksDiff = null;
+        if (state.appOnline) {
+          const [pf, pd] = await Promise.all([
+            apiJson("/companion-api/prefabs").catch(() => null),
+            apiJson("/companion-api/paks/diff?skipBridge=1" + (force ? "&force=1" : "")).catch(() => null),
+          ]);
+          state.prefabs = pf?.items || [];
+          state.paksDiff = pd;
+        } else {
+          state.prefabs = [];
+          state.paksDiff = null;
+        }
+        renderPrefabs();
+        renderPaksAndHealth();
+      } finally {
+        refreshInFlight = false;
       }
-      renderPrefabs();
-      renderPaksAndHealth();
     }
 
     document.querySelectorAll("[data-tab]").forEach((btn) => {
@@ -780,7 +787,7 @@
     document.getElementById("prefab-search").addEventListener("input", renderPrefabs);
     document.getElementById("prefab-kind").addEventListener("change", renderPrefabs);
     document.getElementById("paks-search").addEventListener("input", renderPaksAndHealth);
-    document.getElementById("btn-refresh").addEventListener("click", () => { showBanner(""); refreshAll(); });
+    document.getElementById("btn-refresh").addEventListener("click", () => { showBanner(""); refreshAll(true); });
     document.getElementById("btn-close").addEventListener("click", closePage);
 
     document.getElementById("auth-pin-form").addEventListener("submit", async (ev) => {

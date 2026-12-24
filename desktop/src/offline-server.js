@@ -39,12 +39,13 @@ const MIME_TYPES = {
 };
 
 function sendJson(res, statusCode, payload) {
-  const body = JSON.stringify(payload);
+  const buf = Buffer.from(JSON.stringify(payload), "utf8");
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": buf.length,
     "Cache-Control": "no-store",
   });
-  res.end(body);
+  res.end(buf);
 }
 
 function streamFile(req, res, filePath, { immutable = false, maxAgeSeconds = 0 } = {}) {

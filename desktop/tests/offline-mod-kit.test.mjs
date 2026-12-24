@@ -3102,3 +3102,137 @@ test("OS-aware platform/updater metadata, multi-game directories, generic kit fo
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("Companion API sends explicit Content-Length (never chunked), supports ?skipBridge=1 zero-loopback, and game-bridge applies hitch hysteresis", async () => {
+  const http = require("node:http");
+  const { createOfflineServer } = require("../src/offline-server");
+  const { readLiveBridgeStateAsync } = require("../src/game-bridge");
+
+  const tmpApp = makeTempDir("rsdw-bridge-stability-");
+  let mockBridgeCalls = 0;
+  let mockBridgeMode = "ok"; // "ok" | "slow_health_ok_ping" | "init"
+
+  const mockBridge = http.createServer((req, res) => {
+    mockBridgeCalls += 1;
+    if (req.url === "/ping") {
+      const body = Buffer.from(JSON.stringify({ ok: true, bridge_version: "2.9.1", engine_ticked: true }), "utf8");
+      res.writeHead(200, { "Content-Type": "application/json", "Content-Length": body.length });
+      res.end(body);
+      return;
+    }
+    if (req.url === "/health") {
+      if (mockBridgeMode === "slow_health_ok_ping") {
+        // Simulate a brief UE5 hitch exceeding client timeout
+        setTimeout(() => {
+          if (!res.writableEnded) {
+            res.writeHead(503);
+            res.end();
+          }
+        }, 600);
+        return;
+      }
+      if (mockBridgeMode === "init") {
+        const body = Buffer.from(JSON.stringify({ ok: false, bridge_version: "2.9.1", error: "Game engine still initializing" }), "utf8");
+        res.writeHead(200, { "Content-Type": "application/json", "Content-Length": body.length });
+        res.end(body);
+        return;
+      }
+      const body = Buffer.from(
+        JSON.stringify({
+          ok: true,
+          bridge_version: "2.9.1",
+          in_world: true,
+          can_spawn: true,
+          map_name: "Ashenfall",
+          x: 123,
+          y: 456,
+          z: 78,
+        }),
+        "utf8"
+      );
+      res.writeHead(200, { "Content-Type": "application/json", "Content-Length": body.length });
+      res.end(body);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => mockBridge.listen(0, "127.0.0.1", resolve));
+  const mockBridgePort = mockBridge.address().port;
+  const mockBridgeUrl = `http://127.0.0.1:${mockBridgePort}`;
+
+  const server = createOfflineServer({
+    websiteDir,
+    appDataRoot: tmpApp,
+    includeGameZipScan: false,
+    bridgeUrl: mockBridgeUrl,
+  });
+  const srvInfo = await server.start(0);
+
+  try {
+    // 1. Companion API /health?skipBridge=1 must send explicit Content-Length (NOT Transfer-Encoding: chunked) and make 0 calls to mockBridge!
+    const callsBefore = mockBridgeCalls;
+    const rawResp = await new Promise((resolve, reject) => {
+      http
+        .get(`${srvInfo.url}/api/companion/v1/health?skipBridge=1`, (res) => {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () =>
+            resolve({
+              status: res.statusCode,
+              headers: res.headers,
+              body: Buffer.concat(chunks).toString("utf8"),
+            })
+          );
+        })
+        .on("error", reject);
+    });
+    assert.equal(rawResp.status, 200);
+    assert.ok(Number(rawResp.headers["content-length"]) > 10, "Expected explicit Content-Length header");
+    assert.equal(rawResp.headers["transfer-encoding"], undefined, "Expected non-chunked HTTP response");
+    assert.equal(mockBridgeCalls, callsBefore, "skipBridge=1 must not call back into native bridge");
+    const parsed = JSON.parse(rawResp.body);
+    assert.equal(parsed.ok, true);
+
+    // 2. Also verify /api/mcp/health sends Content-Length (non-chunked)
+    const mcpResp = await new Promise((resolve, reject) => {
+      http
+        .get(`${srvInfo.url}/api/mcp/health`, (res) => {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
+        })
+        .on("error", reject);
+    });
+    assert.equal(mcpResp.status, 200);
+    assert.ok(Number(mcpResp.headers["content-length"]) > 5);
+    assert.equal(mcpResp.headers["transfer-encoding"], undefined);
+
+    // 3. Bridge client reads healthy in-world state, then survives a transient /health hitch via /ping + grace hysteresis!
+    mockBridgeMode = "ok";
+    const s1 = await readLiveBridgeStateAsync({ appDataRoot: tmpApp, bridgeUrl: mockBridgeUrl, gameRunning: true, timeoutMs: 500 });
+    assert.equal(s1.online, true);
+    assert.equal(s1.inWorld, true);
+    assert.equal(s1.canSpawn, true);
+
+    mockBridgeMode = "slow_health_ok_ping";
+    const s2 = await readLiveBridgeStateAsync({ appDataRoot: tmpApp, bridgeUrl: mockBridgeUrl, gameRunning: true, timeoutMs: 180 });
+    assert.equal(s2.online, true, "Must stay online during brief /health hitch when /ping responds");
+    assert.equal(s2.inWorld, true, "Must keep recent in-world state during brief hitch");
+
+    // 4. When game exits (skipHttp=true), hysteresis cache clears immediately so UI does not stay stuck online
+    const s3 = await readLiveBridgeStateAsync({ appDataRoot: tmpApp, bridgeUrl: mockBridgeUrl, skipHttp: true, gameRunning: false });
+    assert.equal(s3.online, false);
+
+    // 5. Initializing response (ok:false before first tick) still reports online=true (In Menu/Loading) rather than No Heartbeat
+    mockBridgeMode = "init";
+    const s4 = await readLiveBridgeStateAsync({ appDataRoot: tmpApp, bridgeUrl: mockBridgeUrl, gameRunning: true, timeoutMs: 500 });
+    assert.equal(s4.online, true);
+    assert.equal(s4.inWorld, false);
+  } finally {
+    await server.stop();
+    await new Promise((resolve) => mockBridge.close(resolve));
+    fs.rmSync(tmpApp, { recursive: true, force: true });
+  }
+});
