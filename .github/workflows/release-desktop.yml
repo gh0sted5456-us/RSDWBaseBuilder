@@ -39,7 +39,7 @@ jobs:
           TARGET="${{ inputs.target_os || 'all' }}"
           WIN='{"name":"Windows","os":"windows-latest","rid":"win-x64","dist_cmd":"dist:win","artifact_name":"rsdw-base-builder-windows"}'
           LIN='{"name":"Linux","os":"ubuntu-latest","rid":"linux-x64","dist_cmd":"dist:linux","artifact_name":"rsdw-base-builder-linux"}'
-          MAC='{"name":"macOS","os":"macos-15","rid":"osx-arm64","dist_cmd":"dist:mac","artifact_name":"rsdw-base-builder-macos"}'
+          MAC='{"name":"macOS","os":"macos-15-intel","rid":"osx-x64","dist_cmd":"dist:mac","artifact_name":"rsdw-base-builder-macos"}'
           case "$TARGET" in
             windows) echo "matrix={\"include\":[$WIN]}" >> "$GITHUB_OUTPUT" ;;
             linux)   echo "matrix={\"include\":[$LIN]}" >> "$GITHUB_OUTPUT" ;;
