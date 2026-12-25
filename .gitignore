@@ -21,6 +21,7 @@ tools/ModExtractor/**/bin/
 tools/ModExtractor/**/obj/
 tools/ModExtractor/_cue4parse/
 tools/BridgeDll/build/
+tools/InstallerSlideshow/build/
 tools/BridgePak/Saved/
 tools/BridgePak/Intermediate/
 tools/BridgePak/DerivedDataCache/

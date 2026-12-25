@@ -18,6 +18,17 @@
 
 !ifndef BUILD_UNINSTALLER
   !define COMPANION_BUNDLED_VER "3.0.4"
+  !addplugindir /x86-unicode "${PROJECT_DIR}\build\nsis-plugins\x86-unicode"
+
+  ; Reserve Nexus gallery slideshow assets at front of datablock for instant show
+  ReserveFile "${PROJECT_DIR}\build\installer-slides\slides.txt"
+  ReserveFile "${PROJECT_DIR}\build\installer-slides\slide_01.jpg"
+  ReserveFile "${PROJECT_DIR}\build\installer-slides\slide_02.jpg"
+  ReserveFile "${PROJECT_DIR}\build\installer-slides\slide_03.jpg"
+  ReserveFile "${PROJECT_DIR}\build\installer-slides\slide_04.jpg"
+  ReserveFile "${PROJECT_DIR}\build\installer-slides\slide_05.jpg"
+  ReserveFile "${PROJECT_DIR}\build\installer-slides\slide_06.jpg"
+  ReserveFile "${PROJECT_DIR}\build\installer-slides\slide_07.jpg"
 
   ; Stylized MUI2 Welcome, License & Finish copy (MUI_HEADERIMAGE_RIGHT is set by electron-builder)
   !define MUI_WELCOMEPAGE_TITLE "RSDW Base Builder v${VERSION}"
@@ -294,6 +305,37 @@
         ${NSD_GetState} $ChkOnlineCompanion $OptUseOnlineCompanion
       ${EndIf}
     FunctionEnd
+
+    ; ========================================================================
+    ; Smooth Crossfade Nexus Gallery Slideshow on MUI_PAGE_INSTFILES
+    ; ========================================================================
+    Function InstFilesShowSlideshow
+      ${IfNot} ${Silent}
+        InitPluginsDir
+        Push $0
+        StrCpy $0 $OUTDIR
+        CreateDirectory "$PLUGINSDIR\slides"
+        SetOutPath "$PLUGINSDIR\slides"
+        File "${PROJECT_DIR}\build\installer-slides\slides.txt"
+        File "${PROJECT_DIR}\build\installer-slides\slide_01.jpg"
+        File "${PROJECT_DIR}\build\installer-slides\slide_02.jpg"
+        File "${PROJECT_DIR}\build\installer-slides\slide_03.jpg"
+        File "${PROJECT_DIR}\build\installer-slides\slide_04.jpg"
+        File "${PROJECT_DIR}\build\installer-slides\slide_05.jpg"
+        File "${PROJECT_DIR}\build\installer-slides\slide_06.jpg"
+        File "${PROJECT_DIR}\build\installer-slides\slide_07.jpg"
+        SetOutPath $0
+        Pop $0
+        rsdw_slideshow::Start "$PLUGINSDIR\slides"
+      ${EndIf}
+    FunctionEnd
+
+    Function InstFilesLeaveSlideshow
+      rsdw_slideshow::Stop
+    FunctionEnd
+
+    !define MUI_PAGE_CUSTOMFUNCTION_SHOW InstFilesShowSlideshow
+    !define MUI_PAGE_CUSTOMFUNCTION_LEAVE InstFilesLeaveSlideshow
   !endif
 !macroend
 
