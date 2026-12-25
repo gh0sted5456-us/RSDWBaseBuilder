@@ -1,5 +1,7 @@
+const fs = require("node:fs");
+const path = require("node:path");
 const { app } = require("electron");
-const { loadConfig } = require("./appdata");
+const { loadConfig, ensureAppDataDirs } = require("./appdata");
 const { getPlatformInfo, pickReleaseAssetForPlatform } = require("./platform-info");
 
 let autoUpdater = null;
@@ -21,17 +23,28 @@ function compareSemver(a, b) {
   return 0;
 }
 
-function createUpdateManager({ sendToRenderer, appDataRoot = "" }) {
+function createUpdateManager({ sendToRenderer, appDataRoot = "", onBeforeInstall = null }) {
   const platformInfo = getPlatformInfo({ isPackaged: app.isPackaged });
+  const logFile = path.join(ensureAppDataDirs(appDataRoot).root, "updater.log");
+  function appendUpdaterLog(line) {
+    try {
+      fs.appendFileSync(logFile, `[${new Date().toISOString()}] ${line}\n`, "utf8");
+    } catch {}
+  }
+
   let state = {
     status: "idle", // idle | checking | available | not-available | downloading | downloaded | error | offline | dev
     currentVersion: app.getVersion(),
+    latestVersion: "",
     availableVersion: "",
     releaseNotes: "",
     releaseUrl: "",
     downloadUrl: "",
     downloadAssetName: "",
     percent: 0,
+    bytesPerSecond: 0,
+    transferred: 0,
+    total: 0,
     error: "",
     platform: platformInfo.platform,
     arch: platformInfo.arch,
@@ -51,38 +64,70 @@ function createUpdateManager({ sendToRenderer, appDataRoot = "" }) {
   if (autoUpdater && platformInfo.supportsAutoUpdate) {
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = true;
+    autoUpdater.allowPrerelease = false;
+    autoUpdater.logger = {
+      info: (m) => appendUpdaterLog(`INFO ${m}`),
+      warn: (m) => appendUpdaterLog(`WARN ${m}`),
+      error: (m) => appendUpdaterLog(`ERROR ${m}`),
+      debug: () => {},
+    };
 
     autoUpdater.on("checking-for-update", () => {
+      appendUpdaterLog(`Checking GitHub feed (${platformInfo.updaterChannelFile}) from v${app.getVersion()}`);
       broadcast({ status: "checking", error: "", percent: 0 });
     });
     autoUpdater.on("update-available", (info) => {
+      const ver = String(info?.version || "").replace(/^v/i, "");
+      const relUrl = ver
+        ? `https://github.com/gh0sted5456-us/RSDWBaseBuilder/releases/tag/v${ver}`
+        : "https://github.com/gh0sted5456-us/RSDWBaseBuilder/releases/latest";
+      appendUpdaterLog(`Update available: v${ver}`);
       broadcast({
         status: "available",
-        availableVersion: info?.version || "",
+        latestVersion: ver,
+        availableVersion: ver,
         releaseNotes: typeof info?.releaseNotes === "string" ? info.releaseNotes : "",
-        releaseUrl: info?.version
-          ? `https://github.com/gh0sted5456-us/RSDWBaseBuilder/releases/tag/v${String(info.version).replace(/^v/i, "")}`
-          : "",
+        releaseUrl: relUrl,
+        downloadUrl: relUrl,
         error: "",
       });
     });
-    autoUpdater.on("update-not-available", () => {
-      broadcast({ status: "not-available", availableVersion: "", downloadUrl: "", downloadAssetName: "", error: "" });
+    autoUpdater.on("update-not-available", (info) => {
+      const ver = String(info?.version || app.getVersion()).replace(/^v/i, "");
+      appendUpdaterLog(`Up to date: installed=v${app.getVersion()} latest=v${ver}`);
+      broadcast({
+        status: "not-available",
+        latestVersion: ver,
+        availableVersion: "",
+        releaseUrl: ver
+          ? `https://github.com/gh0sted5456-us/RSDWBaseBuilder/releases/tag/v${ver}`
+          : "https://github.com/gh0sted5456-us/RSDWBaseBuilder/releases/latest",
+        downloadUrl: "",
+        downloadAssetName: "",
+        error: "",
+      });
     });
     autoUpdater.on("download-progress", (progress) => {
       broadcast({
         status: "downloading",
         percent: Math.round(progress?.percent || 0),
+        bytesPerSecond: Math.round(progress?.bytesPerSecond || 0),
+        transferred: Math.round(progress?.transferred || 0),
+        total: Math.round(progress?.total || 0),
       });
     });
     autoUpdater.on("update-downloaded", (info) => {
+      const ver = String(info?.version || state.availableVersion || "").replace(/^v/i, "");
+      appendUpdaterLog(`Update downloaded and verified: v${ver}`);
       broadcast({
         status: "downloaded",
-        availableVersion: info?.version || state.availableVersion,
+        latestVersion: ver,
+        availableVersion: ver,
         percent: 100,
       });
     });
     autoUpdater.on("error", (err) => {
+      appendUpdaterLog(`Updater error: ${err?.stack || err?.message || err}`);
       broadcast({
         status: "error",
         error: err?.message || "Update check failed",
@@ -168,8 +213,14 @@ function createUpdateManager({ sendToRenderer, appDataRoot = "" }) {
     return state;
   }
 
-  function installUpdate() {
+  async function installUpdate() {
     if (autoUpdater && platformInfo.supportsAutoUpdate && state.status === "downloaded") {
+      appendUpdaterLog(`Running quitAndInstall for v${state.availableVersion}`);
+      if (typeof onBeforeInstall === "function") {
+        try {
+          await onBeforeInstall();
+        } catch {}
+      }
       autoUpdater.quitAndInstall(false, true);
     }
   }

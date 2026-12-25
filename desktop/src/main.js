@@ -2162,7 +2162,20 @@ async function createMainWindow() {
   serverInfo = await offlineServer.start(desiredPort, { fallbackToEphemeral: true });
   updateSplash("Loading catalog, mod kits & preset library...", 58);
 
-  updateManager = createUpdateManager({ sendToRenderer });
+  updateManager = createUpdateManager({
+    sendToRenderer,
+    onBeforeInstall: async () => {
+      if (discordRpc) {
+        try { discordRpc.destroy(); } catch {}
+        discordRpc = null;
+      }
+      removeBridgeDiscoveryFile();
+      if (offlineServer) {
+        await offlineServer.stop().catch(() => {});
+        offlineServer = null;
+      }
+    },
+  });
   if (!isSmokeTest) {
     const initCfg = loadConfig();
     discordRpc = createDiscordRpcManager({

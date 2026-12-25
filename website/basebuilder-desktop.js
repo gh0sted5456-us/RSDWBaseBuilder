@@ -3891,29 +3891,40 @@ export async function initDesktopUi(bridge) {
         </div>
       </div>`;
 
+    const updStatusLabel =
+      updateState?.status === "not-available"
+        ? `Up to date${updateState?.latestVersion ? ` (latest on GitHub: v${updateState.latestVersion})` : ""}`
+        : updateState?.status === "available"
+          ? `Update available: v${updateState.availableVersion}`
+          : updateState?.status === "downloading"
+            ? `Downloading v${updateState.availableVersion || ""} (${updateState.percent || 0}%)`
+            : updateState?.status === "downloaded"
+              ? `Ready to install v${updateState.availableVersion}`
+              : updateState?.status === "checking"
+                ? "Checking GitHub Releases…"
+                : updateState?.status || "idle";
+
     const updatesCardHtml = `
       <div class="rsdw-card">
         <div class="rsdw-card__row" style="margin-bottom:10px;">
           <div>
             <h3>OS-Aware GitHub Auto-Updates (gh0sted5456-us/RSDWBaseBuilder)</h3>
             <div class="rsdw-muted">
-              Installed: <strong>v${escapeHtml(appInfo?.appVersion || "1.0.1")}</strong> &bull;
+              Installed: <strong>v${escapeHtml(appInfo?.appVersion || "1.0.4")}</strong> &bull;
               OS: <strong>${escapeHtml(pInfo.osLabel || updateState?.osLabel || "Desktop")}</strong> &bull;
               Package: <strong>${escapeHtml(pInfo.packageFormat || updateState?.packageFormat || "Installed")}</strong> &bull;
               Feed: <code>${escapeHtml(pInfo.updaterChannelFile || updateState?.updaterChannelFile || "latest.yml")}</code>
             </div>
             <div class="rsdw-muted" style="margin-top:3px;">
               Catalog: <strong>${escapeHtml(appInfo?.catalogVersion || "")}</strong> &bull;
-              Updater Status: <strong>${escapeHtml(updateState?.status || "idle")}</strong>
-              ${updateState?.availableVersion ? ` (v${escapeHtml(updateState.availableVersion)} available)` : ""}
-              ${updateState?.status === "downloading" ? ` (${updateState.percent || 0}%)` : ""}
+              Updater Status: <strong>${escapeHtml(updStatusLabel)}</strong>
             </div>
           </div>
           <div class="rsdw-btn-row">
-            <button type="button" id="upd-check-btn" class="rsdw-btn rsdw-btn--info">Check for Updates</button>
+            <button type="button" id="upd-check-btn" class="rsdw-btn rsdw-btn--info" ${updateState?.status === "checking" || updateState?.status === "downloading" ? "disabled" : ""}>Check for Updates</button>
             ${
               updateState?.status === "available" && updateState?.supportsAutoUpdate !== false
-                ? `<button type="button" id="upd-download-btn" class="rsdw-btn rsdw-btn--primary">Download Update</button>`
+                ? `<button type="button" id="upd-download-btn" class="rsdw-btn rsdw-btn--primary">Download v${escapeHtml(updateState.availableVersion)}</button>`
                 : ""
             }
             ${
@@ -3922,8 +3933,18 @@ export async function initDesktopUi(bridge) {
                 : ""
             }
             ${updateState?.status === "downloaded" ? `<button type="button" id="upd-install-btn" class="rsdw-btn rsdw-btn--success">Restart &amp; Install</button>` : ""}
+            ${
+              updateState?.releaseUrl && (updateState?.status === "available" || updateState?.status === "error")
+                ? `<button type="button" id="upd-open-release-btn" class="rsdw-btn">Release Page &#8599;</button>`
+                : ""
+            }
           </div>
         </div>
+        ${
+          updateState?.status === "downloading"
+            ? `<div class="rsdw-progress" style="margin-top:8px;"><div class="rsdw-progress__bar" style="width:${Math.max(2, Math.min(100, Number(updateState.percent || 0)))}%"></div></div>`
+            : ""
+        }
         ${updateState?.error ? `<div class="rsdw-status-banner rsdw-status-banner--error">${escapeHtml(updateState.error)}</div>` : ""}
       </div>`;
 
@@ -4051,6 +4072,9 @@ export async function initDesktopUi(bridge) {
     managerBody.querySelector("#upd-download-btn")?.addEventListener("click", () => api.downloadUpdate());
     managerBody.querySelector("#upd-open-dl-btn")?.addEventListener("click", () => {
       if (updateState?.downloadUrl) api.openExternalUrl?.(updateState.downloadUrl);
+    });
+    managerBody.querySelector("#upd-open-release-btn")?.addEventListener("click", () => {
+      if (updateState?.releaseUrl) api.openExternalUrl?.(updateState.releaseUrl);
     });
     managerBody.querySelector("#upd-install-btn")?.addEventListener("click", () => api.installUpdate());
 
