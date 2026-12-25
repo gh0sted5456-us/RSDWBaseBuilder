@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*.*.*"
+      - "macos-v*.*.*"
   workflow_dispatch:
     inputs:
       publish:
@@ -37,9 +38,12 @@ jobs:
         shell: bash
         run: |
           TARGET="${{ inputs.target_os || 'all' }}"
+          if [[ "${GITHUB_REF_NAME:-}" == macos-v* ]]; then
+            TARGET="macos"
+          fi
           WIN='{"name":"Windows","os":"windows-latest","rid":"win-x64","dist_cmd":"dist:win","artifact_name":"rsdw-base-builder-windows"}'
           LIN='{"name":"Linux","os":"ubuntu-latest","rid":"linux-x64","dist_cmd":"dist:linux","artifact_name":"rsdw-base-builder-linux"}'
-          MAC='{"name":"macOS","os":"macos-15-intel","rid":"osx-x64","dist_cmd":"dist:mac","artifact_name":"rsdw-base-builder-macos"}'
+          MAC='{"name":"macOS","os":"macos-latest","rid":"osx-x64","dist_cmd":"dist:mac","artifact_name":"rsdw-base-builder-macos"}'
           case "$TARGET" in
             windows) echo "matrix={\"include\":[$WIN]}" >> "$GITHUB_OUTPUT" ;;
             linux)   echo "matrix={\"include\":[$LIN]}" >> "$GITHUB_OUTPUT" ;;
@@ -94,6 +98,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          EP_GH_IGNORE_TIME: "true"
         run: |
           if [ "${{ github.event_name }}" = "push" ] || [ "${{ inputs.publish }}" = "true" ]; then
             npm run dist:publish
