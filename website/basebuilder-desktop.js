@@ -1078,19 +1078,40 @@ export async function initDesktopUi(bridge) {
         lastHomeHealthSig = homeSig;
         if (homeHub?.isOpen()) homeHub.refresh();
       }
+      syncLivePollLifecycle();
     } catch {}
   }
-  // Zero idle polling: check on launch, on window focus, and only refresh while Live Game modal is open or actively spawning.
-  livePollTimer = window.setInterval(() => {
+  // Zero idle polling: NO background timer runs while idle!
+  // Only poll while the Live Game modal is actively open OR a live spawn job is in progress;
+  // otherwise bridge communication is strictly on-demand push/request and immediately goes quiet.
+  function syncLivePollLifecycle() {
     const liveModalOpen = !managerBackdrop.hidden && activeTab === "live";
     const activelySpawning = liveState?.status?.state === "spawning";
-    if (liveModalOpen || activelySpawning) {
+    const shouldPoll = Boolean((liveModalOpen || activelySpawning) && !document.hidden);
+    if (shouldPoll && !livePollTimer) {
+      livePollTimer = window.setInterval(() => {
+        const stillOpen = !managerBackdrop.hidden && activeTab === "live";
+        const stillSpawning = liveState?.status?.state === "spawning";
+        if (!stillOpen && !stillSpawning) {
+          clearInterval(livePollTimer);
+          livePollTimer = 0;
+          return;
+        }
+        pollLiveBridge({ force: false });
+      }, 2500);
+    } else if (!shouldPoll && livePollTimer) {
+      clearInterval(livePollTimer);
+      livePollTimer = 0;
+    }
+  }
+  document.addEventListener("visibilitychange", () => syncLivePollLifecycle());
+  window.addEventListener("focus", () => {
+    if (!managerBackdrop.hidden && activeTab === "live") {
       pollLiveBridge({ force: false });
     }
-  }, 2200);
-  window.addEventListener("focus", () => {
-    pollLiveBridge({ force: false });
+    syncLivePollLifecycle();
   });
+  // Single one-shot check on launch to detect install/bridge status, then completely quiet
   pollLiveBridge({ force: true });
 
   let activeWorkspaceView = "builder"; // "builder" | "world" | "world-edit"
@@ -1337,6 +1358,7 @@ export async function initDesktopUi(bridge) {
       });
     }
     if (tab === "live") {
+      syncLivePollLifecycle();
       const prevSig = lastLivePollSig;
       Promise.all([
         pollLiveBridge({ force: false }).catch(() => null),
@@ -1387,6 +1409,7 @@ export async function initDesktopUi(bridge) {
     managerBackdrop.hidden = true;
     document.documentElement.classList.remove("is-manager-open");
     bridge.markRenderActive?.(600);
+    syncLivePollLifecycle();
     syncNavHighlight();
   }
 
@@ -1578,8 +1601,40 @@ export async function initDesktopUi(bridge) {
     if (!managerBackdrop.hidden && activeTab === "offline") renderActiveTab();
   });
 
-  api.onModsChanged(async () => {
+  api.onModsChanged(async (payload = {}) => {
+    if (payload?.reason === "companion-export") {
+      const hasImportedMods = Array.isArray(payload?.syncResult?.imported) && payload.syncResult.imported.length > 0;
+      if (hasImportedMods) {
+        await refreshState({ reloadCatalog: true, force: true });
+      }
+      const where =
+        payload.saveAs === "preset"
+          ? "Presets"
+          : payload.saveAs === "project"
+            ? "Projects"
+            : "Presets & Projects";
+      const label = payload.name || payload.savedPreset?.name || payload.savedProject?.name || "In-Game Build";
+      const pcs = Number(payload.pieceCount || 0);
+      const notice = `Live export from F6 Companion: "${label}" (${pcs} pcs) added to ${where}!`;
+      await homeHub?.notifyExternalChange?.(notice);
+      bridge.showNotice?.(notice);
+      if (payload.openInBuilder && payload.buildJson) {
+        try {
+          await bridge.importBuildJsonData?.(payload.buildJson, {
+            filename: `${label}.json`,
+            append: false,
+          });
+          bridge.setBuildName?.(label);
+          bridge.focusCamera?.([]);
+          homeHub?.closeHome?.();
+          closeManager();
+          syncNavHighlight();
+        } catch {}
+      }
+      return;
+    }
     await refreshState({ reloadCatalog: true });
+    await homeHub?.refresh?.();
   });
 
   api.onOpenModManager?.(({ tab } = {}) => {

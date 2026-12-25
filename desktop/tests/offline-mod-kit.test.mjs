@@ -3236,3 +3236,115 @@ test("Companion API sends explicit Content-Length (never chunked), supports ?ski
     fs.rmSync(tmpApp, { recursive: true, force: true });
   }
 });
+
+test("F6 Companion /buildings/scan and /buildings/export default to both Presets & Projects and emit real-time library sync event", async () => {
+  const http = require("node:http");
+  const { createOfflineServer } = require("../src/offline-server");
+  const { listProjects, getProject } = require("../src/projects");
+  const { listPresets } = require("../src/presets");
+
+  const tmpApp = makeTempDir("rsdw-f6-export-sync-");
+  const captureRequests = [];
+  const libraryEvents = [];
+
+  const mockBridge = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+      if (req.url === "/capture" && req.method === "POST") {
+        captureRequests.push(body);
+        const payload = Buffer.from(
+          JSON.stringify({
+            ok: true,
+            count: 2,
+            instanced_count: 2,
+            actor_count: 0,
+            mode: body.mode || "connected",
+            data: {
+              schema: "rsdwtools.buildings.v1",
+              name: "In-Game Capture",
+              count: 2,
+              pieces: [
+                { piece_id: 1, piece_data_name: "BuildingPieceData /Game/Gameplay/Building/DA_Wood_Floor.DA_Wood_Floor", x: 0, y: 0, z: 0, yaw: 0 },
+                { piece_id: 2, piece_data_name: "BuildingPieceData /TudorBuildingKit/Data/DA_Tudor_Wall.DA_Tudor_Wall", x: 300, y: 0, z: 0, yaw: 90 },
+              ],
+              items: [],
+              actors: [],
+            },
+          }),
+          "utf8"
+        );
+        res.writeHead(200, { "Content-Type": "application/json", "Content-Length": payload.length });
+        res.end(payload);
+        return;
+      }
+      const fallback = Buffer.from(JSON.stringify({ ok: true, in_world: true, can_spawn: true }), "utf8");
+      res.writeHead(200, { "Content-Type": "application/json", "Content-Length": fallback.length });
+      res.end(fallback);
+    });
+  });
+
+  await new Promise((resolve) => mockBridge.listen(0, "127.0.0.1", resolve));
+  const mockBridgeUrl = `http://127.0.0.1:${mockBridge.address().port}`;
+
+  const server = createOfflineServer({
+    websiteDir,
+    appDataRoot: tmpApp,
+    includeGameZipScan: false,
+    bridgeUrl: mockBridgeUrl,
+    onCompanionLibraryChanged: (ev) => libraryEvents.push(ev),
+  });
+  const srvInfo = await server.start(0);
+
+  try {
+    // 1. Scan preview returns count + modded info WITHOUT creating presets/projects
+    const scanRes = await fetch(`${srvInfo.url}/api/companion/v1/buildings/scan`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "radius", radiusCm: 2500 }),
+    }).then((r) => r.json());
+    assert.equal(scanRes.ok, true);
+    assert.equal(scanRes.count, 2);
+    assert.equal(scanRes.isModded, true);
+    assert.deepEqual(scanRes.requiredMods, ["TudorBuildingKit"]);
+    assert.equal(listProjects({ appDataRoot: tmpApp }).length, 0);
+
+    // 2. Export defaults to saveAs="both", saves to BOTH Presets and Projects with proper build document, and emits real-time event!
+    const expRes = await fetch(`${srvInfo.url}/api/companion/v1/buildings/export`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Live Cottage Test", mode: "connected", openInBuilder: true }),
+    }).then((r) => r.json());
+    assert.equal(expRes.ok, true);
+    assert.equal(expRes.saveAs, "both");
+    assert.equal(expRes.pieceCount, 2);
+    assert.ok(expRes.preset?.id);
+    assert.ok(expRes.project?.id);
+
+    const savedProjects = listProjects({ appDataRoot: tmpApp });
+    assert.equal(savedProjects.length, 1);
+    assert.equal(savedProjects[0].piece_count, 2);
+    assert.equal(savedProjects[0].is_modded, true);
+    const loadedProj = getProject(expRes.project.id, { appDataRoot: tmpApp });
+    assert.equal(loadedProj.buildJson.pieces.length, 2);
+
+    const savedPresets = listPresets({ appDataRoot: tmpApp });
+    assert.ok(savedPresets.some((p) => p.id === expRes.preset.id && p.name === "Live Cottage Test"));
+
+    assert.equal(libraryEvents.length, 1);
+    assert.equal(libraryEvents[0].name, "Live Cottage Test");
+    assert.equal(libraryEvents[0].openInBuilder, true);
+    assert.equal(libraryEvents[0].buildJson.pieces.length, 2);
+
+    // 3. Newly exported build immediately shows at the top of /api/companion/v1/prefabs
+    const pfRes = await fetch(`${srvInfo.url}/api/companion/v1/prefabs`).then((r) => r.json());
+    assert.equal(pfRes.ok, true);
+    assert.ok(pfRes.items.some((it) => it.kind === "preset" && it.name === "Live Cottage Test"));
+    assert.ok(pfRes.items.some((it) => it.kind === "project" && it.name === "Live Cottage Test"));
+  } finally {
+    await server.stop();
+    await new Promise((resolve) => mockBridge.close(resolve));
+    fs.rmSync(tmpApp, { recursive: true, force: true });
+  }
+});

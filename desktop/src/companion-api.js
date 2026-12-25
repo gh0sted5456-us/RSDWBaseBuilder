@@ -556,6 +556,12 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
         }
         return true;
       });
+      filtered.sort((a, b) => {
+        const ta = Date.parse(a.updatedAtUtc || "") || 0;
+        const tb = Date.parse(b.updatedAtUtc || "") || 0;
+        if (tb !== ta) return tb - ta;
+        return String(a.name || "").localeCompare(String(b.name || ""));
+      });
 
       send(200, { ok: true, count: filtered.length, items: filtered });
       return true;
@@ -660,13 +666,43 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
       return true;
     }
 
+    // 8a. POST /api/companion/v1/buildings/scan — Preview piece count & required mods without saving
+    if (req.method === "POST" && route === "/buildings/scan") {
+      const body = await readBodyJson(req);
+      const captureMode = String(body?.mode || "connected");
+      const radiusCm = Number(body?.radiusCm ?? 3500);
+      const maxPieces = Number(body?.maxPieces ?? 5000);
+      const captured = await sendCaptureNearbyCommand({
+        mode: captureMode,
+        radiusCm,
+        maxPieces,
+        appDataRoot,
+        bridgeUrl,
+      });
+      const buildJson = captured?.data;
+      const pieceCount = Array.isArray(buildJson?.pieces) ? buildJson.pieces.length : 0;
+      const requiredMods = buildJson ? summarizeRequiredMods(buildJson) : [];
+      send(200, {
+        ok: true,
+        count: pieceCount,
+        instancedCount: Number(captured?.instanced_count ?? pieceCount),
+        actorCount: Number(captured?.actor_count ?? 0),
+        mode: captureMode,
+        radiusCm,
+        isModded: requiredMods.length > 0,
+        requiredMods,
+      });
+      return true;
+    }
+
     // 8. POST /api/companion/v1/buildings/export — Capture live building from game & save directly into Builder!
     if (req.method === "POST" && route === "/buildings/export") {
       const body = await readBodyJson(req);
       const captureMode = String(body?.mode || "connected");
       const radiusCm = Number(body?.radiusCm ?? 3500);
       const maxPieces = Number(body?.maxPieces ?? 5000);
-      const saveAs = String(body?.saveAs || "preset"); // "preset" | "project" | "both"
+      const saveAs = String(body?.saveAs || "both"); // "both" | "preset" | "project"
+      const openInBuilder = Boolean(body?.openInBuilder);
 
       const captured = await sendCaptureNearbyCommand({
         mode: captureMode,
@@ -677,16 +713,25 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
       });
       const buildJson = captured?.data;
       if (!buildJson || !Array.isArray(buildJson.pieces) || !buildJson.pieces.length) {
-        send(404, { ok: false, error: "No building pieces captured near the player." });
+        send(404, { ok: false, error: "No building pieces captured near the player. Stand closer to a building or try a wider range." });
         return true;
       }
 
       const cfg = loadConfig(appDataRoot);
       const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 16);
-      const name = String(body?.name || "").trim() || `In-Game Build ${stamp}`;
+      const scopeHint = captureMode === "connected" ? "Building" : radiusCm > 0 ? `${Math.round(radiusCm / 100)}m Area` : "World";
+      const name = String(body?.name || "").trim() || `In-Game ${scopeHint} ${stamp}`;
       const author = String(body?.author || cfg.profile?.displayName || "In-Game Export").trim();
       const requiredMods = summarizeRequiredMods(buildJson);
+      const reqModObjects = requiredMods.map((r) => ({ kit_name: r }));
+      const description = String(
+        body?.description ||
+          `Exported live from RuneScape: Dragonwilds (${buildJson.pieces.length} pieces${captureMode === "radius" && radiusCm > 0 ? `, ${Math.round(radiusCm / 100)}m radius` : ""})`
+      );
       buildJson.name = name;
+      if (reqModObjects.length && !Array.isArray(buildJson.required_mods)) {
+        buildJson.required_mods = reqModObjects;
+      }
 
       let savedPreset = null;
       let savedProject = null;
@@ -696,9 +741,9 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
           {
             name,
             author,
-            description: String(body?.description || `Exported live from RuneScape: Dragonwilds (${buildJson.pieces.length} pieces)`),
+            description,
             tags: ["in-game-export", ...(requiredMods.length ? ["modded"] : ["vanilla"])],
-            requiredMods: requiredMods.map((r) => ({ kit_name: r })),
+            requiredMods: reqModObjects,
             buildJson,
           },
           { appDataRoot }
@@ -708,12 +753,12 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
         savedProject = saveProject(
           {
             name,
+            description,
+            document: buildJson,
             buildJson,
-            project: {
-              schema: "RSDWBaseBuilder.Project.v1",
-              name,
-              build: buildJson,
-            },
+            requiredMods: reqModObjects,
+            pieceCount: buildJson.pieces.length,
+            mode: "free",
           },
           { appDataRoot }
         );
@@ -725,7 +770,18 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
         syncResult = await onSyncPaks({ modNames: requiredMods, autoDiscoverMissing: true }).catch(() => null);
       }
 
-      onLibraryChanged?.({ savedPreset, savedProject });
+      onLibraryChanged?.({
+        name,
+        pieceCount: buildJson.pieces.length,
+        isModded: requiredMods.length > 0,
+        requiredMods,
+        saveAs,
+        savedPreset,
+        savedProject,
+        syncResult,
+        openInBuilder,
+        buildJson: openInBuilder ? buildJson : undefined,
+      });
       invalidateCompanionPaksCache(appDataRoot);
 
       send(200, {
@@ -735,6 +791,7 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
         isModded: requiredMods.length > 0,
         requiredMods,
         saveAs,
+        openInBuilder,
         preset: savedPreset,
         project: savedProject,
         syncResult,

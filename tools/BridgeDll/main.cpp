@@ -47,7 +47,7 @@
 
 namespace
 {
-constexpr const char* BRIDGE_VERSION = "2.9.1";
+constexpr const char* BRIDGE_VERSION = "2.9.2";
 constexpr uint16_t BRIDGE_PORT = 47835;
 constexpr uint16_t COMPANION_DEFAULT_PORT = 47832;
 constexpr double PI = 3.14159265358979323846;
@@ -1124,6 +1124,7 @@ std::atomic<bool> g_has_pending_work{ false };
 std::atomic<bool> g_unreal_ready{ false };
 std::atomic<bool> g_engine_ticked{ false };
 std::atomic<bool> g_shutting_down{ false };
+std::atomic<bool> g_f6_active{ false };
 
 void update_pending_flag_locked()
 {
@@ -2139,6 +2140,7 @@ std::string gt_handle_health()
        << "\"cooked_pak_mounted\":" << (cooked_pak ? "true" : "false") << ","
        << "\"map_name\":" << json_escape(map_name) << ","
        << "\"can_spawn\":" << (can_spawn ? "true" : "false") << ","
+       << "\"f6_active\":" << (g_f6_active.load(std::memory_order_acquire) ? "true" : "false") << ","
        << "\"newest_piece_id\":" << newest_id << ","
        << "\"spawn_fn_sig\":" << json_escape(g_spawn_fn_cache.summary) << ","
        << "\"building_count\":" << building_count << ","
@@ -3300,8 +3302,8 @@ std::string handle_sm_query_json(const JsonVal& query, const std::wstring& mod_d
         if (action == "export_connected" || action == "export_radius")
         {
             std::string req_body = (action == "export_connected")
-                ? "{\"mode\":\"connected\",\"saveAs\":\"preset\",\"autoSyncMissingPaks\":true}"
-                : "{\"mode\":\"radius\",\"radiusCm\":3500,\"saveAs\":\"preset\",\"autoSyncMissingPaks\":true}";
+                ? "{\"mode\":\"connected\",\"saveAs\":\"both\",\"autoSyncMissingPaks\":true}"
+                : "{\"mode\":\"radius\",\"radiusCm\":3500,\"saveAs\":\"both\",\"autoSyncMissingPaks\":true}";
             int st = 0;
             std::string resp;
             if (!loopback_http_request(port, "POST", "/api/companion/v1/buildings/export", req_body, st, resp, 2800))
@@ -3356,14 +3358,32 @@ std::string handle_sm_query_json(const JsonVal& query, const std::wstring& mod_d
     return "{\"error\":\"Unsupported query\"}";
 }
 
+bool is_settings_menu_installed(const std::wstring& mod_dir)
+{
+    if (mod_dir.empty()) return false;
+    size_t slash = mod_dir.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return false;
+    std::wstring sm_dir = mod_dir.substr(0, slash) + L"\\SettingsMenu";
+    if (GetFileAttributesW((sm_dir + L"\\dlls\\main.dll").c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+    if (GetFileAttributesW((sm_dir + L"\\enabled.txt").c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+    return false;
+}
+
 DWORD WINAPI sm_watcher_thread_proc(LPVOID)
 {
     std::wstring mod_dir = get_mod_dir_w();
     if (mod_dir.empty()) return 0;
     std::wstring sm_json_path = mod_dir + L"\\sm.json";
     if (GetFileAttributesW(sm_json_path.c_str()) == INVALID_FILE_ATTRIBUTES) return 0;
+    // If Settings Menu is not installed, stay 100% passive (zero file watcher, zero outbound requests):
+    // bridge responds strictly on-demand to desktop app push/capture requests and then goes completely quiet.
+    if (!is_settings_menu_installed(mod_dir))
+    {
+        log_info(L"Settings Menu not detected — running in pure on-demand passive mode (0 idle polling).");
+        return 0;
+    }
 
-    write_sm_status_snapshot(mod_dir);
+    // Do NOT probe desktop app on startup — stay silent until Settings Menu activates us via sm.ask.json or F6 /app!
     HANDLE h_change = FindFirstChangeNotificationW(mod_dir.c_str(), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE);
     if (h_change == INVALID_HANDLE_VALUE) return 0;
 
@@ -3410,8 +3430,25 @@ std::string dispatch_bridge_request_internal(const std::string& method, const st
     {
         std::ostringstream pos;
         pos << "{\"ok\":true,\"bridge_version\":" << json_escape(BRIDGE_VERSION)
-            << ",\"engine_ticked\":" << (g_engine_ticked.load(std::memory_order_acquire) ? "true" : "false") << "}";
+            << ",\"engine_ticked\":" << (g_engine_ticked.load(std::memory_order_acquire) ? "true" : "false")
+            << ",\"f6_active\":" << (g_f6_active.load(std::memory_order_acquire) ? "true" : "false") << "}";
         return pos.str();
+    }
+    if (method == "POST" && path == "/active")
+    {
+        bool next_active = false;
+        JsonVal req;
+        if (!body.empty() && parse_json(body, req) && req.type == JsonVal::Object)
+        {
+            next_active = req.boolean("active", false);
+        }
+        g_f6_active.store(next_active, std::memory_order_release);
+        if (next_active)
+        {
+            std::wstring md = get_mod_dir_w();
+            if (is_settings_menu_installed(md)) write_sm_status_snapshot(md);
+        }
+        return std::string("{\"ok\":true,\"f6_active\":") + (next_active ? "true}" : "false}");
     }
     if (method == "GET" && path == "/companion")
     {
@@ -3690,7 +3727,7 @@ DWORD WINAPI http_server_thread_proc(LPVOID)
     g_listen_sock.store(s, std::memory_order_release);
     if (!g_shutting_down.load(std::memory_order_acquire))
     {
-        log_info(L"Zero-polling concurrent HTTP bridge v2.9.1 listening on http://127.0.0.1:47835");
+        log_info(L"Zero-polling concurrent HTTP bridge v2.9.2 listening on http://127.0.0.1:47835");
     }
 
     while (!g_shutting_down.load(std::memory_order_acquire))
@@ -3740,7 +3777,7 @@ class RSDWBuilderBridgeMod final : public RC::CppUserModBase
     RSDWBuilderBridgeMod() : RC::CppUserModBase()
     {
         ModName = L"RSDWBuilderBridge";
-        ModVersion = L"2.9.1";
+        ModVersion = L"2.9.2";
         ModDescription = L"Zero-polling native HTTP, Settings Menu App & UE5 EngineTick bridge for RSDW Base Builder";
         ModAuthors = L"gh0sted5456-us";
         ModIntendedSDKVersion = L"4.0.0";

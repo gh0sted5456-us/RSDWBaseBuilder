@@ -1904,11 +1904,18 @@ export function initHomeHub({
     onStateChange?.();
   }
 
+  async function notifyExternalChange(noticeText = "") {
+    statusError = "";
+    if (noticeText) statusNotice = String(noticeText);
+    await loadPresetsList();
+  }
+
   return {
     openHome,
     closeHome,
     isOpen: () => isOpen,
     refresh: loadPresetsList,
+    notifyExternalChange,
     openSavePresetModal,
     openStartProjectModal,
     saveActiveProject: saveActiveWorkspaceToProjects,
