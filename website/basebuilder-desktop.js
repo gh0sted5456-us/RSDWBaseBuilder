@@ -28,59 +28,59 @@ function escapeHtml(value) {
 
 const TAB_META = {
   kits: {
-    eyebrow: "AppData Mod Library",
-    title: "Installed Mod Kits",
-    subtitle: "Manage extracted building kits stored locally in AppData, update with diffing, or export portable .rsdwkit.zip packs.",
+    eyebrow: "Mods Studio",
+    title: "Mod Kits",
+    subtitle: "Enable, update, or export extracted building kits.",
   },
   nexusBuildings: {
-    eyebrow: "Nexus Mods • Buildings Category",
-    title: "RuneScape: Dragonwilds Building Mods",
-    subtitle: "Browse live community building mods from Nexus Mods (Buildings category), see which kits you already have installed, and open mod pages directly.",
+    eyebrow: "Mods Studio",
+    title: "Nexus Building Mods",
+    subtitle: "Browse Dragonwilds building mods on Nexus.",
   },
   submitBuild: {
-    eyebrow: "RSDWBuilds.com Submission Packager",
-    title: "Submit a Build or Prefab",
-    subtitle: "Package your active build or prefab for rsdwbuilds.com/submit/ with your Builder Profile, live 3D cover shot, modded piece metadata, and required mod list.",
+    eyebrow: "Share",
+    title: "Submit to RSDWBuilds",
+    subtitle: "Package your build with cover art and mod list.",
   },
   profile: {
-    eyebrow: "Builder Identity & Presence",
-    title: "Builder Profile & Discord Rich Presence",
-    subtitle: "Link your display name, Nexus Mods profile, and Discord handle for preset & prefab submissions, and configure live Discord Rich Presence.",
+    eyebrow: "Settings",
+    title: "Profile & Discord",
+    subtitle: "Creator attribution and Discord Rich Presence.",
   },
   game: {
-    eyebrow: "Game Directory & Paks Scanner",
-    title: "Local Game, Content/Paks & RuneSchema",
-    subtitle: "Auto-find RuneScape: Dragonwilds installs, scan traditional Content/Paks, RuneSchema mods & internal /paks, and extract pieces.",
+    eyebrow: "Mods Studio",
+    title: "Game & Paks",
+    subtitle: "Scan Dragonwilds installs, RuneSchema, and mod folders.",
   },
   import: {
-    eyebrow: "Import & Incremental Diff",
-    title: "Import or Update Mod Source",
-    subtitle: "Import .pak/.utoc/.ucas archives, .zip kits, 3D model folders, or FModel/UE4SS/RuneSchema JSON dumps with full diff preview.",
+    eyebrow: "Mods Studio",
+    title: "Import Mod Source",
+    subtitle: "Import .pak/.utoc, .zip kits, 3D folders, or JSON dumps.",
   },
   importHub: {
-    eyebrow: "Guided Import Studio",
-    title: "What Would You Like to Import?",
-    subtitle: "Choose a build blueprint, modded building kit, portable preset bundle, or 3D viewport reference.",
+    eyebrow: "Import",
+    title: "Import",
+    subtitle: "Pull from the live game, a file, or a mod kit.",
   },
   offline: {
-    eyebrow: "Guided Setup, Cache & Updates",
-    title: "Settings & Guided Setup",
-    subtitle: "Verify your game folder, UE 5.6 mappings, UE4SS Live Bridge mod, Strict Offline cache, and GitHub Releases updates.",
+    eyebrow: "Settings",
+    title: "Settings",
+    subtitle: "Directories, performance, appearance, and updates.",
   },
   live: {
-    eyebrow: "Live UE4SS Spawn & Telemetry Bridge",
-    title: "Live Game Bridge",
-    subtitle: "Passively read live player coordinates (zero in-game UI or conflicts) and push vanilla + modded builds directly into RuneScape: Dragonwilds.",
+    eyebrow: "Live Game",
+    title: "Live Game & Companion",
+    subtitle: "Push builds, capture bases, edit .sav files, and manage the Companion mod.",
   },
   about: {
-    eyebrow: "Attributions, Credits & Community",
+    eyebrow: "About",
     title: "About RSDW Base Builder",
-    subtitle: "Offline & Modded Desktop Studio fork for RuneScape: Dragonwilds, built on open community tools.",
+    subtitle: "Community-built offline & modded desktop studio.",
   },
   export: {
-    eyebrow: "Game JSON & Combined 3D Asset Pipeline",
-    title: "Export Build & 3D Asset",
-    subtitle: "Export individual pieces for RuneScape: Dragonwilds (rsdwtools.buildings.v1) or package a self-contained combined 3D asset for Blender, Unreal, or Unity with all textures and PBR shaders.",
+    eyebrow: "Share & Export",
+    title: "Export Build / 3D",
+    subtitle: "Export game JSON, combined 3D assets, or RuneSchema pieces.",
   },
 };
 
@@ -203,6 +203,18 @@ export async function initDesktopUi(bridge) {
     availableVersion: "",
     percent: 0,
     error: "",
+  };
+  let companionUpdateState = {
+    status: "idle", // idle | checking | available | up-to-date | installing | installed | error | offline
+    installedVersion: "",
+    bundledVersion: "",
+    latestVersion: "",
+    updateAvailable: false,
+    downloadUrl: "",
+    releaseUrl: "",
+    message: "",
+    error: "",
+    raw: null,
   };
   let liveState = null;
   let bridgeInstalls = null;
@@ -1662,24 +1674,24 @@ export async function initDesktopUi(bridge) {
     let tabs = null;
     if (["kits", "game", "nexusBuildings", "import"].includes(activeTab)) {
       tabs = [
-        { id: "kits", label: `Installed Kits (${installedKits.length})` },
+        { id: "kits", label: `Mod Kits (${installedKits.length})` },
         { id: "game", label: "Game & Paks" },
-        { id: "nexusBuildings", label: "Nexus Building Mods" },
-        { id: "import", label: "Import File / Folder" },
+        { id: "nexusBuildings", label: "Nexus Mods" },
+        { id: "import", label: "Import" },
       ];
     } else if (["submitBuild", "export"].includes(activeTab)) {
       tabs = [
-        { id: "submitBuild", label: "Submit to RSDWBuilds.com" },
-        { id: "export", label: "Export 3D / RuneSchema Mod" },
+        { id: "submitBuild", label: "Submit Build" },
+        { id: "export", label: "Export / 3D" },
       ];
     } else if (["offline", "profile"].includes(activeTab)) {
       tabs = [
-        { id: "offline:setup", label: "Setup & Directories", active: activeTab === "offline" && settingsSubTab === "setup" },
-        { id: "offline:performance", label: "Performance & Renderer", active: activeTab === "offline" && settingsSubTab === "performance" },
-        { id: "offline:appearance", label: "Appearance", active: activeTab === "offline" && settingsSubTab === "appearance" },
-        { id: "profile", label: "Profile & Discord", active: activeTab === "profile" },
-        { id: "offline:integrations", label: "APIs & Storage", active: activeTab === "offline" && settingsSubTab === "integrations" },
-        { id: "offline:updates", label: "Updates & OS", active: activeTab === "offline" && settingsSubTab === "updates" },
+        { id: "offline:setup", label: "Setup", active: activeTab === "offline" && settingsSubTab === "setup" },
+        { id: "offline:performance", label: "Performance", active: activeTab === "offline" && settingsSubTab === "performance" },
+        { id: "offline:appearance", label: "Themes", active: activeTab === "offline" && settingsSubTab === "appearance" },
+        { id: "profile", label: "Profile", active: activeTab === "profile" },
+        { id: "offline:integrations", label: "Storage & APIs", active: activeTab === "offline" && settingsSubTab === "integrations" },
+        { id: "offline:updates", label: "Updates", active: activeTab === "offline" && settingsSubTab === "updates" },
       ];
     }
     if (!tabs) return;
@@ -3904,24 +3916,41 @@ export async function initDesktopUi(bridge) {
                 ? "Checking GitHub Releases…"
                 : updateState?.status || "idle";
 
+    const compVerNow =
+      companionUpdateState.installedVersion ||
+      bh?.installs?.targets?.find((t) => t.installed)?.installedVersion ||
+      bh?.installs?.bundled?.version ||
+      "3.0.4";
+    const compStatusLabel =
+      companionUpdateState.status === "checking"
+        ? "Checking GitHub…"
+        : companionUpdateState.status === "installing"
+          ? "Downloading & deploying Companion Mod…"
+          : companionUpdateState.status === "available"
+            ? `v${companionUpdateState.latestVersion} available`
+            : companionUpdateState.status === "installed"
+              ? companionUpdateState.message || `Updated to v${companionUpdateState.latestVersion}`
+              : companionUpdateState.status === "up-to-date"
+                ? `Up to date (v${companionUpdateState.latestVersion || compVerNow})`
+                : companionUpdateState.status === "offline"
+                  ? "Offline Mode"
+                  : companionUpdateState.status === "error"
+                    ? "Check failed"
+                    : "Ready";
+
     const updatesCardHtml = `
       <div class="rsdw-card">
-        <div class="rsdw-card__row" style="margin-bottom:10px;">
+        <div class="rsdw-card__row" style="margin-bottom:8px;">
           <div>
-            <h3>OS-Aware GitHub Auto-Updates (gh0sted5456-us/RSDWBaseBuilder)</h3>
+            <h3>Desktop App Updates</h3>
             <div class="rsdw-muted">
               Installed: <strong>v${escapeHtml(appInfo?.appVersion || "1.0.4")}</strong> &bull;
-              OS: <strong>${escapeHtml(pInfo.osLabel || updateState?.osLabel || "Desktop")}</strong> &bull;
-              Package: <strong>${escapeHtml(pInfo.packageFormat || updateState?.packageFormat || "Installed")}</strong> &bull;
-              Feed: <code>${escapeHtml(pInfo.updaterChannelFile || updateState?.updaterChannelFile || "latest.yml")}</code>
-            </div>
-            <div class="rsdw-muted" style="margin-top:3px;">
-              Catalog: <strong>${escapeHtml(appInfo?.catalogVersion || "")}</strong> &bull;
-              Updater Status: <strong>${escapeHtml(updStatusLabel)}</strong>
+              ${escapeHtml(pInfo.osLabel || updateState?.osLabel || "Desktop")} (${escapeHtml(pInfo.packageFormat || updateState?.packageFormat || "Installed")}) &bull;
+              <strong>${escapeHtml(updStatusLabel)}</strong>
             </div>
           </div>
           <div class="rsdw-btn-row">
-            <button type="button" id="upd-check-btn" class="rsdw-btn rsdw-btn--info" ${updateState?.status === "checking" || updateState?.status === "downloading" ? "disabled" : ""}>Check for Updates</button>
+            <button type="button" id="upd-check-btn" class="rsdw-btn rsdw-btn--info" ${updateState?.status === "checking" || updateState?.status === "downloading" ? "disabled" : ""}>Check App</button>
             ${
               updateState?.status === "available" && updateState?.supportsAutoUpdate !== false
                 ? `<button type="button" id="upd-download-btn" class="rsdw-btn rsdw-btn--primary">Download v${escapeHtml(updateState.availableVersion)}</button>`
@@ -3946,6 +3975,34 @@ export async function initDesktopUi(bridge) {
             : ""
         }
         ${updateState?.error ? `<div class="rsdw-status-banner rsdw-status-banner--error">${escapeHtml(updateState.error)}</div>` : ""}
+      </div>
+
+      <div class="rsdw-card">
+        <div class="rsdw-card__row" style="margin-bottom:6px;">
+          <div>
+            <h3>Companion Mod Updates (Independent)</h3>
+            <div class="rsdw-muted">
+              Installed: <strong>v${escapeHtml(compVerNow)}</strong> &bull;
+              Status: <strong>${escapeHtml(compStatusLabel)}</strong> &bull;
+              Updates in-game F6 Companion without updating the Desktop App.
+            </div>
+          </div>
+          <div class="rsdw-btn-row">
+            <button type="button" id="comp-upd-check-btn" class="rsdw-btn rsdw-btn--info" ${companionUpdateState.status === "checking" || companionUpdateState.status === "installing" ? "disabled" : ""}>Check Companion</button>
+            ${
+              companionUpdateState.updateAvailable
+                ? `<button type="button" id="comp-upd-install-btn" class="rsdw-btn rsdw-btn--success" ${companionUpdateState.status === "installing" ? "disabled" : ""}>Update to v${escapeHtml(companionUpdateState.latestVersion)}</button>`
+                : ""
+            }
+            ${
+              companionUpdateState.releaseUrl && companionUpdateState.status === "available"
+                ? `<button type="button" id="comp-upd-open-btn" class="rsdw-btn">ZIP &#8599;</button>`
+                : ""
+            }
+          </div>
+        </div>
+        ${companionUpdateState.error ? `<div class="rsdw-status-banner rsdw-status-banner--error">${escapeHtml(companionUpdateState.error)}</div>` : ""}
+        ${companionUpdateState.status === "installed" && companionUpdateState.message ? `<div class="rsdw-status-banner rsdw-status-banner--ok">${escapeHtml(companionUpdateState.message)}</div>` : ""}
       </div>`;
 
     managerBody.innerHTML =
@@ -4077,6 +4134,53 @@ export async function initDesktopUi(bridge) {
       if (updateState?.releaseUrl) api.openExternalUrl?.(updateState.releaseUrl);
     });
     managerBody.querySelector("#upd-install-btn")?.addEventListener("click", () => api.installUpdate());
+    managerBody.querySelector("#comp-upd-check-btn")?.addEventListener("click", async () => {
+      companionUpdateState = { ...companionUpdateState, status: "checking", error: "" };
+      renderOfflineTab();
+      try {
+        const res = await api.checkCompanionUpdate?.();
+        companionUpdateState = {
+          ...companionUpdateState,
+          status: res?.status || (res?.updateAvailable ? "available" : "up-to-date"),
+          installedVersion: res?.installedVersion || "",
+          bundledVersion: res?.bundledVersion || "",
+          latestVersion: res?.latestVersion || "",
+          updateAvailable: Boolean(res?.updateAvailable),
+          downloadUrl: res?.downloadUrl || "",
+          releaseUrl: res?.releaseUrl || "",
+          message: res?.message || "",
+          error: res?.error || "",
+          raw: res || null,
+        };
+      } catch (err) {
+        companionUpdateState = { ...companionUpdateState, status: "error", error: err?.message || String(err) };
+      }
+      renderOfflineTab();
+    });
+    managerBody.querySelector("#comp-upd-install-btn")?.addEventListener("click", async () => {
+      companionUpdateState = { ...companionUpdateState, status: "installing", error: "" };
+      renderOfflineTab();
+      try {
+        const res = await api.installCompanionUpdate?.(companionUpdateState.raw || null);
+        companionUpdateState = {
+          ...companionUpdateState,
+          status: "installed",
+          installedVersion: res?.version || companionUpdateState.latestVersion,
+          updateAvailable: false,
+          message: res?.message || `Updated Companion Mod to v${res?.version || companionUpdateState.latestVersion}`,
+          error: "",
+        };
+        await pollLiveBridge({ force: true });
+      } catch (err) {
+        companionUpdateState = { ...companionUpdateState, status: "error", error: err?.message || String(err) };
+      }
+      renderOfflineTab();
+    });
+    managerBody.querySelector("#comp-upd-open-btn")?.addEventListener("click", () => {
+      if (companionUpdateState.downloadUrl || companionUpdateState.releaseUrl) {
+        api.openExternalUrl?.(companionUpdateState.downloadUrl || companionUpdateState.releaseUrl);
+      }
+    });
 
     // Multi-Game Directory & Generic Kit Folder Settings controls
     managerBody.querySelector("#settings-rescan-games-btn")?.addEventListener("click", async () => {
@@ -5823,10 +5927,13 @@ export async function initDesktopUi(bridge) {
       <div class="rsdw-card">
         <div class="rsdw-card__row">
           <div>
-            <h3>UE4SS Companion Mod (<code>RSDWBuilderBridge</code> v${escapeHtml(bundledVer)})</h3>
-            <p class="rsdw-muted">Auto-deployed by the Windows installer, or install/update directly into any Xbox WinGDK or Steam Win64 UE4SS folder below.</p>
+            <h3>Companion Mod (<code>RSDWBuilderBridge</code> v${escapeHtml(bundledVer)})</h3>
+            <p class="rsdw-muted">Deploy locally or pull standalone Companion updates directly from GitHub.</p>
           </div>
-          <button type="button" id="live-refresh-installs" class="rsdw-btn rsdw-btn--sm">Refresh</button>
+          <div class="rsdw-btn-row">
+            <button type="button" id="live-check-companion-upd" class="rsdw-btn rsdw-btn--sm rsdw-btn--info">Check GitHub</button>
+            <button type="button" id="live-refresh-installs" class="rsdw-btn rsdw-btn--sm">Refresh</button>
+          </div>
         </div>
         <div class="rsdw-kit-list" style="margin-top:8px;">${installsHtml}</div>
       </div>
@@ -6127,6 +6234,26 @@ export async function initDesktopUi(bridge) {
       try {
         const res = await installBridgeEverywhere();
         liveUiOpts.busyMsg = `Installed RSDWBuilderBridge v${res.version} into ${res.installedTo?.length || 1} UE4SS Mods directory(s).`;
+      } catch (err) {
+        liveUiOpts.errorMsg = err?.message || String(err);
+      }
+      renderLiveTab();
+    });
+    managerBody.querySelector("#live-check-companion-upd")?.addEventListener("click", async () => {
+      liveUiOpts.errorMsg = "";
+      liveUiOpts.busyMsg = "Checking GitHub for standalone Companion Mod updates…";
+      renderLiveTab();
+      try {
+        const res = await api.checkCompanionUpdate?.();
+        if (res?.updateAvailable) {
+          liveUiOpts.busyMsg = `Downloading Companion Mod v${res.latestVersion}…`;
+          renderLiveTab();
+          const instRes = await api.installCompanionUpdate?.(res);
+          liveUiOpts.busyMsg = instRes?.message || `Updated Companion Mod to v${res.latestVersion}.`;
+          await pollLiveBridge({ force: true });
+        } else {
+          liveUiOpts.busyMsg = res?.message || "Companion Mod is up to date.";
+        }
       } catch (err) {
         liveUiOpts.errorMsg = err?.message || String(err);
       }

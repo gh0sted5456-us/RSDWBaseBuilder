@@ -3469,3 +3469,82 @@ test("Download to My List, Favorites/Downloaded categories in Companion API, and
     fs.rmSync(tmpApp, { recursive: true, force: true });
   }
 });
+
+test("Standalone Companion Mod packager & independent updater verify SHA-256 and deploy without app update", async () => {
+  const { checkCompanionUpdate, downloadAndInstallCompanionUpdate } = require("../src/companion-updater");
+  const { execFileSync } = require("node:child_process");
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "rsdw-comp-upd-"));
+  const distDir = path.join(tmpRoot, "dist");
+  const appData = path.join(tmpRoot, "appdata");
+  const fakeGame = path.join(tmpRoot, "RSDragonwilds");
+  const modsDir = path.join(fakeGame, "Binaries", "Win64", "ue4ss", "Mods");
+  fs.mkdirSync(path.join(modsDir, "SettingsMenu"), { recursive: true });
+  fs.writeFileSync(path.join(modsDir, "SettingsMenu", "enabled.txt"), "", "utf8");
+  fs.writeFileSync(path.join(modsDir, "mods.txt"), "; Built-in keybinds\nKeybinds : 1\n", "utf8");
+
+  try {
+    // 1. Package standalone Companion ZIP + manifest
+    const pkgScript = path.resolve(__dirname, "..", "..", "companion", "package-companion.mjs");
+    execFileSync(process.execPath, [pkgScript, "--out", distDir, "--tag", "companion-v9.9.9"], { stdio: "pipe" });
+    const manifest = JSON.parse(fs.readFileSync(path.join(distDir, "companion-manifest.json"), "utf8"));
+    assert.equal(manifest.schema, "RSDWCompanion.Manifest.v1");
+    assert.ok(manifest.sha256 && manifest.sha256.length === 64);
+    const zipBytes = fs.readFileSync(path.join(distDir, manifest.assetName));
+
+    // Mock a newer v9.9.9 companion release on GitHub
+    const remoteManifest = { ...manifest, version: "9.9.9", assetName: "RSDW-Companion-Mod-v9.9.9.zip" };
+    const mockFetch = async (url) => {
+      if (String(url).includes("/releases?per_page=")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            {
+              tag_name: "companion-v9.9.9",
+              draft: false,
+              html_url: "https://github.com/gh0sted5456-us/RSDWBaseBuilder/releases/tag/companion-v9.9.9",
+              assets: [
+                { name: "companion-manifest.json", browser_download_url: "https://mock.local/companion-manifest.json", size: 400 },
+                { name: "RSDW-Companion-Mod-v9.9.9.zip", browser_download_url: "https://mock.local/companion.zip", size: zipBytes.length },
+              ],
+            },
+          ],
+        };
+      }
+      if (String(url).endsWith("companion-manifest.json")) {
+        return { ok: true, status: 200, json: async () => remoteManifest };
+      }
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => zipBytes.buffer.slice(zipBytes.byteOffset, zipBytes.byteOffset + zipBytes.byteLength),
+      };
+    };
+
+    // 2. Check detects standalone v9.9.9 update
+    const chk = await checkCompanionUpdate({
+      appDataRoot: appData,
+      installs: [{ gameRoot: fakeGame }],
+      fetchImpl: mockFetch,
+    });
+    assert.equal(chk.ok, true);
+    assert.equal(chk.updateAvailable, true);
+    assert.equal(chk.latestVersion, "9.9.9");
+
+    // 3. Download verifies SHA-256 and deploys directly into game UE4SS + Settings Menu /paks
+    const inst = await downloadAndInstallCompanionUpdate({
+      appDataRoot: appData,
+      installs: [{ gameRoot: fakeGame }],
+      checkResult: chk,
+      fetchImpl: mockFetch,
+    });
+    assert.equal(inst.ok, true);
+    assert.equal(inst.deployed.length, 1);
+    assert.ok(fs.existsSync(path.join(modsDir, "RSDWBuilderBridge", "dlls", "main.dll")));
+    assert.ok(fs.existsSync(path.join(modsDir, "RSDWBuilderBridge", "icon.png")));
+    assert.ok(fs.existsSync(path.join(modsDir, "RSDWBuilderBridge", "paks", "RSDWBuilderBridge_P.utoc")));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

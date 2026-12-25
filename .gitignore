@@ -13,6 +13,7 @@ __pycache__/
 
 desktop/node_modules/
 desktop/dist/
+companion/dist/
 desktop/bin/
 desktop/resources/extractor/
 desktop/resources/usmap/*.usmap

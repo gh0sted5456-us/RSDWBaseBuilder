@@ -54,6 +54,7 @@ const {
   getDefaultSaveGamesDir,
 } = require("./world-save");
 const { createUpdateManager } = require("./updater");
+const { checkCompanionUpdate, downloadAndInstallCompanionUpdate } = require("./companion-updater");
 const { getForkChangelog } = require("./github-changelog");
 const {
   listRsdwBuildsCatalog,
@@ -1461,6 +1462,23 @@ function registerIpcHandlers(envPaths) {
   ipcMain.handle("rsdw:check-updates", () => updateManager?.checkForUpdates({ manual: true }));
   ipcMain.handle("rsdw:download-update", () => updateManager?.downloadUpdate());
   ipcMain.handle("rsdw:install-update", () => updateManager?.installUpdate());
+  ipcMain.handle("rsdw:companion-check-update", async () => {
+    const cfg = loadConfig();
+    const installs = getCachedGameInstalls(cfg.gameInstallPath || "");
+    return checkCompanionUpdate({ envPaths, installs, pakMode: cfg.bridgePakMode || "auto" });
+  });
+  ipcMain.handle("rsdw:companion-install-update", async (_evt, { checkResult = null } = {}) => {
+    const cfg = loadConfig();
+    const installs = getCachedGameInstalls(cfg.gameInstallPath || "", { force: true });
+    const res = await downloadAndInstallCompanionUpdate({
+      envPaths,
+      installs,
+      pakMode: cfg.bridgePakMode || "auto",
+      checkResult,
+    });
+    invalidateGameInstallsCache();
+    return res;
+  });
   ipcMain.handle("rsdw:get-changelog", (_evt, { force = false } = {}) => getForkChangelog({ force }));
 
   // Live UE4SS Game Bridge (zero-polling native C++ HTTP DLL + Settings Menu Companion API)

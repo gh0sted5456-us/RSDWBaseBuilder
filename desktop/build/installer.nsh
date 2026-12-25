@@ -1,34 +1,57 @@
 ; ============================================================================
-; RSDW Base Builder — Windows NSIS Installer Custom Bridge & Settings Menu Page
+; RSDW Base Builder — Stylized Interactive Windows NSIS Setup
 ; ============================================================================
-; * Auto-detects RuneScape: Dragonwilds (Steam Win64 & Xbox WinGDK) installs
-;   and detects whether Settings Menu (ue4ss\Mods\SettingsMenu) is installed.
-; * Lets the user choose during Setup:
-;     1) Whether to install/update RSDWBuilderBridge (native C++ DLL + sm.json)
-;     2) Pak Route:
-;        - Settings Menu Route: include bridge /paks inside
-;          ue4ss\Mods\RSDWBuilderBridge\paks  (default when SettingsMenu found)
-;        - Standard Route: install bridge /paks into Content\Paks\~mods
-;          (default when SettingsMenu not found; also selectable anytime)
-; * Persists choice to %APPDATA%\RSDWBaseBuilder\installer-prefs.json so the
-;   desktop app keeps the exact setting (changeable anytime in Live Game).
+; * Branded dark-gold sidebar & header graphics (installerSidebar.bmp / Header)
+; * Pre-install GitHub version check (skipped on /S silent or --updated):
+;     - Checks GitHub Releases for a newer Desktop App installer; offers Yes/No
+;       to download & run the newer version instead of installing an older copy.
+;     - Checks GitHub Releases for a newer standalone Companion Mod
+;       (RSDW-Companion-Mod-v*.zip) so the Companion can update independently!
+; * Single Terms & Conditions page (guarded against UAC inner-instance replay
+;   so License NEVER appears twice!).
+; * Interactive Companion & Bridge Options page with live toggle state,
+;   detected Steam / Xbox Game Pass / Settings Menu summary, and pak routing.
 ; ============================================================================
 
 !include "nsDialogs.nsh"
 !include "LogicLib.nsh"
 
 !ifndef BUILD_UNINSTALLER
+  !define COMPANION_BUNDLED_VER "3.0.4"
+
+  ; Stylized MUI2 Welcome, License & Finish copy (MUI_HEADERIMAGE_RIGHT is set by electron-builder)
+  !define MUI_WELCOMEPAGE_TITLE "RSDW Base Builder v${VERSION}"
+  !define MUI_WELCOMEPAGE_TITLE_3LINES
+  !define MUI_WELCOMEPAGE_TEXT "Welcome to the RSDW Base Builder Studio Setup.$\r$\n$\r$\nThis wizard installs the offline 3D Base Builder, mod kit extractor, and optional UE4SS + Settings Menu (F6) Companion Mod for RuneScape: Dragonwilds.$\r$\n$\r$\nClick Next to review the license and configure your install."
+
+  !define MUI_LICENSEPAGE_TEXT_TOP "Review the Legal Notice & MIT License before continuing."
+  !define MUI_LICENSEPAGE_TEXT_BOTTOM "You must accept the attribution and license terms to install RSDW Base Builder."
   !define MUI_LICENSEPAGE_RADIOBUTTONS
-  !define MUI_LICENSEPAGE_RADIOBUTTONS_TEXT_ACCEPT "I Agree — accept the Legal Notice & MIT License terms"
-  !define MUI_LICENSEPAGE_RADIOBUTTONS_TEXT_DECLINE "I Disagree — do not accept"
+  !define MUI_LICENSEPAGE_RADIOBUTTONS_TEXT_ACCEPT "I Agree - accept the Legal Notice & MIT License"
+  !define MUI_LICENSEPAGE_RADIOBUTTONS_TEXT_DECLINE "I Disagree - cancel installation"
+
+  !define MUI_FINISHPAGE_TITLE "RSDW Base Builder is Ready"
+  !define MUI_FINISHPAGE_TEXT "RSDW Base Builder v${VERSION} has been installed.$\r$\n$\r$\nYou can change directories, Companion pak routes, or check for independent Companion Mod updates anytime inside Settings."
+
   Var BridgePageDialog
   Var ChkInstallBridge
+  Var ChkOnlineCompanion
   Var RadioPakSM
   Var RadioPakStandard
+  Var LblPakHeader
   Var OptInstallBridge
   Var OptPakModeSM
+  Var OptUseOnlineCompanion
   Var DetectedSMCount
   Var DetectedGameCount
+  Var GhAppVer
+  Var GhAppUrl
+  Var GhAppNewer
+  Var GhCompVer
+  Var GhCompUrl
+  Var GhCompNewer
+  Var CompanionSrcDir
+  Var CompanionPakSrcDir
 !endif
 
 !macro ProbeGameAndSM GAME_ROOT PLAT
@@ -65,48 +88,181 @@
 !macroend
 
 !macro customInit
-  StrCpy $OptInstallBridge 1
-  !insertmacro ProbeAllGamesForSM
-  ${If} $DetectedSMCount > 0
-    StrCpy $OptPakModeSM 1
-  ${Else}
-    StrCpy $OptPakModeSM 0
-  ${EndIf}
+  !ifndef BUILD_UNINSTALLER
+    InitPluginsDir
+    StrCpy $OptInstallBridge 1
+    StrCpy $OptUseOnlineCompanion 0
+    StrCpy $GhAppVer ""
+    StrCpy $GhAppUrl ""
+    StrCpy $GhAppNewer "0"
+    StrCpy $GhCompVer ""
+    StrCpy $GhCompUrl ""
+    StrCpy $GhCompNewer "0"
+
+    !insertmacro ProbeAllGamesForSM
+    ${If} $DetectedSMCount > 0
+      StrCpy $OptPakModeSM 1
+    ${Else}
+      StrCpy $OptPakModeSM 0
+    ${EndIf}
+
+    ; Check GitHub Releases once on interactive, non-updated outer startup (4s timeout, silent offline fallback)
+    ${IfNot} ${Silent}
+      ${IfNot} ${isUpdated}
+        ${IfNot} ${UAC_IsInnerInstance}
+          Delete "$TEMP\rsdw_setup_gh.ini"
+          FileOpen $R8 "$PLUGINSDIR\gh_check.ps1" w
+          FileWrite $R8 "$$ErrorActionPreference='SilentlyContinue'$\r$\n"
+          FileWrite $R8 "function CmpVer([string]$$a,[string]$$b){$$pa=($$a -replace '^v','') -split '\.';$$pb=($$b -replace '^v','') -split '\.';for($$i=0;$$i -lt 3;$$i++){$$x=0;$$y=0;[int]::TryParse($$pa[$$i],[ref]$$x)|Out-Null;[int]::TryParse($$pb[$$i],[ref]$$y)|Out-Null;if($$x -gt $$y){return 1};if($$x -lt $$y){return -1}};return 0}$\r$\n"
+          FileWrite $R8 "try{$\r$\n"
+          FileWrite $R8 "  $$rels=Invoke-RestMethod -Uri 'https://api.github.com/repos/gh0sted5456-us/RSDWBaseBuilder/releases?per_page=12' -Headers @{'User-Agent'='RSDWSetup'} -TimeoutSec 4$\r$\n"
+          FileWrite $R8 "  $$av='';$$au='';$$cv='';$$cu=''$\r$\n"
+          FileWrite $R8 "  foreach($$r in $$rels){$\r$\n"
+          FileWrite $R8 "    if($$r.draft -or $$r.prerelease){continue}$\r$\n"
+          FileWrite $R8 "    if($$r.tag_name -match '^v(\d+\.\d+\.\d+)$$'){$\r$\n"
+          FileWrite $R8 "      $$v=$$Matches[1];$$a=$$r.assets|Where-Object{$$_.name -like 'RSDW-Base-Builder-Setup-*.exe'}|Select-Object -First 1$\r$\n"
+          FileWrite $R8 "      if($$a -and ($$av -eq '' -or (CmpVer $$v $$av) -gt 0)){$$av=$$v;$$au=$$a.browser_download_url}$\r$\n"
+          FileWrite $R8 "    }$\r$\n"
+          FileWrite $R8 "    $$ca=$$r.assets|Where-Object{$$_.name -match '^RSDW-Companion-Mod-v?(\d+\.\d+\.\d+)\.zip$$'}|Select-Object -First 1$\r$\n"
+          FileWrite $R8 "    if($$ca -and $$ca.name -match '(\d+\.\d+\.\d+)'){$\r$\n"
+          FileWrite $R8 "      $$v=$$Matches[1]$\r$\n"
+          FileWrite $R8 "      if($$cv -eq '' -or (CmpVer $$v $$cv) -gt 0){$$cv=$$v;$$cu=$$ca.browser_download_url}$\r$\n"
+          FileWrite $R8 "    }$\r$\n"
+          FileWrite $R8 "  }$\r$\n"
+          FileWrite $R8 "  $$an=if($$av -and (CmpVer $$av '${VERSION}') -gt 0){'1'}else{'0'}$\r$\n"
+          FileWrite $R8 "  $$cn=if($$cv -and (CmpVer $$cv '${COMPANION_BUNDLED_VER}') -gt 0){'1'}else{'0'}$\r$\n"
+          FileWrite $R8 "  Set-Content -Path '$TEMP\rsdw_setup_gh.ini' -Value @('[gh]',$\"app_ver=$$av$\",$\"app_url=$$au$\",$\"app_newer=$$an$\",$\"comp_ver=$$cv$\",$\"comp_url=$$cu$\",$\"comp_newer=$$cn$\") -Encoding ASCII$\r$\n"
+          FileWrite $R8 "}catch{}$\r$\n"
+          FileClose $R8
+
+          nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\gh_check.ps1"'
+          Pop $0
+          Pop $1
+
+          ReadINIStr $GhAppVer "$TEMP\rsdw_setup_gh.ini" "gh" "app_ver"
+          ReadINIStr $GhAppUrl "$TEMP\rsdw_setup_gh.ini" "gh" "app_url"
+          ReadINIStr $GhAppNewer "$TEMP\rsdw_setup_gh.ini" "gh" "app_newer"
+          ReadINIStr $GhCompVer "$TEMP\rsdw_setup_gh.ini" "gh" "comp_ver"
+          ReadINIStr $GhCompUrl "$TEMP\rsdw_setup_gh.ini" "gh" "comp_url"
+          ReadINIStr $GhCompNewer "$TEMP\rsdw_setup_gh.ini" "gh" "comp_newer"
+
+          ${If} $GhCompNewer == "1"
+            StrCpy $OptUseOnlineCompanion 1
+          ${EndIf}
+
+          ${If} $GhAppNewer == "1"
+            ${AndIf} $GhAppUrl != ""
+            MessageBox MB_YESNO|MB_ICONQUESTION|MB_TOPMOST \
+              "A newer version of RSDW Base Builder (v$GhAppVer) is available on GitHub.$\r$\nThis installer is v${VERSION}.$\r$\n$\r$\nDownload and run v$GhAppVer now?$\r$\n(Choose No to continue installing v${VERSION}.)" \
+              IDYES dl_newer_app IDNO skip_newer_app
+            dl_newer_app:
+              FileOpen $R8 "$PLUGINSDIR\gh_dl_app.ps1" w
+              FileWrite $R8 "Write-Host 'Downloading RSDW Base Builder v$GhAppVer from GitHub...' -ForegroundColor Yellow$\r$\n"
+              FileWrite $R8 "$$dest = Join-Path $$env:TEMP 'RSDW-Base-Builder-Setup-$GhAppVer.exe'$\r$\n"
+              FileWrite $R8 "Invoke-WebRequest -Uri '$GhAppUrl' -OutFile $$dest -UseBasicParsing$\r$\n"
+              FileWrite $R8 "if(Test-Path $$dest){ Start-Process -FilePath $$dest }$\r$\n"
+              FileClose $R8
+              ExecWait '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\gh_dl_app.ps1"'
+              Quit
+            skip_newer_app:
+          ${EndIf}
+        ${Else}
+          ; Inner elevated UAC instance: inherit cached GitHub companion info without re-fetching or re-prompting!
+          ReadINIStr $GhCompVer "$TEMP\rsdw_setup_gh.ini" "gh" "comp_ver"
+          ReadINIStr $GhCompUrl "$TEMP\rsdw_setup_gh.ini" "gh" "comp_url"
+          ReadINIStr $GhCompNewer "$TEMP\rsdw_setup_gh.ini" "gh" "comp_newer"
+          ${If} $GhCompNewer == "1"
+            StrCpy $OptUseOnlineCompanion 1
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  !endif
 !macroend
 
+; ============================================================================
+; Single Welcome + Single License Page (NEVER shown twice on UAC elevation!)
+; ============================================================================
+!macro customWelcomePage
+  !ifndef BUILD_UNINSTALLER
+    Function SkipOnInnerOrUpdated
+      ${If} ${UAC_IsInnerInstance}
+        Abort
+      ${EndIf}
+      ${If} ${isUpdated}
+        Abort
+      ${EndIf}
+    FunctionEnd
+
+    !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipOnInnerOrUpdated
+    !insertmacro MUI_PAGE_WELCOME
+
+    !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipOnInnerOrUpdated
+    !insertmacro MUI_PAGE_LICENSE "${PROJECT_DIR}\build\LICENSE.txt"
+  !endif
+!macroend
+
+; ============================================================================
+; Interactive Companion Mod & Bridge Options Page
+; ============================================================================
 !macro customPageAfterChangeDir
   !ifndef BUILD_UNINSTALLER
     Page custom BridgeOptionsPageCreate BridgeOptionsPageLeave
 
+    Function OnBridgeCheckboxClick
+      ${NSD_GetState} $ChkInstallBridge $OptInstallBridge
+      ${If} $OptInstallBridge == 1
+        EnableWindow $RadioPakSM 1
+        EnableWindow $RadioPakStandard 1
+        EnableWindow $LblPakHeader 1
+        ${If} $ChkOnlineCompanion != 0
+          EnableWindow $ChkOnlineCompanion 1
+        ${EndIf}
+      ${Else}
+        EnableWindow $RadioPakSM 0
+        EnableWindow $RadioPakStandard 0
+        EnableWindow $LblPakHeader 0
+        ${If} $ChkOnlineCompanion != 0
+          EnableWindow $ChkOnlineCompanion 0
+        ${EndIf}
+      ${EndIf}
+    FunctionEnd
+
     Function BridgeOptionsPageCreate
-      !insertmacro MUI_HEADER_TEXT "Live Game Bridge & Settings Menu Options" "Choose how RSDWBuilderBridge and its companion /paks are installed."
+      ${If} ${isUpdated}
+        Abort
+      ${EndIf}
+      !insertmacro MUI_HEADER_TEXT "In-Game Companion Mod Setup" "Configure RSDWBuilderBridge (UE4SS + F6 Companion) & pak routing."
       nsDialogs::Create 1018
       Pop $BridgePageDialog
       ${If} $BridgePageDialog == error
         Abort
       ${EndIf}
 
+      StrCpy $ChkOnlineCompanion 0
+
       ${If} $DetectedSMCount > 0
-        ${NSD_CreateLabel} 0 0 100% 24u "Settings Menu mod was detected in your RuneScape: Dragonwilds UE4SS folder. Including bridge /paks inside the UE4SS mod folder is recommended (you can still choose Standard Paks below or change this later inside the app)."
+        ${NSD_CreateLabel} 0 0 100% 22u "Detected $DetectedGameCount Dragonwilds UE4SS install(s) with Settings Menu (F6). Settings Menu pak routing is pre-selected."
       ${ElseIf} $DetectedGameCount > 0
-        ${NSD_CreateLabel} 0 0 100% 24u "UE4SS was detected, and Settings Menu was not found. Installing bridge /paks into standard Content\Paks\~mods is recommended (you can switch routes anytime inside the app)."
+        ${NSD_CreateLabel} 0 0 100% 22u "Detected $DetectedGameCount Dragonwilds UE4SS install(s). Standard Content\Paks\~mods routing is pre-selected."
       ${Else}
-        ${NSD_CreateLabel} 0 0 100% 24u "Choose your preferred Live Game Bridge pak route. You can also configure or change this anytime in Live Game -> Bridge Settings."
+        ${NSD_CreateLabel} 0 0 100% 22u "No UE4SS folder detected yet. Choose your preferred route now — you can deploy or update the Companion anytime inside the app."
       ${EndIf}
       Pop $0
 
-      ${NSD_CreateCheckbox} 0 32u 100% 14u "Install / Update RSDWBuilderBridge UE4SS mod (native DLL + Settings Menu F6 companion)"
+      ${NSD_CreateCheckbox} 0 28u 100% 14u "Install / Update RSDW Companion Mod (v${COMPANION_BUNDLED_VER} bundled)"
       Pop $ChkInstallBridge
       ${If} $OptInstallBridge == 1
         ${NSD_Check} $ChkInstallBridge
       ${EndIf}
+      ${NSD_OnClick} $ChkInstallBridge OnBridgeCheckboxClick
 
-      ${NSD_CreateLabel} 0 54u 100% 12u "Bridge Pak Install Route (RSDWBuilderBridge_P.pak / .utoc / .ucas):"
-      Pop $0
+      ${NSD_CreateLabel} 0 48u 100% 12u "Companion Pak Route (RSDWBuilderBridge_P):"
+      Pop $LblPakHeader
 
-      ${NSD_CreateRadioButton} 10u 70u 95% 14u "Settings Menu Route — place /paks inside ue4ss\Mods\RSDWBuilderBridge\paks\"
+      ${NSD_CreateRadioButton} 10u 63u 95% 14u "Settings Menu Route — ue4ss\Mods\RSDWBuilderBridge\paks\"
       Pop $RadioPakSM
-      ${NSD_CreateRadioButton} 10u 88u 95% 14u "Standard Route — place /paks inside Content\Paks\~mods\"
+      ${NSD_CreateRadioButton} 10u 79u 95% 14u "Standard Route — Content\Paks\~mods\"
       Pop $RadioPakStandard
 
       ${If} $OptPakModeSM == 1
@@ -115,63 +271,102 @@
         ${NSD_Check} $RadioPakStandard
       ${EndIf}
 
+      ${If} $GhCompNewer == "1"
+        ${AndIf} $GhCompUrl != ""
+        ${NSD_CreateCheckbox} 0 102u 100% 16u "Download newer Companion Mod v$GhCompVer from GitHub (instead of bundled v${COMPANION_BUNDLED_VER})"
+        Pop $ChkOnlineCompanion
+        ${If} $OptUseOnlineCompanion == 1
+          ${NSD_Check} $ChkOnlineCompanion
+        ${EndIf}
+      ${Else}
+        ${NSD_CreateLabel} 0 104u 100% 14u "Standalone Companion Mod updates can be installed anytime without updating the Desktop App."
+        Pop $0
+      ${EndIf}
+
+      Call OnBridgeCheckboxClick
       nsDialogs::Show
     FunctionEnd
 
     Function BridgeOptionsPageLeave
       ${NSD_GetState} $ChkInstallBridge $OptInstallBridge
       ${NSD_GetState} $RadioPakSM $OptPakModeSM
+      ${If} $ChkOnlineCompanion != 0
+        ${NSD_GetState} $ChkOnlineCompanion $OptUseOnlineCompanion
+      ${EndIf}
     FunctionEnd
   !endif
 !macroend
 
 !macro DeployBridgeToGameRoot GAME_ROOT PLAT TAG
   ${If} $OptInstallBridge == 1
-    ; 1. Deploy UE4SS Native C++ Bridge DLL + Settings Menu sm.json into <GAME_ROOT>/Binaries/<PLAT>/ue4ss/Mods/RSDWBuilderBridge
     IfFileExists "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\*.*" 0 skip_dll_${TAG}
       RMDir /r "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge\scripts"
       Delete "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge\dlls\main.dll"
       CreateDirectory "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge"
       CreateDirectory "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge\dlls"
       CreateDirectory "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge\app"
-      CopyFiles /SILENT /FILESONLY "$INSTDIR\resources\ue4ss-mod\RSDWBuilderBridge\*.*" "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge"
-      CopyFiles /SILENT /FILESONLY "$INSTDIR\resources\ue4ss-mod\RSDWBuilderBridge\dlls\*.*" "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge\dlls"
-      CopyFiles /SILENT /FILESONLY "$INSTDIR\resources\ue4ss-mod\RSDWBuilderBridge\app\*.*" "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge\app"
+      CopyFiles /SILENT /FILESONLY "$CompanionSrcDir\*.*" "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge"
+      CopyFiles /SILENT /FILESONLY "$CompanionSrcDir\dlls\*.*" "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge\dlls"
+      CopyFiles /SILENT /FILESONLY "$CompanionSrcDir\app\*.*" "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge\app"
 
-      ; 2. Route bridge /paks cleanly according to installer choice (Settings Menu UE4SS /paks vs Standard Content/Paks/~mods)
       ${If} $OptPakModeSM == 1
         CreateDirectory "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge\paks"
         Delete "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge\paks\RSDWBuilderBridge_P.pak"
         Delete "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge\paks\RSDWBuilderBridge_P.utoc"
         Delete "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge\paks\RSDWBuilderBridge_P.ucas"
-        CopyFiles /SILENT /FILESONLY "$INSTDIR\resources\bridge-pak\RSDWBuilderBridge_P.*" "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge\paks"
-        ; Remove stale duplicate from Content\Paks\~mods if present
+        CopyFiles /SILENT /FILESONLY "$CompanionPakSrcDir\RSDWBuilderBridge_P.*" "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge\paks"
         Delete "${GAME_ROOT}\Content\Paks\~mods\RSDWBuilderBridge_P.pak"
         Delete "${GAME_ROOT}\Content\Paks\~mods\RSDWBuilderBridge_P.utoc"
         Delete "${GAME_ROOT}\Content\Paks\~mods\RSDWBuilderBridge_P.ucas"
       ${Else}
-        ; Remove stale duplicate from UE4SS bridge /paks if present
         Delete "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge\paks\RSDWBuilderBridge_P.pak"
         Delete "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge\paks\RSDWBuilderBridge_P.utoc"
         Delete "${GAME_ROOT}\Binaries\${PLAT}\ue4ss\Mods\RSDWBuilderBridge\paks\RSDWBuilderBridge_P.ucas"
       ${EndIf}
     skip_dll_${TAG}:
 
-    ; Standard route: deploy passive cooked plain pak trio into <GAME_ROOT>/Content/Paks/~mods
     ${If} $OptPakModeSM != 1
       IfFileExists "${GAME_ROOT}\Content\Paks\*.*" 0 skip_pak_${TAG}
         CreateDirectory "${GAME_ROOT}\Content\Paks\~mods"
         Delete "${GAME_ROOT}\Content\Paks\~mods\RSDWBuilderBridge_P.pak"
         Delete "${GAME_ROOT}\Content\Paks\~mods\RSDWBuilderBridge_P.utoc"
         Delete "${GAME_ROOT}\Content\Paks\~mods\RSDWBuilderBridge_P.ucas"
-        CopyFiles /SILENT /FILESONLY "$INSTDIR\resources\bridge-pak\RSDWBuilderBridge_P.*" "${GAME_ROOT}\Content\Paks\~mods"
+        CopyFiles /SILENT /FILESONLY "$CompanionPakSrcDir\RSDWBuilderBridge_P.*" "${GAME_ROOT}\Content\Paks\~mods"
       skip_pak_${TAG}:
     ${EndIf}
   ${EndIf}
 !macroend
 
 !macro customInstall
-  ; Persist the chosen bridgePakMode so RSDW Base Builder inherits the exact installer choice
+  ; Default to bundled Companion Mod & paks
+  StrCpy $CompanionSrcDir "$INSTDIR\resources\ue4ss-mod\RSDWBuilderBridge"
+  StrCpy $CompanionPakSrcDir "$INSTDIR\resources\bridge-pak"
+
+  ; If a newer standalone Companion Mod was detected on GitHub and selected, fetch & stage it now!
+  ${If} $OptInstallBridge == 1
+    ${AndIf} $OptUseOnlineCompanion == 1
+    ${AndIf} $GhCompUrl != ""
+    DetailPrint "Downloading newer Companion Mod v$GhCompVer from GitHub..."
+    FileOpen $R8 "$PLUGINSDIR\gh_dl_comp.ps1" w
+    FileWrite $R8 "try{$\r$\n"
+    FileWrite $R8 "  $$z='$PLUGINSDIR\companion.zip';$$d='$PLUGINSDIR\online_companion'$\r$\n"
+    FileWrite $R8 "  Invoke-WebRequest -Uri '$GhCompUrl' -OutFile $$z -UseBasicParsing -TimeoutSec 20$\r$\n"
+    FileWrite $R8 "  Expand-Archive -Path $$z -DestinationPath $$d -Force$\r$\n"
+    FileWrite $R8 "}catch{}$\r$\n"
+    FileClose $R8
+    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "$PLUGINSDIR\gh_dl_comp.ps1"'
+    Pop $0
+    Pop $1
+    ${If} ${FileExists} "$PLUGINSDIR\online_companion\RSDWBuilderBridge\dlls\main.dll"
+      StrCpy $CompanionSrcDir "$PLUGINSDIR\online_companion\RSDWBuilderBridge"
+      ${If} ${FileExists} "$PLUGINSDIR\online_companion\RSDWBuilderBridge\paks\RSDWBuilderBridge_P.utoc"
+        StrCpy $CompanionPakSrcDir "$PLUGINSDIR\online_companion\RSDWBuilderBridge\paks"
+      ${EndIf}
+      DetailPrint "Deploying downloaded Companion Mod v$GhCompVer..."
+    ${EndIf}
+  ${EndIf}
+
+  ; Persist chosen bridgePakMode so Desktop App matches installer preference
   CreateDirectory "$APPDATA\RSDWBaseBuilder"
   FileOpen $R9 "$APPDATA\RSDWBaseBuilder\installer-prefs.json" w
   ${If} $OptPakModeSM == 1
@@ -181,7 +376,7 @@
   ${EndIf}
   FileClose $R9
 
-  ; Steam installs (Win64) — both "RuneScape Dragonwilds" and "RSDragonwilds" folder names across C:-H:
+  ; Steam installs (Win64) across C:-H:
   !insertmacro DeployBridgeToGameRoot "C:\Program Files (x86)\Steam\steamapps\common\RuneScape Dragonwilds\RSDragonwilds" "Win64" "steam_c"
   !insertmacro DeployBridgeToGameRoot "D:\SteamLibrary\steamapps\common\RuneScape Dragonwilds\RSDragonwilds" "Win64" "steam_d"
   !insertmacro DeployBridgeToGameRoot "E:\SteamLibrary\steamapps\common\RuneScape Dragonwilds\RSDragonwilds" "Win64" "steam_e"
@@ -201,4 +396,5 @@
   !insertmacro DeployBridgeToGameRoot "F:\XboxGames\RuneScape- Dragonwilds\Content\RSDragonwilds" "WinGDK" "xbox_f"
   !insertmacro DeployBridgeToGameRoot "G:\XboxGames\RuneScape- Dragonwilds\Content\RSDragonwilds" "WinGDK" "xbox_g"
   !insertmacro DeployBridgeToGameRoot "H:\XboxGames\RuneScape- Dragonwilds\Content\RSDragonwilds" "WinGDK" "xbox_h"
+  Delete "$TEMP\rsdw_setup_gh.ini"
 !macroend

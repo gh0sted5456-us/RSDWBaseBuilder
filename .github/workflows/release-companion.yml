@@ -1,0 +1,73 @@
+name: Release Standalone Companion Mod (RSDWBuilderBridge)
+
+on:
+  push:
+    tags:
+      - "companion-v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (leave blank to use companion-v<bridgeVersion>)"
+        type: string
+        default: ""
+      publish:
+        description: "Publish standalone GitHub Release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  package-companion:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install adm-zip dependency
+        working-directory: desktop
+        run: npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund
+
+      - name: Package Standalone Companion Mod ZIP & Manifest
+        id: pkg
+        shell: bash
+        run: |
+          VER=$(node -p "require('./desktop/resources/ue4ss-mod/RSDWBuilderBridge/bridge-meta.json').version")
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="companion-v${VER}"; fi
+          node companion/package-companion.mjs --tag "$TAG"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "zip=companion/dist/RSDW-Companion-Mod-v${VER}.zip" >> "$GITHUB_OUTPUT"
+          echo "manifest=companion/dist/companion-manifest.json" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Companion workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rsdw-companion-mod-v${{ steps.pkg.outputs.version }}
+          path: |
+            companion/dist/RSDW-Companion-Mod-*.zip
+            companion/dist/companion-manifest.json
+
+      - name: Publish Standalone Companion GitHub Release
+        if: github.event_name == 'push' || inputs.publish == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.pkg.outputs.tag }}"
+          VER="${{ steps.pkg.outputs.version }}"
+          NOTES="Standalone **RSDW Companion Mod (RSDWBuilderBridge v${VER})** release for RuneScape: Dragonwilds (UE4SS + Settings Menu F6 App). Updates independently of the Desktop App."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${{ steps.pkg.outputs.zip }}" "${{ steps.pkg.outputs.manifest }}" --clobber
+          else
+            gh release create "$TAG" "${{ steps.pkg.outputs.zip }}" "${{ steps.pkg.outputs.manifest }}" \
+              --title "RSDW Companion Mod v${VER}" \
+              --notes "$NOTES" \
+              --latest=false
+          fi

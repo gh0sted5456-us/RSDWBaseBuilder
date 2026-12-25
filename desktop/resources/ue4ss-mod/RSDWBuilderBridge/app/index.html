@@ -587,20 +587,20 @@
 
     <nav class="tabs">
       <button class="tab-btn is-active" data-tab="prefabs" type="button">
-        <span>Prefabs &amp; Summon</span>
+        <span>Prefabs</span>
         <span id="badge-prefabs" class="tab-badge">0</span>
       </button>
       <button class="tab-btn" data-tab="export" type="button">
-        <span>Export Build</span>
+        <span>Export</span>
       </button>
       <button class="tab-btn" data-tab="paks" type="button">
-        <span>Health &amp; Paks</span>
+        <span>Paks</span>
         <span id="badge-paks" class="tab-badge" hidden>0</span>
       </button>
       <div class="tabs__spacer"></div>
-      <button id="btn-clear-props" class="btn btn--danger" type="button" title="Remove all bridge-spawned decorative item props &amp; scaled actors">Clear Props</button>
-      <button id="btn-del-ghosts" class="btn btn--danger" type="button" title="Remove all active ghost previews in world">Delete Ghosts</button>
-      <button id="btn-cancel-spawn" class="btn" type="button" title="Cancel an active prefab summon">Cancel Summon</button>
+      <button id="btn-clear-props" class="btn btn--danger" type="button" title="Remove bridge-spawned decorative props &amp; scaled actors">Clear Props</button>
+      <button id="btn-del-ghosts" class="btn btn--danger" type="button" title="Remove ghost previews">Delete Ghosts</button>
+      <button id="btn-cancel-spawn" class="btn" type="button" title="Cancel active summon">Cancel</button>
     </nav>
 
     <main class="body">
@@ -622,13 +622,13 @@
         <div class="panel panel--accent">
           <div class="quick-strip">
             <div class="quick-strip__copy">
-              <div class="quick-strip__title">Quick Export to Builder</div>
-              <div class="quick-strip__sub">Saves straight into Presets &amp; Projects in real time.</div>
+              <div class="quick-strip__title">Quick Export</div>
+              <div class="quick-strip__sub">Saves straight to shared Presets &amp; Projects.</div>
             </div>
             <div class="row">
-              <input id="quick-exp-name" type="text" placeholder="Optional build name…" style="width:175px;" />
-              <button id="btn-quick-export-here" class="btn btn--green" type="button">Export Building Here</button>
-              <button id="btn-quick-export-range" class="btn" type="button">Export by Range…</button>
+              <input id="quick-exp-name" type="text" placeholder="Build name (optional)…" style="width:170px;" />
+              <button id="btn-quick-export-here" class="btn btn--green" type="button">Export Here</button>
+              <button id="btn-quick-export-range" class="btn" type="button">By Range…</button>
             </div>
           </div>
         </div>
@@ -684,28 +684,28 @@
       <!-- TAB 2: EXPORT BUILD (Super-Easy Guided Flow) -->
       <section id="tab-export" class="list" hidden>
         <div class="panel">
-          <div class="section-title">1. What Do You Want to Export?</div>
+          <div class="section-title">1. Capture Scope</div>
           <div class="scope-grid" id="scope-grid">
             <button class="scope-card is-active" type="button" data-scope="connected">
               <div class="scope-card__head">
-                <span>Building I'm Standing In</span>
+                <span>Current Building</span>
                 <span class="scope-card__pill">Connected</span>
               </div>
-              <div class="scope-card__desc">Captures the entire connected structure you're standing in or next to, plus nearby furniture &amp; props.</div>
+              <div class="scope-card__desc">Connected structure you're standing in or next to.</div>
             </button>
             <button class="scope-card" type="button" data-scope="radius">
               <div class="scope-card__head">
                 <span>Range Around Me</span>
                 <span class="scope-card__pill">Radius</span>
               </div>
-              <div class="scope-card__desc">Captures every building piece within a chosen distance around your character.</div>
+              <div class="scope-card__desc">All pieces within a chosen meter radius.</div>
             </button>
             <button class="scope-card" type="button" data-scope="world">
               <div class="scope-card__head">
-                <span>All Loaded Buildings</span>
-                <span class="scope-card__pill">Full Area</span>
+                <span>All Loaded</span>
+                <span class="scope-card__pill">Area</span>
               </div>
-              <div class="scope-card__desc">Captures all player-built pieces currently loaded in your world area.</div>
+              <div class="scope-card__desc">Every player-built piece loaded nearby.</div>
             </button>
           </div>
 

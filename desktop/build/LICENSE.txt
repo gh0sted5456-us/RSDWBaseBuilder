@@ -1,10 +1,10 @@
-﻿RSDW Base Builder â€” Offline Desktop Studio (Community Fork)
+﻿RSDW Base Builder - Offline Desktop Studio (Community Fork)
 LEGAL NOTICE, ATTRIBUTION REQUIREMENT & MIT LICENSE
 ========================================================================
 
-IMPORTANT LEGAL NOTICE â€” PLEASE READ CAREFULLY BEFORE INSTALLING
+IMPORTANT LEGAL NOTICE - PLEASE READ CAREFULLY BEFORE INSTALLING
 
-This software ("RSDW Base Builder â€” Offline Desktop Studio") is open-source
+This software ("RSDW Base Builder - Offline Desktop Studio") is open-source
 software distributed under the MIT License and the applicable open-source
 licenses of its bundled components.
 
@@ -17,7 +17,7 @@ In accordance with the MIT License and applicable third-party licenses:
   2. Any program, mod, tool, fork, or derivative work that copies, adapts,
      or incorporates parts of this codebase WITHOUT clear, prominent
      attribution to the original authors and contributors (RSDW Base
-     Builder Community Fork â€” contributors including Hi im Tat, J4S, and
+     Builder Community Fork - contributors including Hi im Tat, J4S, and
      the upstream RSDW Base Builder project) is strictly PROHIBITED and
      constitutes a violation of the license terms.
 

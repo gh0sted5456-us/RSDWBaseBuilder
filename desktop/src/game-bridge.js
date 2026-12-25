@@ -198,8 +198,9 @@ function ensureLiveDir(appDataRoot = "") {
   return liveDir;
 }
 
-function resolveBundledBridgePakDir({ resourcesPath = "", repoRoot = "" } = {}) {
+function resolveBundledBridgePakDir({ resourcesPath = "", repoRoot = "", overrideBridgePakDir = "" } = {}) {
   const candidates = [
+    overrideBridgePakDir || "",
     resourcesPath ? path.join(resourcesPath, "bridge-pak") : "",
     repoRoot ? path.join(repoRoot, "desktop", "resources", "bridge-pak") : "",
     path.resolve(__dirname, "..", "resources", "bridge-pak"),
@@ -266,8 +267,9 @@ function resolveBridgePakDestination(modsDir, pakMode = "auto") {
   };
 }
 
-function resolveBundledBridgeModDir({ resourcesPath = "", repoRoot = "" } = {}) {
+function resolveBundledBridgeModDir({ resourcesPath = "", repoRoot = "", overrideBridgeModDir = "" } = {}) {
   const candidates = [
+    overrideBridgeModDir || "",
     resourcesPath ? path.join(resourcesPath, "ue4ss-mod", BRIDGE_MOD_NAME) : "",
     repoRoot ? path.join(repoRoot, "desktop", "resources", "ue4ss-mod", BRIDGE_MOD_NAME) : "",
     path.resolve(__dirname, "..", "resources", "ue4ss-mod", BRIDGE_MOD_NAME),
@@ -1356,6 +1358,7 @@ async function sendCancelBridgeCommand(appDataRoot = "", { bridgeUrl = NATIVE_BR
 module.exports = {
   BRIDGE_MOD_NAME,
   NATIVE_BRIDGE_URL,
+  compareSemver,
   ensureLiveDir,
   resolveBundledBridgeModDir,
   getBundledBridgeMeta,

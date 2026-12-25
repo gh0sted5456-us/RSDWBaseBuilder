@@ -80,11 +80,13 @@ contextBridge.exposeInMainWorld("rsdwDesktop", {
   cancelVanillaSync: () => ipcRenderer.invoke("rsdw:cancel-vanilla-sync"),
   clearVanillaCache: () => ipcRenderer.invoke("rsdw:clear-vanilla-cache"),
 
-  // GitHub Releases auto-updater & live fork changelog
+  // GitHub Releases auto-updater, independent Companion Mod updater & live fork changelog
   getUpdateState: () => ipcRenderer.invoke("rsdw:update-state"),
   checkForUpdates: () => ipcRenderer.invoke("rsdw:check-updates"),
   downloadUpdate: () => ipcRenderer.invoke("rsdw:download-update"),
   installUpdate: () => ipcRenderer.invoke("rsdw:install-update"),
+  checkCompanionUpdate: () => ipcRenderer.invoke("rsdw:companion-check-update"),
+  installCompanionUpdate: (checkResult = null) => ipcRenderer.invoke("rsdw:companion-install-update", { checkResult }),
   getGithubChangelog: (opts) => ipcRenderer.invoke("rsdw:get-changelog", opts || {}),
 
   // Live UE4SS Game Bridge

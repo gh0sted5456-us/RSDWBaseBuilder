@@ -102,6 +102,22 @@ jobs:
           fi
         shell: bash
 
+      - name: Package Standalone Companion Mod ZIP & Manifest (Windows)
+        if: matrix.name == 'Windows'
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME:-main}"
+          node companion/package-companion.mjs --tag "$TAG" --also-copy desktop/dist
+
+      - name: Upload Standalone Companion Mod to GitHub Release
+        if: matrix.name == 'Windows' && (github.event_name == 'push' || inputs.publish == true)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          gh release upload "$TAG" desktop/dist/RSDW-Companion-Mod-*.zip desktop/dist/companion-manifest.json --clobber || true
+
       - name: Upload ${{ matrix.name }} release artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -115,3 +131,4 @@ jobs:
             desktop/dist/*.zip
             desktop/dist/*.blockmap
             desktop/dist/latest*.yml
+            desktop/dist/companion-manifest.json
