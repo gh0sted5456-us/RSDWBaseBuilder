@@ -3348,3 +3348,124 @@ test("F6 Companion /buildings/scan and /buildings/export default to both Presets
     fs.rmSync(tmpApp, { recursive: true, force: true });
   }
 });
+
+test("Download to My List, Favorites/Downloaded categories in Companion API, and loud Push error when bridge unreachable", async () => {
+  const { createOfflineServer } = require("../src/offline-server");
+  const { downloadRsdwBuildToLibrary } = require("../src/rsdwbuilds");
+  const { sendSpawnBuildCommand } = require("../src/game-bridge");
+
+  const tmpApp = makeTempDir("rsdw-dl-fav-");
+  const libEvents = [];
+  const server = createOfflineServer({
+    websiteDir,
+    appDataRoot: tmpApp,
+    includeGameZipScan: false,
+    onCompanionLibraryChanged: (ev) => libEvents.push(ev),
+  });
+  const srvInfo = await server.start(0);
+
+  const mockFetch = async (url) => {
+    if (String(url).endsWith(".json")) {
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map([["content-type", "application/json"]]),
+        json: async () => ({
+          schema: "rsdwtools.buildings.v1",
+          name: "River Watchtower",
+          count: 1,
+          pieces: [
+            { piece_id: 1, piece_data_name: "BuildingPieceData /Game/Gameplay/Building/DA_Wood_Floor.DA_Wood_Floor", x: 0, y: 0, z: 0, yaw: 0 },
+          ],
+          items: [],
+          actors: [],
+        }),
+      };
+    }
+    // 1x1 PNG cover image
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==",
+      "base64"
+    );
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => "image/png" },
+      arrayBuffer: async () => pngBytes.buffer.slice(pngBytes.byteOffset, pngBytes.byteOffset + pngBytes.byteLength),
+    };
+  };
+
+  try {
+    // 1. Download an RSDWBuilds prefab into local Downloaded library
+    const dl = await downloadRsdwBuildToLibrary(
+      {
+        id: "rsdwbuilds:prefabs:river-watchtower",
+        dataset: "prefabs",
+        slug: "river-watchtower",
+        name: "River Watchtower",
+        author: "CommunityArchitect",
+        description: "Compact stone watchtower",
+        download_url: "https://rsdwbuilds.com/data/prefabs/river-watchtower/tower.json",
+        cover_url: "https://rsdwbuilds.com/data/prefabs/river-watchtower/cover.png",
+        page_url: "https://rsdwbuilds.com/prefabs/?q=river-watchtower",
+      },
+      { appDataRoot: tmpApp, fetchImpl: mockFetch }
+    );
+    assert.equal(dl.ok, true);
+    assert.equal(dl.preset.downloaded, true);
+    assert.equal(dl.preset.source_id, "rsdwbuilds:prefabs:river-watchtower");
+    assert.ok(dl.preset.cover_file.endsWith(".png"));
+
+    // 2. Downloaded prefab immediately appears in Companion API /prefabs?downloaded=true
+    const dlList = await fetch(`${srvInfo.url}/api/companion/v1/prefabs?downloaded=true`).then((r) => r.json());
+    assert.equal(dlList.ok, true);
+    assert.ok(dlList.items.some((it) => it.id === dl.preset.id && it.downloaded === true));
+
+    // 3. Toggle Favorite via Companion API -> persists & emits live sync event & filters under ?favorite=true
+    const favRes = await fetch(`${srvInfo.url}/api/companion/v1/prefabs/favorite`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: dl.preset.id, favorite: true }),
+    }).then((r) => r.json());
+    assert.equal(favRes.ok, true);
+    assert.equal(favRes.favorite, true);
+    assert.ok(libEvents.some((e) => e.reason === "companion-favorite" && e.id === dl.preset.id && e.favorite === true));
+
+    const favList = await fetch(`${srvInfo.url}/api/companion/v1/prefabs?favorite=true`).then((r) => r.json());
+    assert.equal(favList.ok, true);
+    assert.ok(favList.items.some((it) => it.id === dl.preset.id && it.favorite === true));
+
+    // 4. sendSpawnBuildCommand throws a clear error instead of silently succeeding when bridge is unreachable
+    await assert.rejects(
+      () =>
+        sendSpawnBuildCommand({
+          buildJson: { schema: "rsdwtools.buildings.v1", pieces: [{ piece_id: 1, x: 0, y: 0, z: 0 }] },
+          appDataRoot: tmpApp,
+          bridgeUrl: "http://127.0.0.1:1",
+        }),
+      /Push failed — could not reach in-game RSDWBuilderBridge/
+    );
+
+    // 5. Direct-AppData Bridge v3.0.0 notify-changed endpoint triggers real-time Desktop App sync & loads buildJson when openInBuilder=true
+    const notifyRes = await fetch(`${srvInfo.url}/api/companion/v1/notify-changed`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        reason: "companion-export",
+        name: "River Watchtower",
+        pieceCount: 1,
+        saveAs: "preset",
+        presetId: dl.preset.id,
+        openInBuilder: true,
+      }),
+    }).then((r) => r.json());
+    assert.equal(notifyRes.ok, true);
+    assert.equal(notifyRes.notified, true);
+    assert.equal(notifyRes.openInBuilder, true);
+    const openEvt = libEvents.find((e) => e.reason === "companion-export" && e.openInBuilder === true);
+    assert.ok(openEvt && openEvt.buildJson && Array.isArray(openEvt.buildJson.pieces) && openEvt.buildJson.pieces.length === 1);
+  } finally {
+    await server.stop();
+    fs.rmSync(tmpApp, { recursive: true, force: true });
+  }
+});

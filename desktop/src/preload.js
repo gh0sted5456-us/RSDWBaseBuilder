@@ -138,10 +138,13 @@ contextBridge.exposeInMainWorld("rsdwDesktop", {
   exportPresetZip: (presetId, defaultName) => ipcRenderer.invoke("rsdw:export-preset-zip", { presetId, defaultName }),
   importPresetDialog: () => ipcRenderer.invoke("rsdw:import-preset-dialog"),
   pickPresetImage: () => ipcRenderer.invoke("rsdw:pick-preset-image"),
+  listFavorites: () => ipcRenderer.invoke("rsdw:list-favorites"),
+  toggleFavorite: (id, favorite) => ipcRenderer.invoke("rsdw:toggle-favorite", { id, favorite }),
 
   // RSDWBuilds.com Community Builds, Prefabs & Submission Packager
   listRsdwBuildsCatalog: (opts) => ipcRenderer.invoke("rsdw:rsdwbuilds-catalog", opts || {}),
   loadRsdwBuildBlueprint: (opts) => ipcRenderer.invoke("rsdw:rsdwbuilds-load", opts || {}),
+  downloadRsdwBuildToLibrary: (entry) => ipcRenderer.invoke("rsdw:rsdwbuilds-download-to-library", entry || {}),
   packageRsdwBuildsSubmission: (payload) => ipcRenderer.invoke("rsdw:rsdwbuilds-submit-package", payload || {}),
 
   // Discord Rich Presence

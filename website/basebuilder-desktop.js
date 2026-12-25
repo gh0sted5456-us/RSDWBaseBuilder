@@ -248,7 +248,7 @@ export async function initDesktopUi(bridge) {
   let liveUiOpts = {
     mode: "in_front_of_player",
     ghost: false,
-    allowPartial: false,
+    allowPartial: true,
     forwardCm: 400,
     yawOffset: 0,
     captureRadiusCm: 5000,
@@ -1602,6 +1602,10 @@ export async function initDesktopUi(bridge) {
   });
 
   api.onModsChanged(async (payload = {}) => {
+    if (payload?.reason === "companion-favorite") {
+      await homeHub?.refresh?.();
+      return;
+    }
     if (payload?.reason === "companion-export") {
       const hasImportedMods = Array.isArray(payload?.syncResult?.imported) && payload.syncResult.imported.length > 0;
       if (hasImportedMods) {
@@ -5860,11 +5864,16 @@ export async function initDesktopUi(bridge) {
       bridge.showNotice(`Copied player XYZ: ${txt}`);
     });
 
-    managerBody.querySelector("#live-spawn-now")?.addEventListener("click", async () => {
+    managerBody.querySelector("#live-spawn-now")?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
       liveUiOpts.errorMsg = "";
-      liveUiOpts.busyMsg = "";
+      liveUiOpts.busyMsg = "Sending build to in-game RSDWBuilderBridge...";
+      if (btn) btn.disabled = true;
       try {
         const buildJson = bridge.exportBuildJson({});
+        if (!buildJson || !Array.isArray(buildJson.pieces) || !buildJson.pieces.length) {
+          throw new Error("Current build has 0 building pieces to push.");
+        }
         const check = await api.verifyBuildMounts?.(buildJson);
         if (check) liveMountCheck = check;
         if (check && !check.readyToPush && !liveUiOpts.allowPartial && !liveUiOpts.overrideModCheck) {
@@ -5885,10 +5894,18 @@ export async function initDesktopUi(bridge) {
           forwardCm: liveUiOpts.forwardCm,
           yawOffset: liveUiOpts.yawOffset,
         });
-        liveUiOpts.busyMsg = `Pushed ${buildJson.count} piece(s) to RSDWBuilderBridge (request ${res.requestId.slice(0, 8)}).`;
-        bridge.showNotice(`Pushed ${buildJson.count} pieces to game!`);
+        const queuedCount = Number(res?.total ?? buildJson.pieces.length);
+        liveUiOpts.busyMsg = `Spawning ${queuedCount} piece(s) in-game via RSDWBuilderBridge${res?.remapped ? ` (${res.remapped} remapped)` : ""}…`;
+        bridge.showNotice(`Pushed ${queuedCount} piece(s) to game!`);
+        // Immediately pull live status & start active progress polling until spawning completes
+        await pollLiveBridge({ force: true });
+        syncLivePollLifecycle();
       } catch (err) {
+        liveUiOpts.busyMsg = "";
         liveUiOpts.errorMsg = err?.message || String(err);
+        bridge.showNotice?.(`Push failed: ${liveUiOpts.errorMsg}`);
+      } finally {
+        if (btn) btn.disabled = false;
       }
       renderLiveTab();
     });

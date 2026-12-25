@@ -9828,6 +9828,50 @@ html.is-reduced-motion *::after {
   -webkit-backdrop-filter: none !important;
 }
 
+/* Favorite star button & Downloaded badge on Home Preset / Project cards */
+.rsdw-fav-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(11, 15, 23, 0.78);
+  color: rgba(215, 224, 240, 0.78);
+  font-size: 15px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+  backdrop-filter: blur(8px);
+  transition: transform 0.12s ease, border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+.rsdw-fav-btn:hover {
+  transform: scale(1.06);
+  border-color: rgba(235, 198, 120, 0.65);
+  color: #fde68a;
+}
+.rsdw-fav-btn.is-fav {
+  border-color: rgba(235, 198, 120, 0.78);
+  background: rgba(230, 185, 88, 0.26);
+  color: #fde68a;
+  box-shadow: 0 0 12px rgba(230, 185, 88, 0.28);
+}
+.rsdw-source-tag--downloaded {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #bae6fd;
+}
+html.is-desktop[data-theme="light"] .rsdw-source-tag--downloaded,
+html.is-desktop[data-theme-family="architect"][data-theme="light"] .rsdw-source-tag--downloaded {
+  background: rgba(2, 132, 199, 0.14);
+  border-color: rgba(2, 132, 199, 0.42);
+  color: #0369a1;
+}
+
 
 
 

@@ -3,7 +3,7 @@ const path = require("node:path");
 const { loadConfig, ensureAppDataDirs } = require("./appdata");
 const { listInstalledKits } = require("./mod-diff");
 const { loadDropInZipKits } = require("./zip-kits");
-const { listPresets, loadPresetBuild, savePreset } = require("./presets");
+const { listPresets, loadPresetBuild, savePreset, toggleFavoriteId } = require("./presets");
 const { listProjects, getProject, saveProject } = require("./projects");
 const { detectGameInstalls, inspectGameInstall, scanBuilderModsDirectory, resolveMissingModsInGame } = require("./game-detector");
 const {
@@ -18,8 +18,8 @@ const {
 } = require("./game-bridge");
 
 const COMPANION_API_VERSION = "1.0.0";
-const PAKS_DIFF_CACHE_TTL_MS = 15000;
-const INSTALLS_CACHE_TTL_MS = 30000;
+const PAKS_DIFF_CACHE_TTL_MS = 45000;
+const INSTALLS_CACHE_TTL_MS = 60000;
 const paksDiffCache = new Map(); // cacheKey -> { ts, value }
 const installsCache = new Map(); // cacheKey -> { ts, value }
 
@@ -501,11 +501,13 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
       return true;
     }
 
-    // 5. GET /api/companion/v1/prefabs — List all Presets & Projects for in-game picker
+    // 5. GET /api/companion/v1/prefabs — List all Presets & Projects for in-game picker (with favorite & downloaded flags!)
     if (req.method === "GET" && route === "/prefabs") {
       const q = String(urlObj.searchParams.get("q") || "").trim().toLowerCase();
       const kindFilter = String(urlObj.searchParams.get("kind") || "all").trim().toLowerCase();
       const moddedFilter = String(urlObj.searchParams.get("modded") || "").trim().toLowerCase();
+      const favoriteFilter = String(urlObj.searchParams.get("favorite") || "").trim().toLowerCase();
+      const downloadedFilter = String(urlObj.searchParams.get("downloaded") || "").trim().toLowerCase();
 
       const items = [];
       if (kindFilter === "all" || kindFilter === "presets") {
@@ -514,12 +516,16 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
           items.push({
             id: p.id,
             kind: "preset",
-            source: p.bundled ? "bundled" : "user",
+            source: p.bundled ? "bundled" : p.downloaded ? "downloaded" : "user",
             name: p.name || p.id,
             author: p.author || "",
             description: p.description || "",
             pieceCount: Number(p.stats?.total_pieces ?? p.pieceCount ?? 0),
             isModded: Boolean(p.is_modded || p.isModded || reqMods.length > 0),
+            favorite: Boolean(p.favorite),
+            downloaded: Boolean(p.downloaded),
+            sourceOrigin: p.source_origin || "",
+            sourceUrl: p.source_url || "",
             requiredMods: reqMods.map((m) => (typeof m === "string" ? m : m.kit_name || m.kit_id || "")).filter(Boolean),
             tags: Array.isArray(p.tags) ? p.tags : [],
             updatedAtUtc: p.updated_at_utc || p.created_at_utc || "",
@@ -539,6 +545,10 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
             description: pr.description || "",
             pieceCount: Number(pr.piece_count ?? pr.pieceCount ?? 0),
             isModded: Boolean(pr.is_modded || pr.isModded || reqMods.length > 0),
+            favorite: Boolean(pr.favorite),
+            downloaded: Boolean(pr.downloaded),
+            sourceOrigin: "project",
+            sourceUrl: "",
             requiredMods: reqMods.map((m) => (typeof m === "string" ? m : m.kit_name || m.kit_id || "")).filter(Boolean),
             tags: Array.isArray(pr.tags) ? pr.tags : [],
             updatedAtUtc: pr.updated_at_utc || pr.created_at_utc || "",
@@ -550,6 +560,8 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
       const filtered = items.filter((item) => {
         if (moddedFilter === "true" && !item.isModded) return false;
         if (moddedFilter === "false" && item.isModded) return false;
+        if (favoriteFilter === "true" && !item.favorite) return false;
+        if (downloadedFilter === "true" && !item.downloaded) return false;
         if (q) {
           const hay = `${item.name} ${item.author} ${item.description} ${(item.tags || []).join(" ")} ${(item.requiredMods || []).join(" ")}`.toLowerCase();
           if (!hay.includes(q)) return false;
@@ -564,6 +576,25 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
       });
 
       send(200, { ok: true, count: filtered.length, items: filtered });
+      return true;
+    }
+
+    // 5b. POST /api/companion/v1/prefabs/favorite — Toggle Favorite on any Preset or Project (live sync to Desktop App!)
+    if (req.method === "POST" && route === "/prefabs/favorite") {
+      const body = await readBodyJson(req);
+      const id = String(body?.id || "").trim();
+      if (!id) {
+        send(400, { ok: false, error: "Missing prefab id" });
+        return true;
+      }
+      const forceVal = typeof body?.favorite === "boolean" ? body.favorite : undefined;
+      const resFav = toggleFavoriteId(id, forceVal, { appDataRoot });
+      onLibraryChanged?.({
+        reason: "companion-favorite",
+        id: resFav.id,
+        favorite: resFav.favorite,
+      });
+      send(200, resFav);
       return true;
     }
 
@@ -617,8 +648,12 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
           label = label || pr.meta?.name || id;
         }
       }
-      if (!buildJson || !Array.isArray(buildJson.pieces) || !buildJson.pieces.length) {
-        send(400, { ok: false, error: "Prefab has no building pieces to summon." });
+      const totalObjects =
+        (Array.isArray(buildJson?.pieces) ? buildJson.pieces.length : 0) +
+        (Array.isArray(buildJson?.items) ? buildJson.items.length : 0) +
+        (Array.isArray(buildJson?.actors) ? buildJson.actors.length : 0);
+      if (!buildJson || totalObjects <= 0) {
+        send(400, { ok: false, error: "Prefab has no building pieces, items, or actors to summon." });
         return true;
       }
 
@@ -658,7 +693,7 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
       send(200, {
         ok: true,
         name: label || buildJson.name || "Prefab",
-        pieceCount: buildJson.pieces.length,
+        pieceCount: totalObjects,
         ghost: Boolean(body?.ghost),
         dispatched,
         mountCheck,
@@ -799,7 +834,61 @@ async function handleCompanionApiRequest(req, res, pathname, urlObj, ctx) {
       return true;
     }
 
-    // 9. POST /api/companion/v1/buildings/delete-ghosts
+    // 9. POST /api/companion/v1/notify-changed — Real-time signal from Bridge DLL after direct AppData writes
+    if (req.method === "POST" && route === "/notify-changed") {
+      const body = await readBodyJson(req);
+      const reason = String(body?.reason || "companion-export");
+      const name = String(body?.name || "");
+      const pieceCount = Number(body?.pieceCount || 0);
+      const saveAs = String(body?.saveAs || "both");
+      const presetId = String(body?.presetId || "").trim();
+      const projectId = String(body?.projectId || "").trim();
+      const openInBuilder = Boolean(body?.openInBuilder);
+      const requiredMods = Array.isArray(body?.requiredMods)
+        ? body.requiredMods.map((s) => String(s || "").trim()).filter(Boolean)
+        : [];
+
+      invalidateCompanionPaksCache(appDataRoot);
+
+      let buildJson = undefined;
+      if (openInBuilder && (projectId || presetId)) {
+        try {
+          if (projectId) {
+            const pr = getProject(projectId, { appDataRoot });
+            buildJson = pr?.buildJson || pr?.document?.build || pr?.document || undefined;
+          } else if (presetId) {
+            const ps = loadPresetBuild(presetId, { appDataRoot, envPaths });
+            buildJson = ps?.buildJson || ps?.build || undefined;
+          }
+        } catch {}
+      }
+
+      let syncResult = null;
+      if (body?.autoSyncMissingPaks && requiredMods.length && typeof onSyncPaks === "function") {
+        syncResult = await onSyncPaks({ modNames: requiredMods, autoDiscoverMissing: true }).catch(() => null);
+      }
+
+      onLibraryChanged?.({
+        reason,
+        id: String(body?.id || presetId || projectId || ""),
+        favorite: typeof body?.favorite === "boolean" ? body.favorite : undefined,
+        name,
+        pieceCount,
+        isModded: requiredMods.length > 0,
+        requiredMods,
+        saveAs,
+        savedPreset: presetId ? { id: presetId, name } : null,
+        savedProject: projectId ? { id: projectId, name } : null,
+        syncResult,
+        openInBuilder,
+        buildJson,
+      });
+
+      send(200, { ok: true, notified: true, reason, openInBuilder: Boolean(openInBuilder && buildJson) });
+      return true;
+    }
+
+    // 10. POST /api/companion/v1/buildings/delete-ghosts
     if (req.method === "POST" && route === "/buildings/delete-ghosts") {
       const result = await sendDeleteGhostsCommand(appDataRoot, { bridgeUrl });
       send(200, { ok: true, ...result });

@@ -3,7 +3,7 @@
   "id": "RSDWBuilderBridge",
   "name": "RSDW Base Builder",
   "author": "RSDW Base Builder Community",
-  "version": "2.9.2",
+  "version": "3.0.4",
   "blurb": "Load & summon prefabs, export live buildings, monitor bridge health, and sync loaded game paks with RSDW Base Builder.",
   "description": "In-game Settings Menu companion app powered by RSDWBuilderBridge. Includes live bridge lights to both the game and the RSDW Base Builder desktop program, server authority/admin PIN enforcement, searchable prefab gallery with thumbnails and authors, building export, and loaded-vs-cached pak synchronization.",
   "runsOn": "host",

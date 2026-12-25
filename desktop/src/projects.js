@@ -1,7 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { ensureAppDataDirs, readJsonSafe, writeJsonAtomic } = require("./appdata");
-const { normalizeRequiredMods } = require("./presets");
+const { normalizeRequiredMods, loadFavoriteIds } = require("./presets");
 
 function sanitizeProjectId(value) {
   const cleaned = String(value || "")
@@ -112,6 +112,7 @@ function listProjects({ appDataRoot = "" } = {}) {
   const dir = paths.projectsDir;
   if (!fs.existsSync(dir)) return [];
 
+  const favoriteIds = loadFavoriteIds(appDataRoot);
   const out = [];
   const seenIds = new Set();
 
@@ -130,6 +131,8 @@ function listProjects({ appDataRoot = "" } = {}) {
         out.push({
           ...meta,
           id,
+          favorite: favoriteIds.has(id) || Boolean(meta.favorite),
+          downloaded: Boolean(meta.downloaded),
           cover_file: coverFile,
           cover_url: coverFile ? `${projectCoverUrl(id, coverFile)}?t=${Date.parse(meta.updated_at_utc || "") || 0}` : "",
           loose_file: false,
@@ -140,7 +143,11 @@ function listProjects({ appDataRoot = "" } = {}) {
       const baseSlug = loose ? loose.id.replace(/^file__/, "") : "";
       if (loose && !seenIds.has(loose.id) && !seenIds.has(baseSlug)) {
         seenIds.add(loose.id);
-        out.push(loose);
+        out.push({
+          ...loose,
+          favorite: favoriteIds.has(loose.id),
+          downloaded: false,
+        });
       }
     }
   }

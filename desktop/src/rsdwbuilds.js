@@ -2,7 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const AdmZip = require("adm-zip");
 const { ensureAppDataDirs, loadConfig, readJsonSafe, writeJsonAtomic } = require("./appdata");
-const { normalizeRequiredMods } = require("./presets");
+const { normalizeRequiredMods, listPresets, savePreset } = require("./presets");
 const { getSavedKitNexusLinks } = require("./nexus");
 const { getSavedKitCurseForgeLinks } = require("./curseforge");
 
@@ -500,6 +500,92 @@ function packageRsdwBuildsSubmission({
   };
 }
 
+async function fetchImageDataUrlSafe(url, fetchImpl = globalThis.fetch, timeoutMs = 8000) {
+  if (!url || !/^https?:\/\//i.test(url)) return "";
+  try {
+    const res = await fetchImpl(url, {
+      headers: { "User-Agent": "RSDWBaseBuilder/1.0 (+https://github.com/gh0sted5456-us/RSDWBaseBuilder)" },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return "";
+    const ct = String(res.headers.get("content-type") || "").toLowerCase();
+    const arr = new Uint8Array(await res.arrayBuffer());
+    if (!arr.length || arr.length > 8 * 1024 * 1024) return "";
+    const mime = ct.includes("png")
+      ? "image/png"
+      : ct.includes("webp")
+        ? "image/webp"
+        : ct.includes("svg")
+          ? "image/svg+xml"
+          : "image/jpeg";
+    return `data:${mime};base64,${Buffer.from(arr).toString("base64")}`;
+  } catch {
+    return "";
+  }
+}
+
+async function downloadRsdwBuildToLibrary(
+  entry = {},
+  { envPaths = {}, appDataRoot = "", fetchImpl = globalThis.fetch } = {}
+) {
+  const dataset = entry?.dataset === "builds" ? "builds" : "prefabs";
+  const slug = String(entry?.slug || "").trim();
+  const downloadUrl = String(entry?.downloadUrl || entry?.download_url || "").trim();
+  const sourceId = String(entry?.id || (slug ? `rsdwbuilds:${dataset}:${slug}` : "")).trim();
+  if (!slug && !downloadUrl) {
+    throw new Error("Missing build slug or download URL.");
+  }
+
+  // Check if already downloaded into local library
+  const existing = listPresets({ envPaths, appDataRoot }).find(
+    (p) => !p.bundled && sourceId && p.source_id === sourceId
+  );
+
+  const loaded = await loadRsdwBuildBlueprint({
+    dataset,
+    slug,
+    downloadUrl,
+    appDataRoot,
+    fetchImpl,
+  });
+  const buildJson = loaded?.buildJson;
+  if (!buildJson || !Array.isArray(buildJson.pieces) || !buildJson.pieces.length) {
+    throw new Error("Downloaded blueprint contains no building pieces.");
+  }
+
+  const coverUrl = String(entry?.cover_url || entry?.coverUrl || "").trim();
+  const imageDataUrl = coverUrl ? await fetchImageDataUrlSafe(coverUrl, fetchImpl) : "";
+
+  const tags = Array.isArray(entry?.tags) ? [...entry.tags] : [];
+  if (!tags.some((t) => /^downloaded$/i.test(t))) tags.push("Downloaded");
+
+  const preset = savePreset(
+    {
+      id: existing?.id || "",
+      name: String(entry?.name || buildJson.name || slug || "Downloaded Prefab").trim(),
+      description: String(entry?.description || `Downloaded from RSDWBuilds.com (${dataset})`).trim(),
+      author: String(entry?.author || "RSDWBuilds Community").trim(),
+      version: "1.0.0",
+      tags,
+      buildJson,
+      imageDataUrl,
+      requiredMods: Array.isArray(entry?.required_mods) ? entry.required_mods : buildJson.required_mods || [],
+      downloaded: true,
+      sourceOrigin: "rsdwbuilds",
+      sourceId,
+      sourceUrl: String(entry?.page_url || entry?.pageUrl || "").trim(),
+    },
+    { envPaths, appDataRoot }
+  );
+
+  return {
+    ok: true,
+    preset,
+    alreadyDownloaded: Boolean(existing),
+    pieceCount: buildJson.pieces.length,
+  };
+}
+
 module.exports = {
   RSDWBUILDS_BASE,
   RSDWBUILDS_BUILDS_URL,
@@ -508,6 +594,7 @@ module.exports = {
   slugifyRsdw,
   listRsdwBuildsCatalog,
   loadRsdwBuildBlueprint,
+  downloadRsdwBuildToLibrary,
   collectModdedPieceBreakdown,
   formatSubmissionModListText,
   packageRsdwBuildsSubmission,

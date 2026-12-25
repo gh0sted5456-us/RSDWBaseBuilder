@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>RSDW Base Builder — Settings Menu Companion</title>
+  <link rel="icon" type="image/png" href="/app/icon.png" />
   <style>
     :root {
       --bg: #0e1219;
@@ -53,17 +54,21 @@
       min-width: 0;
     }
     .brand__badge {
-      width: 28px;
-      height: 28px;
+      width: 30px;
+      height: 30px;
       border-radius: 7px;
       background: linear-gradient(135deg, #283347, #141a24);
       border: 1px solid var(--border-strong);
       display: grid;
       place-items: center;
-      color: var(--gold);
-      font-weight: 800;
-      font-size: 12px;
+      overflow: hidden;
       flex-shrink: 0;
+    }
+    .brand__badge img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
     }
     .brand__title { font-weight: 700; font-size: 14px; line-height: 1.15; }
     .brand__sub { font-size: 11px; color: var(--muted); }
@@ -114,6 +119,7 @@
     .tabs {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 6px;
       padding: 8px 14px;
       background: rgba(21, 27, 36, 0.82);
@@ -453,6 +459,29 @@
       background: rgba(12, 16, 23, 0.82);
       backdrop-filter: blur(6px);
     }
+    .pcard__fav {
+      position: absolute;
+      top: 7px;
+      right: 7px;
+      width: 26px;
+      height: 26px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(12, 16, 23, 0.78);
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      padding: 0;
+    }
+    .pcard__fav:hover { border-color: var(--border-strong); color: var(--gold); }
+    .pcard__fav.is-fav {
+      border-color: rgba(230, 194, 120, 0.65);
+      background: rgba(230, 194, 120, 0.2);
+      color: #fde68a;
+    }
     .pcard__body {
       padding: 9px 11px 8px;
       flex: 1;
@@ -541,17 +570,17 @@
   <div class="shell">
     <header class="topbar">
       <div class="brand">
-        <div class="brand__badge">RB</div>
+        <div class="brand__badge"><img src="/app/icon.png" alt="RSDW Base Builder" onerror="this.remove();this.parentNode.textContent='RB';" /></div>
         <div>
           <div class="brand__title">RSDW Base Builder</div>
-          <div class="brand__sub">In-Game Companion · Real-Time Sync</div>
+          <div class="brand__sub">In-Game Companion · Local-First Library</div>
         </div>
       </div>
       <div class="lights">
         <span id="light-auth" class="light" title="Settings Menu server authority &amp; admin status"><i></i><span id="light-auth-txt">Authority…</span></span>
         <span id="light-game" class="light" title="In-game UE4SS RSDWBuilderBridge status"><i></i><span id="light-game-txt">Bridge…</span></span>
-        <span id="light-app" class="light" title="Connection to RSDW Base Builder desktop program"><i></i><span id="light-app-txt">Builder App…</span></span>
-        <button id="btn-refresh" class="btn" type="button" title="Refresh status &amp; library">Refresh</button>
+        <span id="light-app" class="light is-ok" title="Local shared AppData library is active; flips to App Live automatically when RSDW Base Builder desktop app is open."><i></i><span id="light-app-txt">Local Library</span></span>
+        <button id="btn-refresh" class="btn" type="button" title="Reload local library instantly">Refresh</button>
         <button id="btn-close" class="btn" type="button" title="Return to Settings Menu (Esc)">Close</button>
       </div>
     </header>
@@ -569,6 +598,7 @@
         <span id="badge-paks" class="tab-badge" hidden>0</span>
       </button>
       <div class="tabs__spacer"></div>
+      <button id="btn-clear-props" class="btn btn--danger" type="button" title="Remove all bridge-spawned decorative item props &amp; scaled actors">Clear Props</button>
       <button id="btn-del-ghosts" class="btn btn--danger" type="button" title="Remove all active ghost previews in world">Delete Ghosts</button>
       <button id="btn-cancel-spawn" class="btn" type="button" title="Cancel an active prefab summon">Cancel Summon</button>
     </nav>
@@ -608,6 +638,8 @@
             <input id="prefab-search" type="search" placeholder="Search presets, projects, authors, mods…" style="flex:1;min-width:190px;" />
             <div class="chips" id="prefab-filters">
               <button class="chip is-active" type="button" data-filter="all">All</button>
+              <button class="chip" type="button" data-filter="favorites">&#9733; Favorites</button>
+              <button class="chip" type="button" data-filter="downloaded">&#8595; Downloaded</button>
               <button class="chip" type="button" data-filter="presets">Presets</button>
               <button class="chip" type="button" data-filter="projects">Projects</button>
               <button class="chip" type="button" data-filter="modded">Modded</button>
@@ -639,7 +671,10 @@
                 </select>
               </label>
             </div>
-            <span id="prefab-count" style="font-size:11.5px;color:var(--muted);">Loading…</span>
+            <div class="row">
+              <span id="prefab-count" style="font-size:11.5px;color:var(--muted);">Loading…</span>
+              <button id="btn-clear-props-inline" class="btn btn--danger" type="button" title="Remove all bridge-spawned decorative item props &amp; scaled actors">Clear Props</button>
+            </div>
           </div>
         </div>
 
@@ -805,6 +840,9 @@
       ["prefabs", "export", "paks"].forEach((t) => {
         document.getElementById("tab-" + t).hidden = t !== nextTab;
       });
+      if (nextTab === "paks") {
+        refreshDesktopAppBackground(false, true);
+      }
     }
 
     function setExportScope(scope) {
@@ -876,10 +914,10 @@
 
       if (state.gameHealth?.in_world) {
         gLight.className = "light is-ok";
-        gTxt.textContent = "In-World v" + (state.gameHealth.bridge_version || "2.9.1");
+        gTxt.textContent = "In-World v" + (state.gameHealth.bridge_version || "3.0.0");
       } else if (state.gameHealth?.ok) {
         gLight.className = "light is-warn";
-        gTxt.textContent = "In-Menu v" + (state.gameHealth.bridge_version || "2.9.1");
+        gTxt.textContent = "In-Menu v" + (state.gameHealth.bridge_version || "3.0.0");
       } else {
         gLight.className = "light is-off";
         gTxt.textContent = "Bridge Offline";
@@ -887,26 +925,29 @@
 
       if (state.appOnline && state.appHealth?.ok) {
         aLight.className = "light is-ok";
-        aTxt.textContent = "Builder App Linked";
+        aTxt.textContent = "App Live";
+        aLight.title = "RSDW Base Builder desktop program is running — real-time sync & pak pulls active.";
       } else {
-        aLight.className = "light is-off";
-        aTxt.textContent = "Builder App Offline";
+        aLight.className = "light";
+        aTxt.textContent = "Local Only";
+        aLight.title = "Loading directly from your shared Builder AppData folder (~1ms). When you open the desktop app, this switches to App Live automatically.";
       }
 
-      const canExportNow = Boolean(state.appOnline && state.gameHealth?.in_world);
+      const canExportNow = Boolean(state.gameHealth?.in_world);
       document.getElementById("btn-quick-export-here").disabled = !canExportNow;
       document.getElementById("btn-export-build").disabled = !canExportNow;
       document.getElementById("btn-scan-count").disabled = !canExportNow;
     }
 
-    async function summonPrefabById(id, ghost, triggerBtn = null) {
+    async function summonPrefabById(id, ghost, triggerBtn = null, kind = "") {
       if (triggerBtn) triggerBtn.disabled = true;
       try {
         const distM = Number(document.getElementById("spawn-dist-m").value || 4.5);
-        const res = await apiJson("/companion-api/prefabs/import", {
+        const res = await apiJson("/local/prefabs/summon", {
           method: "POST",
           body: JSON.stringify({
             id,
+            kind,
             ghost,
             mode: document.getElementById("spawn-mode").value,
             forwardCm: Math.round(distM * 100),
@@ -914,7 +955,7 @@
             allowPartial: true,
           }),
         });
-        const msg = (ghost ? "Summoning ghost: " : "Summoning prefab: ") + res.name + " (" + res.pieceCount + " pcs)";
+        const msg = (ghost ? "Summoning ghost: " : "Summoning prefab: ") + res.name + " (" + res.pieceCount + " objects)";
         showBanner(msg, "ok");
         smNotice(msg);
       } catch (err) {
@@ -932,13 +973,9 @@
 
       badgeEl.textContent = String((state.prefabs || []).length);
 
-      if (!state.appOnline) {
-        countEl.textContent = "Builder app offline";
-        list.innerHTML = `<div class="empty">Launch <strong>RSDW Base Builder</strong> on your PC to browse, export, and summon builds. The Builder App light above will turn green automatically.</div>`;
-        return;
-      }
-
       const items = (state.prefabs || []).filter((it) => {
+        if (state.prefabFilter === "favorites" && !it.favorite) return false;
+        if (state.prefabFilter === "downloaded" && !it.downloaded) return false;
         if (state.prefabFilter === "presets" && it.kind !== "preset") return false;
         if (state.prefabFilter === "projects" && it.kind !== "project") return false;
         if (state.prefabFilter === "modded" && !it.isModded) return false;
@@ -954,7 +991,7 @@
 
       countEl.textContent = items.length + " build" + (items.length === 1 ? "" : "s");
       if (!items.length) {
-        list.innerHTML = `<div class="empty">No matching presets or projects found.</div>`;
+        list.innerHTML = `<div class="empty">No matching presets or projects found in shared Builder AppData folder. Click <strong>Refresh</strong> after adding builds in RSDW Base Builder.</div>`;
         return;
       }
 
@@ -963,7 +1000,9 @@
       const summonTitle = summonBlocked ? (auth.reason || "Server admin / host authority required") : "";
 
       list.innerHTML = items.map((it) => {
-        const imgSrc = it.previewUrl ? ("/companion-asset" + (it.previewUrl.startsWith("/") ? it.previewUrl : "/" + it.previewUrl)) : "";
+        const imgSrc = it.previewUrl
+          ? (it.previewUrl.startsWith("/local-asset/") ? it.previewUrl : ("/companion-asset" + (it.previewUrl.startsWith("/") ? it.previewUrl : "/" + it.previewUrl)))
+          : "";
         const authorLabel = it.author ? ("by " + it.author) : "Local Builder";
         return `
         <article class="pcard">
@@ -975,8 +1014,13 @@
             }
             <div class="pcard__badges">
               <span class="tag ${it.isModded ? "tag--warn" : "tag--ok"}">${it.isModded ? "Modded" : "Vanilla"}</span>
-              <span class="tag ${it.kind === "project" ? "tag--info" : ""}">${it.kind === "project" ? "Project" : it.source === "bundled" ? "Starter" : "Preset"}</span>
+              ${
+                it.downloaded
+                  ? `<span class="tag tag--info">Downloaded</span>`
+                  : `<span class="tag ${it.kind === "project" ? "tag--info" : ""}">${it.kind === "project" ? "Project" : it.source === "bundled" ? "Starter" : "Preset"}</span>`
+              }
             </div>
+            <button class="pcard__fav ${it.favorite ? "is-fav" : ""}" type="button" data-fav-id="${esc(it.id)}" title="${it.favorite ? "Remove from Favorites" : "Add to Favorites"}">${it.favorite ? "&#9733;" : "&#9734;"}</button>
           </div>
           <div class="pcard__body">
             <div class="pcard__title">${esc(it.name)}</div>
@@ -987,15 +1031,36 @@
           <div class="pcard__foot">
             <span class="pcard__pieces">${Number(it.pieceCount || 0).toLocaleString()} pcs</span>
             <div class="row">
-              <button class="btn btn--primary" type="button" data-summon="${esc(it.id)}" data-ghost="0" ${summonBlocked ? "disabled" : ""} title="${esc(summonTitle)}">Summon</button>
-              <button class="btn" type="button" data-summon="${esc(it.id)}" data-ghost="1" ${summonBlocked ? "disabled" : ""} title="${esc(summonTitle)}">Ghost</button>
+              <button class="btn btn--primary" type="button" data-summon="${esc(it.id)}" data-kind="${esc(it.kind)}" data-ghost="0" ${summonBlocked ? "disabled" : ""} title="${esc(summonTitle)}">Summon</button>
+              <button class="btn" type="button" data-summon="${esc(it.id)}" data-kind="${esc(it.kind)}" data-ghost="1" ${summonBlocked ? "disabled" : ""} title="${esc(summonTitle)}">Ghost</button>
             </div>
           </div>
         </article>`;
       }).join("");
 
       list.querySelectorAll("[data-summon]").forEach((btn) => {
-        btn.addEventListener("click", () => summonPrefabById(btn.dataset.summon, btn.dataset.ghost === "1", btn));
+        btn.addEventListener("click", () => summonPrefabById(btn.dataset.summon, btn.dataset.ghost === "1", btn, btn.dataset.kind || ""));
+      });
+      list.querySelectorAll("[data-fav-id]").forEach((btn) => {
+        btn.addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          const id = btn.dataset.favId;
+          const item = (state.prefabs || []).find((x) => x.id === id);
+          if (!item) return;
+          const nextFav = !item.favorite;
+          item.favorite = nextFav;
+          renderPrefabs();
+          try {
+            await apiJson("/local/prefabs/favorite", {
+              method: "POST",
+              body: JSON.stringify({ id, favorite: nextFav }),
+            });
+          } catch (err) {
+            item.favorite = !nextFav;
+            renderPrefabs();
+            showBanner(err.message || String(err), "err");
+          }
+        });
       });
     }
 
@@ -1125,10 +1190,6 @@
     }
 
     async function performExport({ name = "", scope = "connected", radiusM = 25, saveAs = "both", openInBuilder = false, autoSyncMissingPaks = true, triggerBtn = null } = {}) {
-      if (!state.appOnline) {
-        showBanner("Launch RSDW Base Builder on your PC to save exported buildings.", "err");
-        return;
-      }
       if (!state.gameHealth?.in_world) {
         showBanner("Load into a world and stand near a building before exporting.", "err");
         return;
@@ -1138,13 +1199,13 @@
       const radiusCm = scope === "world" ? 0 : Math.round(Number(radiusM || 25) * 100);
       showBanner(
         scope === "connected"
-          ? "Capturing the building you're standing in and syncing to Builder…"
+          ? "Capturing the building you're standing in and saving to shared Builder folder…"
           : scope === "radius"
-            ? `Capturing buildings within ${radiusM}m and syncing to Builder…`
-            : "Capturing all loaded buildings and syncing to Builder…"
+            ? `Capturing buildings within ${radiusM}m and saving to shared Builder folder…`
+            : "Capturing all loaded buildings and saving to shared Builder folder…"
       );
       try {
-        const res = await apiJson("/companion-api/buildings/export", {
+        const res = await apiJson("/local/buildings/export", {
           method: "POST",
           body: JSON.stringify({
             name: String(name || "").trim(),
@@ -1179,40 +1240,73 @@
       }
     }
 
-    let refreshInFlight = false;
-    async function refreshAll(force = false) {
-      if (refreshInFlight) return;
-      refreshInFlight = true;
-      try {
-        try { state.gameHealth = await apiJson("/health"); } catch { state.gameHealth = null; }
-        updateLights();
-        try {
-          state.appHealth = await apiJson("/companion-api/health?skipBridge=1" + (force ? "&force=1" : ""));
-          state.appOnline = Boolean(state.appHealth?.ok);
-        } catch {
-          state.appHealth = null;
-          state.appOnline = false;
-        }
-        updateLights();
+    // Local-first, non-blocking loading architecture:
+    // 1. Local AppData library renders immediately (~1-2ms, zero game-thread or desktop-app wait!).
+    // 2. Game health updates in parallel without ever delaying the prefab gallery.
+    // 3. Desktop App status is strictly a quiet background check (shows "App Live" when open;
+    //    pak diff only runs when the user visits the Health & Paks tab!).
+    let localInFlight = false;
+    let healthInFlight = false;
+    let appBgInFlight = false;
 
-        if (state.appOnline) {
-          const [pf, pd] = await Promise.all([
-            apiJson("/companion-api/prefabs").catch(() => null),
-            apiJson("/companion-api/paks/diff?skipBridge=1" + (force ? "&force=1" : "")).catch(() => null),
-          ]);
-          state.prefabs = pf?.items || [];
-          state.paksDiff = pd;
-        } else {
-          state.prefabs = [];
-          state.paksDiff = null;
+    async function refreshLocalLibrary() {
+      if (localInFlight) return;
+      localInFlight = true;
+      try {
+        const pf = await apiJson("/local/prefabs").catch(() => null);
+        if (pf?.items) {
+          state.prefabs = pf.items;
+          renderPrefabs();
+          renderRecentExports();
         }
-        renderPrefabs();
-        renderRecentExports();
-        renderPaksAndHealth();
       } finally {
-        refreshInFlight = false;
+        localInFlight = false;
       }
     }
+
+    async function refreshGameHealth() {
+      if (healthInFlight) return;
+      healthInFlight = true;
+      try {
+        const gh = await apiJson("/health").catch(() => null);
+        state.gameHealth = gh;
+        updateLights();
+        renderPrefabs();
+        renderRecentExports();
+        if (state.tab === "paks") renderPaksAndHealth();
+      } finally {
+        healthInFlight = false;
+      }
+    }
+
+    async function refreshDesktopAppBackground(force = false, loadPaksDiff = false) {
+      if (appBgInFlight) return;
+      appBgInFlight = true;
+      try {
+        const ah = await apiJson("/companion-api/health?skipBridge=1" + (force ? "&force=1" : "")).catch(() => null);
+        state.appHealth = ah;
+        state.appOnline = Boolean(ah?.ok);
+        updateLights();
+        if (state.appOnline && (loadPaksDiff || state.tab === "paks")) {
+          state.paksDiff = await apiJson("/companion-api/paks/diff?skipBridge=1" + (force ? "&force=1" : "")).catch(() => null);
+        } else if (!state.appOnline) {
+          state.paksDiff = null;
+        }
+        if (state.tab === "paks") renderPaksAndHealth();
+      } finally {
+        appBgInFlight = false;
+      }
+    }
+
+    function refreshAll(force = false) {
+      // Fire local library FIRST (instant ~1-2ms), with game health & desktop app strictly non-blocking in background!
+      refreshLocalLibrary();
+      refreshGameHealth();
+      refreshDesktopAppBackground(force, state.tab === "paks");
+    }
+
+    // Warm local library immediately on page load (~1-2ms pure disk read, 0 game-thread cost!)
+    refreshLocalLibrary();
 
     // Tabs
     document.querySelectorAll("[data-tab]").forEach((btn) => {
@@ -1279,7 +1373,7 @@
       try {
         const mode = state.exportScope === "connected" ? "connected" : "radius";
         const radiusCm = state.exportScope === "world" ? 0 : Math.round(state.exportRadiusM * 100);
-        const res = await apiJson("/companion-api/buildings/scan", {
+        const res = await apiJson("/local/buildings/scan", {
           method: "POST",
           body: JSON.stringify({ mode, radiusCm }),
         });
@@ -1343,6 +1437,17 @@
         btn.disabled = false;
       }
     });
+
+    async function handleClearPropsClick() {
+      try {
+        const res = await apiJson("/clear-props", { method: "POST", body: "{}" });
+        const msg = `Removed ${res.deleted || 0} decorative prop(s) / actor(s).`;
+        showBanner(msg, "ok");
+        smNotice(msg);
+      } catch (err) { showBanner(err.message || String(err), "err"); }
+    }
+    document.getElementById("btn-clear-props").addEventListener("click", handleClearPropsClick);
+    document.getElementById("btn-clear-props-inline")?.addEventListener("click", handleClearPropsClick);
 
     document.getElementById("btn-del-ghosts").addEventListener("click", async () => {
       try {

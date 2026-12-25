@@ -837,6 +837,9 @@ function createOfflineServer({
     cachedCatalog = { sig: "", body: "", etag: "" };
   }
 
+  server.keepAliveTimeout = 15000;
+  server.headersTimeout = 16000;
+
   return {
     server,
     start,

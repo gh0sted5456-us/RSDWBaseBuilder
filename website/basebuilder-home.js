@@ -23,12 +23,14 @@ export function initHomeHub({
   const ACTIVE_PROJECT_KEY = "rsdw.desktop.activeProjectId.v1";
   let presets = [];
   let projects = [];
+  let favoriteIds = new Set();
+  let downloadingIds = new Set();
   let activeProjectId = "";
   try {
     activeProjectId = window.localStorage.getItem(ACTIVE_PROJECT_KEY) || "";
   } catch {}
   let rsdwCatalog = { builds: [], prefabs: [], loaded: false, loading: false, source: "" };
-  let filterMode = "all"; // projects | all | user | bundled | rsdw_builds | rsdw_prefabs | nexus_buildings
+  let filterMode = "all"; // projects | favorites | downloaded | all | user | bundled | rsdw_builds | rsdw_prefabs | nexus_buildings
   let modFilter = "all"; // all | modded | vanilla
   let pageLimit = 24;
   let searchText = "";
@@ -141,6 +143,12 @@ export function initHomeHub({
   });
 
   async function loadPresetsList() {
+    if (typeof api.listFavorites === "function") {
+      try {
+        const favs = (await api.listFavorites()) || [];
+        favoriteIds = new Set(favs.map((s) => String(s || "").trim()).filter(Boolean));
+      } catch {}
+    }
     if (typeof api.listProjects === "function") {
       try {
         projects = (await api.listProjects()) || [];
@@ -355,6 +363,7 @@ export function initHomeHub({
           ? `<img src="${escapeHtml(p.cover_url)}" alt="${escapeHtml(p.name)}" loading="lazy" decoding="async" />`
           : `<div class="rsdw-preset-card__placeholder"><span>${escapeHtml((p.name || "PR").slice(0, 2).toUpperCase())}</span></div>`;
         const updatedLabel = formatProjectTime(p.updated_at_utc);
+        const isFav = favoriteIds.has(p.id) || Boolean(p.favorite);
         return `
           <article class="rsdw-preset-card rsdw-project-card ${isActive ? "is-active-project" : ""}" data-project-id="${escapeHtml(p.id)}">
             <div class="rsdw-preset-card__media">
@@ -364,6 +373,7 @@ export function initHomeHub({
                 ${p.mode === "world" ? `<span class="rsdw-source-tag rsdw-source-tag--base">World</span>` : ""}
                 ${p.is_modded ? `<span class="rsdw-source-tag rsdw-source-tag--paks">Modded</span>` : `<span class="rsdw-source-tag rsdw-source-tag--base">Vanilla</span>`}
               </div>
+              <button type="button" class="rsdw-fav-btn ${isFav ? "is-fav" : ""}" data-toggle-fav="${escapeHtml(p.id)}" title="${isFav ? "Remove from Favorites" : "Add to Favorites"}" aria-label="Toggle favorite">${isFav ? "&#9733;" : "&#9734;"}</button>
               <span class="rsdw-preset-card__count">${pcs.toLocaleString()} pc${pcs === 1 ? "" : "s"}</span>
             </div>
             <div class="rsdw-preset-card__body">
@@ -416,10 +426,16 @@ export function initHomeHub({
     });
   }
 
+  function isItemFavorite(item) {
+    return Boolean(item && (favoriteIds.has(item.id) || item.favorite));
+  }
+
   function filteredPresets() {
     const q = searchText.trim().toLowerCase();
     const allItems = combinedCatalogItems();
     return allItems.filter((p) => {
+      if (filterMode === "favorites" && !isItemFavorite(p)) return false;
+      if (filterMode === "downloaded" && !p.downloaded) return false;
       if (filterMode === "user" && p.bundled) return false;
       if (filterMode === "bundled" && !p.bundled) return false;
       if (filterMode === "rsdw_builds" && !(p.source === "rsdwbuilds" && p.dataset === "builds")) return false;
@@ -495,6 +511,11 @@ export function initHomeHub({
     const visible = visibleAll.slice(0, pageLimit);
     const hasMoreCards = visibleAll.length > visible.length;
     const userCount = presets.filter((p) => !p.bundled).length;
+    const downloadedCount = presets.filter((p) => p.downloaded).length;
+    const favoriteProjects = visibleProjects.filter((p) => isItemFavorite(p));
+    const favoritesTotalCount =
+      projects.filter((p) => isItemFavorite(p)).length + allCombined.filter((p) => isItemFavorite(p)).length;
+    const downloadedSourceIds = new Set(presets.filter((p) => p.source_id).map((p) => p.source_id));
     const bundledCount = allCombined.filter((p) => p.bundled).length;
     const rsdwBuildsCount = (rsdwCatalog.builds || []).length;
     const rsdwPrefabsCount = (rsdwCatalog.prefabs || []).length;
@@ -561,6 +582,9 @@ export function initHomeHub({
       ? visible
           .map((p) => {
             const isRsdw = p.source === "rsdwbuilds";
+            const isFav = isItemFavorite(p);
+            const isAlreadyDownloaded = isRsdw && downloadedSourceIds.has(p.id);
+            const isDownloadingNow = isRsdw && downloadingIds.has(p.id);
             const totalPcs = p.stats?.total_pieces || 0;
             const coverHtml = p.cover_url
               ? `<img src="${escapeHtml(p.cover_url)}" alt="${escapeHtml(p.name)}" loading="lazy" decoding="async" />`
@@ -578,10 +602,13 @@ export function initHomeHub({
                     ${
                       isRsdw
                         ? `<span class="rsdw-source-tag rsdw-source-tag--runeschema">RSDWBuilds &bull; ${p.dataset === "prefabs" ? "Prefab" : "Build"}</span>`
-                        : `<span class="rsdw-source-tag ${p.bundled ? "rsdw-source-tag--base" : "rsdw-source-tag--runeschema"}">${p.bundled ? "Prepackaged" : "Saved"}</span>`
+                        : p.downloaded
+                          ? `<span class="rsdw-source-tag rsdw-source-tag--downloaded">Downloaded</span>`
+                          : `<span class="rsdw-source-tag ${p.bundled ? "rsdw-source-tag--base" : "rsdw-source-tag--runeschema"}">${p.bundled ? "Prepackaged" : "Saved"}</span>`
                     }
                     ${p.is_modded ? `<span class="rsdw-source-tag rsdw-source-tag--paks">Modded</span>` : `<span class="rsdw-source-tag rsdw-source-tag--base">Vanilla</span>`}
                   </div>
+                  <button type="button" class="rsdw-fav-btn ${isFav ? "is-fav" : ""}" data-toggle-fav="${escapeHtml(p.id)}" title="${isFav ? "Remove from Favorites" : "Add to Favorites"}" aria-label="Toggle favorite">${isFav ? "&#9733;" : "&#9734;"}</button>
                   ${totalPcs ? `<span class="rsdw-preset-card__count">${totalPcs.toLocaleString()} pc${totalPcs === 1 ? "" : "s"}</span>` : ""}
                 </div>
                 <div class="rsdw-preset-card__body">
@@ -596,12 +623,17 @@ export function initHomeHub({
                 <footer class="rsdw-preset-card__actions">
                   <div class="rsdw-preset-card__actions-left">
                     <button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--primary" data-preset-open="${escapeHtml(p.id)}">Open</button>
-                    <button type="button" class="rsdw-btn rsdw-btn--sm" data-preset-push="${escapeHtml(p.id)}">Push to Game</button>
+                    ${
+                      isRsdw
+                        ? `<button type="button" class="rsdw-btn rsdw-btn--sm ${isAlreadyDownloaded ? "rsdw-btn--success" : "rsdw-btn--info"}" data-rsdw-download="${escapeHtml(p.id)}" ${isDownloadingNow ? "disabled" : ""} title="Download into your local Downloaded list so it shows up offline and in the in-game F6 Companion">${isDownloadingNow ? "Saving…" : isAlreadyDownloaded ? "&#10003; In My List" : "&#8595; Add to List"}</button>`
+                        : `<button type="button" class="rsdw-btn rsdw-btn--sm" data-preset-push="${escapeHtml(p.id)}">Push to Game</button>`
+                    }
                   </div>
                   <div class="rsdw-preset-card__actions-right">
                     ${
                       isRsdw
-                        ? `<button type="button" class="rsdw-btn rsdw-btn--sm" data-open-url="${escapeHtml(p.page_url || "https://rsdwbuilds.com/")}" title="View on RSDWBuilds.com">Web &#8599;</button>`
+                        ? `<button type="button" class="rsdw-btn rsdw-btn--sm" data-preset-push="${escapeHtml(p.id)}" title="Load into Builder and open Live Game Push">Push</button>
+                           <button type="button" class="rsdw-btn rsdw-btn--sm" data-open-url="${escapeHtml(p.page_url || "https://rsdwbuilds.com/")}" title="View on RSDWBuilds.com">Web &#8599;</button>`
                         : `<button type="button" class="rsdw-btn rsdw-btn--sm" data-preset-export="${escapeHtml(p.id)}" title="Export portable .rsdwpreset.zip">Export</button>
                            ${
                              !p.bundled
@@ -678,6 +710,8 @@ export function initHomeHub({
           <div class="rsdw-scanner-bar">
             <div class="rsdw-filter-chips">
               <button type="button" class="rsdw-chip ${filterMode === "projects" ? "is-active" : ""}" data-home-filter="projects">My Projects (${totalUserProjects})</button>
+              <button type="button" class="rsdw-chip ${filterMode === "favorites" ? "is-active" : ""}" data-home-filter="favorites">&#9733; Favorites (${favoritesTotalCount})</button>
+              <button type="button" class="rsdw-chip ${filterMode === "downloaded" ? "is-active" : ""}" data-home-filter="downloaded">&#8595; Downloaded (${downloadedCount})</button>
               <button type="button" class="rsdw-chip ${filterMode === "all" ? "is-active" : ""}" data-home-filter="all">All (${allCombined.length + projects.length})</button>
               <button type="button" class="rsdw-chip ${filterMode === "user" ? "is-active" : ""}" data-home-filter="user">My Presets (${userCount})</button>
               <button type="button" class="rsdw-chip ${filterMode === "bundled" ? "is-active" : ""}" data-home-filter="bundled">Prepackaged (${bundledCount})</button>
@@ -696,6 +730,7 @@ export function initHomeHub({
                      </select>`
               }
               <input id="home-search-input" class="rsdw-scanner-search" type="search" value="${escapeHtml(searchText)}" placeholder="${filterMode === "nexus_buildings" ? "Search Nexus building mods, authors..." : "Search projects, builds, prefabs, authors..."}" />
+              <button type="button" id="home-refresh-library" class="rsdw-btn rsdw-btn--sm" title="Reload Presets, Projects, Downloaded &amp; Favorites from shared AppData folder">&#8635; Refresh</button>
             </div>
           </div>
           ${filterMode === "nexus_buildings" ? "" : kitChipsHtml}
@@ -783,6 +818,36 @@ export function initHomeHub({
                   </div>
                   ${body}
                 `;
+              })()
+            : filterMode === "favorites"
+            ? (() => {
+                if (!favoriteProjects.length && !visibleAll.length) {
+                  return `<div class="rsdw-home-empty">
+                    <h3>No Favorites Yet</h3>
+                    <p class="rsdw-muted">Click the <strong>&#9733;</strong> star on any Project, Preset, or Downloaded Prefab to pin it here and in your in-game F6 Companion.</p>
+                  </div>`;
+                }
+                return `${
+                  favoriteProjects.length
+                    ? `<div class="rsdw-home-section-head"><h2>Favorite Projects <span>(${favoriteProjects.length})</span></h2></div>
+                       <div class="rsdw-preset-grid" style="margin-bottom:18px;">${renderProjectCardsHtml(favoriteProjects)}</div>`
+                    : ""
+                }${
+                  visibleAll.length
+                    ? `<div class="rsdw-home-section-head"><h2>Favorite Presets &amp; Prefabs <span>(${visibleAll.length})</span></h2></div>
+                       <div class="rsdw-preset-grid">${cardsHtml}</div>`
+                    : ""
+                }`;
+              })()
+            : filterMode === "downloaded"
+            ? (() => {
+                if (!visibleAll.length) {
+                  return `<div class="rsdw-home-empty">
+                    <h3>No Downloaded Prefabs Yet</h3>
+                    <p class="rsdw-muted">Click <strong>&#8595; Add to List</strong> on any community Build or Prefab (or import a <code>.rsdwpreset.zip</code> / <code>.json</code>) and it will appear here and in your in-game F6 Companion right away.</p>
+                  </div>`;
+                }
+                return `<div class="rsdw-preset-grid">${cardsHtml}</div>`;
               })()
             : filterMode === "projects"
             ? (() => {
@@ -1134,6 +1199,19 @@ export function initHomeHub({
         }
       });
     }
+    homeView.querySelector("#home-refresh-library")?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "Refreshing…";
+      try {
+        await loadPresetsList();
+        statusNotice = "Reloaded local Projects, Presets, Downloaded & Favorites from disk.";
+        renderHome();
+      } catch (err) {
+        statusError = err?.message || String(err);
+        renderHome();
+      }
+    });
     homeView.querySelector("#home-nb-refresh")?.addEventListener("click", () => loadHomeNexusBuildings({ force: true }));
     homeView.querySelector("#home-nb-sort")?.addEventListener("change", (e) => loadHomeNexusBuildings({ force: false, sort: e.target.value }));
     homeView.querySelector("#home-mod-filter")?.addEventListener("change", (e) => {
@@ -1160,6 +1238,52 @@ export function initHomeHub({
       linkBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         api.openExternalUrl?.(linkBtn.dataset.openUrl);
+      });
+    }
+
+    // Favorite star toggle (syncs to favorites.json & F6 Companion in real time)
+    for (const favBtn of homeView.querySelectorAll("[data-toggle-fav]")) {
+      favBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const id = favBtn.dataset.toggleFav;
+        if (!id || typeof api.toggleFavorite !== "function") return;
+        try {
+          const res = await api.toggleFavorite(id);
+          if (res?.favorite) favoriteIds.add(id);
+          else favoriteIds.delete(id);
+          for (const p of presets) if (p.id === id) p.favorite = Boolean(res?.favorite);
+          for (const pr of projects) if (pr.id === id) pr.favorite = Boolean(res?.favorite);
+          renderHome();
+        } catch (err) {
+          statusError = err?.message || String(err);
+          renderHome();
+        }
+      });
+    }
+
+    // Download community RSDWBuilds prefab/build into local Downloaded library (immediately visible in F6 Companion!)
+    for (const dlBtn of homeView.querySelectorAll("[data-rsdw-download]")) {
+      dlBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const id = dlBtn.dataset.rsdwDownload;
+        const rsdwItem = [...(rsdwCatalog.builds || []), ...(rsdwCatalog.prefabs || [])].find((x) => x.id === id);
+        if (!rsdwItem || typeof api.downloadRsdwBuildToLibrary !== "function") return;
+        statusError = "";
+        downloadingIds.add(id);
+        renderHome();
+        try {
+          const res = await api.downloadRsdwBuildToLibrary(rsdwItem);
+          downloadingIds.delete(id);
+          statusNotice = res.alreadyDownloaded
+            ? `Updated "${res.preset?.name || rsdwItem.name}" (${res.pieceCount} pcs) in Downloaded — ready in F6 Companion!`
+            : `Downloaded "${res.preset?.name || rsdwItem.name}" (${res.pieceCount} pcs) to your Downloaded list — now live in F6 Companion!`;
+          bridge.showNotice?.(statusNotice);
+          await loadPresetsList();
+        } catch (err) {
+          downloadingIds.delete(id);
+          statusError = err?.message || String(err);
+          renderHome();
+        }
       });
     }
 

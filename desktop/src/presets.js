@@ -8,6 +8,49 @@ const { extractUeModRoot } = require("./game-bridge");
 
 const PRESET_SCHEMA = "RSDWBaseBuilder.Preset.v1";
 
+function getFavoritesFilePath(appDataRoot = "") {
+  const paths = ensureAppDataDirs(appDataRoot);
+  return path.join(paths.root, "favorites.json");
+}
+
+const favoritesCache = new Map(); // filePath -> { mtimeMs, size, set }
+
+function loadFavoriteIds(appDataRoot = "") {
+  const filePath = getFavoritesFilePath(appDataRoot);
+  try {
+    const st = fs.statSync(filePath);
+    const hit = favoritesCache.get(filePath);
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+      return new Set(hit.set);
+    }
+    const data = readJsonSafe(filePath, null);
+    const list = Array.isArray(data?.ids) ? data.ids : Array.isArray(data) ? data : [];
+    const set = new Set(list.map((s) => String(s || "").trim()).filter(Boolean));
+    favoritesCache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, set });
+    return new Set(set);
+  } catch {
+    return new Set();
+  }
+}
+
+function toggleFavoriteId(itemId, forceValue = undefined, { appDataRoot = "" } = {}) {
+  const cleanId = String(itemId || "").trim();
+  if (!cleanId) throw new Error("Item ID is required to toggle favorite.");
+  const set = loadFavoriteIds(appDataRoot);
+  const nextVal = typeof forceValue === "boolean" ? forceValue : !set.has(cleanId);
+  if (nextVal) set.add(cleanId);
+  else set.delete(cleanId);
+  const ids = [...set];
+  const filePath = getFavoritesFilePath(appDataRoot);
+  writeJsonAtomic(filePath, {
+    schema: "RSDWBaseBuilder.Favorites.v1",
+    updated_at_utc: new Date().toISOString(),
+    ids,
+  });
+  favoritesCache.delete(filePath);
+  return { ok: true, id: cleanId, favorite: nextVal, ids };
+}
+
 function slugifyPresetId(name) {
   const base = String(name || "preset")
     .toLowerCase()
@@ -186,7 +229,7 @@ function computeBuildStats(buildJson) {
   };
 }
 
-function readPresetFromDir(dirPath, { bundled = false, savedNexusLinks = {}, savedCfLinks = {} } = {}) {
+function readPresetFromDir(dirPath, { bundled = false, savedNexusLinks = {}, savedCfLinks = {}, favoriteIds = null } = {}) {
   const metaPath = path.join(dirPath, "preset.json");
   const buildPath = path.join(dirPath, "build.json");
   if (!fs.existsSync(metaPath) || !fs.existsSync(buildPath)) return null;
@@ -196,6 +239,7 @@ function readPresetFromDir(dirPath, { bundled = false, savedNexusLinks = {}, sav
   const coverFile = findCoverFile(dirPath);
   const scope = bundled ? "bundled" : "user";
   const requiredMods = normalizeRequiredMods(meta.required_mods, null, savedNexusLinks, savedCfLinks);
+  const isFav = favoriteIds ? favoriteIds.has(id) : Boolean(meta.favorite);
 
   return {
     schema: PRESET_SCHEMA,
@@ -206,6 +250,11 @@ function readPresetFromDir(dirPath, { bundled = false, savedNexusLinks = {}, sav
     version: String(meta.version || "1.0.0"),
     tags: Array.isArray(meta.tags) ? meta.tags.map(String).filter(Boolean) : [],
     bundled,
+    downloaded: Boolean(meta.downloaded),
+    favorite: Boolean(isFav),
+    source_origin: String(meta.source_origin || (bundled ? "bundled" : meta.downloaded ? "downloaded" : "user")),
+    source_id: String(meta.source_id || ""),
+    source_url: String(meta.source_url || ""),
     created_at_utc: meta.created_at_utc || "",
     updated_at_utc: meta.updated_at_utc || meta.created_at_utc || "",
     cover_file: coverFile,
@@ -221,6 +270,7 @@ function listPresets({ envPaths = {}, appDataRoot = "" } = {}) {
   const paths = ensureAppDataDirs(appDataRoot);
   const savedNexusLinks = getSavedKitNexusLinks(appDataRoot);
   const savedCfLinks = getSavedKitCurseForgeLinks(appDataRoot);
+  const favoriteIds = loadFavoriteIds(appDataRoot);
   const userPresets = [];
   const bundledPresets = [];
   const seenIds = new Set();
@@ -228,7 +278,7 @@ function listPresets({ envPaths = {}, appDataRoot = "" } = {}) {
   if (fs.existsSync(paths.presetsDir)) {
     for (const entry of fs.readdirSync(paths.presetsDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
-      const p = readPresetFromDir(path.join(paths.presetsDir, entry.name), { bundled: false, savedNexusLinks, savedCfLinks });
+      const p = readPresetFromDir(path.join(paths.presetsDir, entry.name), { bundled: false, savedNexusLinks, savedCfLinks, favoriteIds });
       if (p) {
         userPresets.push(p);
         seenIds.add(p.id.toLowerCase());
@@ -240,7 +290,7 @@ function listPresets({ envPaths = {}, appDataRoot = "" } = {}) {
   if (bundledDir && fs.existsSync(bundledDir)) {
     for (const entry of fs.readdirSync(bundledDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
-      const p = readPresetFromDir(path.join(bundledDir, entry.name), { bundled: true, savedNexusLinks, savedCfLinks });
+      const p = readPresetFromDir(path.join(bundledDir, entry.name), { bundled: true, savedNexusLinks, savedCfLinks, favoriteIds });
       if (p && !seenIds.has(p.id.toLowerCase())) {
         bundledPresets.push(p);
       }
@@ -327,6 +377,11 @@ function savePreset(
     imageDataUrl = "",
     imageFilePath = "",
     requiredMods = null,
+    downloaded = undefined,
+    favorite = undefined,
+    sourceOrigin = "",
+    sourceId = "",
+    sourceUrl = "",
   },
   { envPaths = {}, appDataRoot = "" } = {}
 ) {
@@ -407,6 +462,7 @@ function savePreset(
     .filter(Boolean)
     .slice(0, 12);
 
+  const isDownloaded = downloaded !== undefined ? Boolean(downloaded) : Boolean(existingMeta?.downloaded);
   const meta = {
     schema: PRESET_SCHEMA,
     id: presetId,
@@ -415,11 +471,19 @@ function savePreset(
     author: String(author || "").trim() || "Local Builder",
     version: String(version || "1.0.0").trim() || "1.0.0",
     tags: normalizedTags,
+    downloaded: isDownloaded,
+    source_origin: String(sourceOrigin || existingMeta?.source_origin || (isDownloaded ? "downloaded" : "user")),
+    source_id: String(sourceId || existingMeta?.source_id || ""),
+    source_url: String(sourceUrl || existingMeta?.source_url || ""),
     created_at_utc: existingMeta?.created_at_utc || nowUtc,
     updated_at_utc: nowUtc,
     stats,
     required_mods: normalizedMods,
   };
+
+  if (typeof favorite === "boolean") {
+    toggleFavoriteId(presetId, favorite, { appDataRoot });
+  }
 
   // Embed enriched required_mods directly into build.json too so standalone exports carry Nexus links
   const buildToWrite = {
@@ -431,7 +495,12 @@ function savePreset(
   writeJsonAtomic(path.join(presetDir, "build.json"), buildToWrite);
   writeJsonAtomic(path.join(presetDir, "preset.json"), meta);
 
-  return readPresetFromDir(presetDir, { bundled: false, savedNexusLinks: getSavedKitNexusLinks(appDataRoot) });
+  return readPresetFromDir(presetDir, {
+    bundled: false,
+    savedNexusLinks: getSavedKitNexusLinks(appDataRoot),
+    savedCfLinks: getSavedKitCurseForgeLinks(appDataRoot),
+    favoriteIds: loadFavoriteIds(appDataRoot),
+  });
 }
 
 function deletePreset(presetId, { appDataRoot = "" } = {}) {
@@ -497,10 +566,12 @@ function importPresetFile(filePath, { envPaths = {}, appDataRoot = "" } = {}) {
         description: meta.description || "",
         author: meta.author || "Imported Preset",
         version: meta.version || "1.0.0",
-        tags: meta.tags || ["Imported"],
+        tags: meta.tags || ["Downloaded"],
         buildJson,
         imageDataUrl,
         requiredMods: meta.required_mods || buildJson.required_mods || [],
+        downloaded: true,
+        sourceOrigin: "imported",
       },
       { envPaths, appDataRoot }
     );
@@ -517,9 +588,11 @@ function importPresetFile(filePath, { envPaths = {}, appDataRoot = "" } = {}) {
       description: `Imported from ${path.basename(filePath)}`,
       author: "Imported Build",
       version: "1.0.0",
-      tags: ["Imported"],
+      tags: ["Downloaded"],
       buildJson: raw,
       requiredMods: raw.required_mods || [],
+      downloaded: true,
+      sourceOrigin: "imported",
     },
     { envPaths, appDataRoot }
   );
@@ -529,6 +602,8 @@ module.exports = {
   PRESET_SCHEMA,
   normalizeRequiredMods,
   resolveBundledPresetsDir,
+  loadFavoriteIds,
+  toggleFavoriteId,
   listPresets,
   loadPresetBuild,
   savePreset,

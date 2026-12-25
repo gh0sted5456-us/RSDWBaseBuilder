@@ -58,6 +58,7 @@ const { getForkChangelog } = require("./github-changelog");
 const {
   listRsdwBuildsCatalog,
   loadRsdwBuildBlueprint,
+  downloadRsdwBuildToLibrary,
   packageRsdwBuildsSubmission,
 } = require("./rsdwbuilds");
 const {
@@ -90,6 +91,8 @@ const {
 } = require("./game-bridge");
 const {
   resolveBundledPresetsDir,
+  loadFavoriteIds,
+  toggleFavoriteId,
   listPresets,
   loadPresetBuild,
   savePreset,
@@ -227,10 +230,23 @@ function invokeRendererBridgeRpc(method, params = {}, timeoutMs = 45000) {
 
 let companionApiFilePath = "";
 
-function writeBridgeDiscoveryFile(appDataRoot, info) {
+function writeLibraryPathsFile(appDataRoot, bundledPresetsDir = "") {
+  try {
+    writeJsonAtomic(path.join(appDataRoot, "library-paths.json"), {
+      schema: "RSDWBaseBuilder.LibraryPaths.v1",
+      appDataRoot,
+      bundledPresetsDir: bundledPresetsDir || "",
+      appVersion: app.getVersion(),
+      updatedAtUtc: new Date().toISOString(),
+    });
+  } catch {}
+}
+
+function writeBridgeDiscoveryFile(appDataRoot, info, bundledPresetsDir = "") {
   bridgeFilePath = path.join(appDataRoot, "bridge.json");
   companionApiFilePath = path.join(appDataRoot, "companion-api.json");
   const nowUtc = new Date().toISOString();
+  writeLibraryPathsFile(appDataRoot, bundledPresetsDir);
   writeJsonAtomic(bridgeFilePath, {
     schema: "RSDWBaseBuilder.McpBridge.v1",
     url: info.url,
@@ -245,6 +261,7 @@ function writeBridgeDiscoveryFile(appDataRoot, info) {
     url: info.url,
     companionApiUrl: `${info.url}/api/companion/v1`,
     nativeBridgeUrl: NATIVE_BRIDGE_URL,
+    bundledPresetsDir: bundledPresetsDir || "",
     port: info.port,
     pid: process.pid,
     appVersion: app.getVersion(),
@@ -359,11 +376,13 @@ async function runCompanionPaksSync({ modNames = [], pakPaths = [], autoDiscover
 
 function registerIpcHandlers(envPaths) {
   const appDataPaths = ensureAppDataDirs();
+  const bundledPresetsDir = resolveBundledPresetsDir(envPaths);
+  writeLibraryPathsFile(appDataPaths.root, bundledPresetsDir);
 
   ipcMain.on("rsdw:bridge-ready", () => {
     rendererBridgeReady = true;
     if (serverInfo && !process.argv.includes("--smoke-test")) {
-      writeBridgeDiscoveryFile(appDataPaths.root, serverInfo);
+      writeBridgeDiscoveryFile(appDataPaths.root, serverInfo, bundledPresetsDir);
     }
   });
 
@@ -1810,8 +1829,18 @@ function registerIpcHandlers(envPaths) {
   ipcMain.handle("rsdw:rsdwbuilds-catalog", (_evt, { force = false } = {}) => {
     return listRsdwBuildsCatalog({ force: Boolean(force), envPaths });
   });
+  ipcMain.handle("rsdw:list-favorites", () => {
+    return [...loadFavoriteIds()];
+  });
+  ipcMain.handle("rsdw:toggle-favorite", (_evt, { id, favorite } = {}) => {
+    const res = toggleFavoriteId(id, typeof favorite === "boolean" ? favorite : undefined);
+    return res;
+  });
   ipcMain.handle("rsdw:rsdwbuilds-load", (_evt, { dataset, slug, downloadUrl } = {}) => {
     return loadRsdwBuildBlueprint({ dataset, slug, downloadUrl });
+  });
+  ipcMain.handle("rsdw:rsdwbuilds-download-to-library", (_evt, entry = {}) => {
+    return downloadRsdwBuildToLibrary(entry, { envPaths });
   });
   ipcMain.handle("rsdw:rsdwbuilds-submit-package", async (_evt, payload = {}) => {
     const cfg = loadConfig();
@@ -2017,7 +2046,8 @@ async function createMainWindow() {
     envPaths,
     appVersion: app.getVersion(),
     onCompanionSyncPaks: (opts) => runCompanionPaksSync({ ...(opts || {}), envPaths }),
-    onCompanionLibraryChanged: (info) => sendToRenderer("rsdw:mods-changed", { reason: "companion-export", ...(info || {}) }),
+    onCompanionLibraryChanged: (info) =>
+      sendToRenderer("rsdw:mods-changed", { reason: info?.reason || "companion-export", ...(info || {}) }),
     onBridgeRpc: async (method, params) => {
       if (method === "capture_window") {
         if (!mainWindow || mainWindow.isDestroyed()) throw new Error("Window not open");

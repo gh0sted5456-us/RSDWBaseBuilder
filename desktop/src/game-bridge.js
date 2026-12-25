@@ -1196,47 +1196,62 @@ async function sendSpawnBuildCommand({
   bridgeUrl = NATIVE_BRIDGE_URL,
   preferFileFallback = false,
 }) {
-  if (!buildJson || !Array.isArray(buildJson.pieces) || !buildJson.pieces.length) {
-    throw new Error("Current build has no building pieces to spawn.");
+  const totalObjects =
+    (Array.isArray(buildJson?.pieces) ? buildJson.pieces.length : 0) +
+    (Array.isArray(buildJson?.items) ? buildJson.items.length : 0) +
+    (Array.isArray(buildJson?.actors) ? buildJson.actors.length : 0);
+  if (!buildJson || totalObjects <= 0) {
+    throw new Error("Current build has no building pieces, items, or actors to spawn.");
   }
   const requestId = crypto.randomUUID();
   if (!preferFileFallback) {
-    try {
-      const res = await requestNativeBridge(
-        "POST",
-        "/spawn",
-        {
-          request_id: requestId,
-          mode,
-          ghost: Boolean(ghost),
-          free_build: Boolean(freeBuild),
-          allow_partial: Boolean(allowPartial),
-          override_mod_check: Boolean(overrideModCheck),
-          ...(modRootOverrides && typeof modRootOverrides === "object" ? { mod_root_overrides: modRootOverrides } : {}),
-          forward_cm: Number(forwardCm) || 400,
-          yaw_offset: Number(yawOffset) || 0,
-          z_offset: Number(zOffset) || 0,
-          build: buildJson,
-        },
-        { bridgeUrl, timeoutMs: 12000 }
-      );
-      if (res && res.ok === false) {
-        throw new Error(res.error || "Native bridge rejected spawn request.");
-      }
-      return {
-        ok: true,
-        transport: "native_dll_http",
-        requestId: res?.request_id || requestId,
-        total: res?.total || buildJson.pieces.length,
-        remapped: res?.remapped || 0,
-        spawnFnSig: res?.spawn_fn_sig || "",
-      };
-    } catch (err) {
-      // Only fall back to legacy file IPC if the HTTP bridge isn't reachable at all (connection refused)
-      if (!/fetch failed|ECONNREFUSED|AbortError|timeout/i.test(String(err?.cause?.code || err?.message || ""))) {
-        throw err;
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const res = await requestNativeBridge(
+          "POST",
+          "/spawn",
+          {
+            request_id: requestId,
+            mode,
+            ghost: Boolean(ghost),
+            free_build: Boolean(freeBuild),
+            allow_partial: Boolean(allowPartial),
+            override_mod_check: Boolean(overrideModCheck),
+            ...(modRootOverrides && typeof modRootOverrides === "object" ? { mod_root_overrides: modRootOverrides } : {}),
+            forward_cm: Number(forwardCm) || 400,
+            yaw_offset: Number(yawOffset) || 0,
+            z_offset: Number(zOffset) || 0,
+            build: buildJson,
+          },
+          { bridgeUrl, timeoutMs: 15000 }
+        );
+        if (res && res.ok === false) {
+          throw new Error(res.error || "Native bridge rejected spawn request.");
+        }
+        return {
+          ok: true,
+          transport: "native_dll_http",
+          requestId: res?.request_id || requestId,
+          total: res?.total || totalObjects,
+          piecesTotal: res?.pieces_total ?? (Array.isArray(buildJson.pieces) ? buildJson.pieces.length : 0),
+          extrasTotal: res?.extras_total ?? (totalObjects - (Array.isArray(buildJson.pieces) ? buildJson.pieces.length : 0)),
+          remapped: res?.remapped || 0,
+          spawnFnSig: res?.spawn_fn_sig || "",
+        };
+      } catch (err) {
+        lastErr = err;
+        const isTransient = /fetch failed|ECONNREFUSED|AbortError|timeout|ECONNRESET/i.test(
+          String(err?.cause?.code || err?.message || "")
+        );
+        if (!isTransient || attempt === 1) break;
+        await new Promise((r) => setTimeout(r, 350));
       }
     }
+    const detail = lastErr?.cause?.code || lastErr?.message || "Connection failed";
+    throw new Error(
+      `Push failed — could not reach in-game RSDWBuilderBridge (${bridgeUrl}): ${detail}. Make sure RuneScape: Dragonwilds is running and loaded into a world.`
+    );
   }
   const liveDir = ensureLiveDir(appDataRoot);
   const payloadPath = path.join(liveDir, "payload_build.json");
@@ -1295,9 +1310,10 @@ async function sendCaptureNearbyCommand({
         };
       }
     } catch (err) {
-      if (!/fetch failed|ECONNREFUSED|AbortError|timeout/i.test(String(err?.cause?.code || err?.message || ""))) {
-        throw err;
-      }
+      const detail = err?.cause?.code || err?.message || "Connection failed";
+      throw new Error(
+        `Capture failed — could not reach in-game RSDWBuilderBridge (${bridgeUrl}): ${detail}. Make sure RuneScape: Dragonwilds is running and loaded into a world.`
+      );
     }
   }
   return sendBridgeCommand("capture_nearby", { radius_cm: Number(radiusCm) || 5000, mode: String(mode || "connected") }, appDataRoot);
