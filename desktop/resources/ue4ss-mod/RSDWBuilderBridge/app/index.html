@@ -257,6 +257,27 @@
     .notice.is-err { background: rgba(239, 68, 68, 0.14); border-color: rgba(248, 113, 113, 0.45); color: #fecaca; }
     .notice.is-ok { background: rgba(16, 185, 129, 0.14); border-color: rgba(52, 211, 153, 0.48); color: #bbf7d0; }
 
+    /* Live Spawn / Placement Status Report card */
+    .report-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .report-card.is-warn { border-color: rgba(251, 191, 36, 0.48); background: linear-gradient(135deg, rgba(245, 158, 11, 0.09), rgba(21, 27, 36, 0.96) 60%); }
+    .report-card.is-err { border-color: rgba(248, 113, 113, 0.5); background: linear-gradient(135deg, rgba(239, 68, 68, 0.09), rgba(21, 27, 36, 0.96) 60%); }
+    .report-card.is-ok { border-color: rgba(52, 211, 153, 0.42); }
+    .report-bar { height: 5px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
+    .report-bar__fill { height: 100%; background: linear-gradient(90deg, #e6c278, #34d399); transition: width 0.25s ease; }
+    .report-metrics { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); }
+    .report-metrics strong { color: var(--text); }
+    .report-metrics .is-fail { color: #fca5a5; font-weight: 700; }
+    .report-metrics .is-ok { color: #6ee7b7; font-weight: 700; }
+    .report-failed-list { font-size: 11px; color: #fde68a; background: rgba(0,0,0,0.22); border: 1px solid rgba(251,191,36,0.22); border-radius: 6px; padding: 5px 8px; line-height: 1.4; }
+
     /* Quick 1-click export strip at top of Prefabs tab */
     .quick-strip {
       display: flex;
@@ -617,6 +638,24 @@
 
       <div id="banner" class="notice" hidden></div>
 
+      <!-- Live Placement Status Report (shows placed / failed / skipped + 1-click Push Failed Pieces) -->
+      <div id="spawn-report-card" class="report-card" hidden>
+        <div class="row row--between">
+          <div class="row" style="gap:7px;">
+            <span id="rep-state-tag" class="tag">Idle</span>
+            <strong id="rep-title" style="font-size:12.5px;">Placement Status</strong>
+          </div>
+          <div class="row" style="gap:6px;">
+            <button id="btn-retry-failed" class="btn btn--primary" type="button" hidden>Push Failed Pieces</button>
+            <button id="btn-rep-dismiss" class="btn" type="button" style="padding:3px 7px;font-size:11px;" title="Dismiss report">✕</button>
+          </div>
+        </div>
+        <div id="rep-bar-wrap" class="report-bar" hidden><div id="rep-bar-fill" class="report-bar__fill" style="width:0%"></div></div>
+        <div class="report-metrics" id="rep-metrics"></div>
+        <div id="rep-msg" style="font-size:11.5px;color:var(--muted);"></div>
+        <div id="rep-failed-list" class="report-failed-list" hidden></div>
+      </div>
+
       <!-- TAB 1: PREFABS & SUMMON (with 1-click quick export strip) -->
       <section id="tab-prefabs" class="list">
         <div class="panel panel--accent">
@@ -802,7 +841,100 @@
       paksDiff: null,
       appOnline: false,
       recentExports: [],
+      spawnStatus: null,
+      dismissedStatusKey: "",
     };
+
+    let spawnFastPollTimer = 0;
+
+    function stopSpawnFastPoll() {
+      if (spawnFastPollTimer) {
+        clearInterval(spawnFastPollTimer);
+        spawnFastPollTimer = 0;
+      }
+    }
+
+    function ensureSpawnFastPoll() {
+      if (spawnFastPollTimer) return;
+      spawnFastPollTimer = setInterval(async () => {
+        if (!pageActive || document.hidden) { stopSpawnFastPoll(); return; }
+        try {
+          const st = await apiJson("/status");
+          state.spawnStatus = st;
+          renderSpawnReport();
+          if (st?.state !== "spawning") stopSpawnFastPoll();
+        } catch {}
+      }, 1200);
+    }
+
+    function renderSpawnReport() {
+      const card = document.getElementById("spawn-report-card");
+      const tagEl = document.getElementById("rep-state-tag");
+      const titleEl = document.getElementById("rep-title");
+      const barWrap = document.getElementById("rep-bar-wrap");
+      const barFill = document.getElementById("rep-bar-fill");
+      const metricsEl = document.getElementById("rep-metrics");
+      const msgEl = document.getElementById("rep-msg");
+      const failListEl = document.getElementById("rep-failed-list");
+      const retryBtn = document.getElementById("btn-retry-failed");
+      const st = state.spawnStatus || state.gameHealth?.status || null;
+      if (!st || (st.state === "idle" && !st.total && !st.failed)) {
+        card.hidden = true;
+        return;
+      }
+      const key = `${st.request_id || ""}|${st.state}|${st.updated_unix || 0}`;
+      if (st.state !== "spawning" && state.dismissedStatusKey === key) {
+        card.hidden = true;
+        return;
+      }
+      card.hidden = false;
+      const total = Number(st.total || 0);
+      const dispatched = Number(st.dispatched || 0);
+      const failed = Number(st.failed || 0);
+      const retryable = Number(st.failed_retryable || 0);
+      const skipped = Number(st.skipped || 0);
+      const recovered = Number(st.recovered_on_retry || 0);
+      const isSpawning = st.state === "spawning";
+      const hasFail = failed > 0 || retryable > 0 || st.state === "failed" || st.state === "complete_with_errors";
+
+      card.className = "report-card " + (isSpawning ? "" : st.state === "failed" ? "is-err" : hasFail ? "is-warn" : st.state === "complete" ? "is-ok" : "");
+      tagEl.className = "tag " + (isSpawning ? "tag--info" : st.state === "failed" ? "tag--warn" : hasFail ? "tag--warn" : "tag--ok");
+      tagEl.textContent = isSpawning ? "Spawning" : st.state === "complete_with_errors" ? "Partial" : st.state === "complete" ? "Complete" : (st.state || "Status");
+      titleEl.textContent = st.build_name ? `Placement Report · ${st.build_name}` : "Placement Report";
+
+      if (isSpawning && total > 0) {
+        barWrap.hidden = false;
+        const pct = Math.max(4, Math.min(100, Math.round(((dispatched + failed) / total) * 100)));
+        barFill.style.width = pct + "%";
+        ensureSpawnFastPoll();
+      } else {
+        barWrap.hidden = true;
+        stopSpawnFastPoll();
+      }
+
+      const parts = [
+        `<span>Placed: <strong class="is-ok">${dispatched.toLocaleString()}</strong> / ${total.toLocaleString()}</span>`,
+        `<span>Failed: <strong class="${failed > 0 ? "is-fail" : ""}">${failed.toLocaleString()}</strong></span>`,
+      ];
+      if (skipped > 0) parts.push(`<span>Skipped: <strong>${skipped.toLocaleString()}</strong></span>`);
+      if (recovered > 0) parts.push(`<span>Recovered: <strong class="is-ok">${recovered.toLocaleString()}</strong></span>`);
+      metricsEl.innerHTML = parts.join("");
+      msgEl.textContent = st.message || "";
+
+      const samples = Array.isArray(st.failed_samples) ? st.failed_samples : [];
+      if (samples.length && !isSpawning) {
+        failListEl.hidden = false;
+        failListEl.textContent = "Failed pieces: " + samples.join(", ") + (retryable > samples.length ? ` (+${retryable - samples.length} more)` : "");
+      } else {
+        failListEl.hidden = true;
+      }
+
+      const auth = state.gameHealth?.authority || null;
+      const canRetry = !isSpawning && retryable > 0 && !(auth && auth.in_world && !auth.can_summon);
+      retryBtn.hidden = !(retryable > 0 && !isSpawning);
+      retryBtn.disabled = !canRetry;
+      retryBtn.textContent = `Push Failed Pieces (${retryable})`;
+    }
 
     function smNotice(text) {
       try { window.chrome?.webview?.postMessage("rsdwbuilder:notice:" + text); } catch {}
@@ -958,6 +1090,10 @@
         const msg = (ghost ? "Summoning ghost: " : "Summoning prefab: ") + res.name + " (" + res.pieceCount + " objects)";
         showBanner(msg, "ok");
         smNotice(msg);
+        state.dismissedStatusKey = "";
+        state.spawnStatus = { state: "spawning", build_name: res.name, total: res.pieceCount, dispatched: 0, failed: 0, message: msg };
+        renderSpawnReport();
+        ensureSpawnFastPoll();
       } catch (err) {
         showBanner(err.message || String(err), "err");
       } finally {
@@ -1270,7 +1406,9 @@
       try {
         const gh = await apiJson("/health").catch(() => null);
         state.gameHealth = gh;
+        if (gh?.status) state.spawnStatus = gh.status;
         updateLights();
+        renderSpawnReport();
         renderPrefabs();
         renderRecentExports();
         if (state.tab === "paks") renderPaksAndHealth();
@@ -1458,6 +1596,31 @@
       } catch (err) { showBanner(err.message || String(err), "err"); }
     });
 
+    document.getElementById("btn-retry-failed").addEventListener("click", async () => {
+      const btn = document.getElementById("btn-retry-failed");
+      btn.disabled = true;
+      try {
+        const res = await apiJson("/retry-failed", { method: "POST", body: JSON.stringify({ z_lift_cm: 0.5 }) });
+        const msg = `Retrying ${res.total || 0} failed piece(s)…`;
+        showBanner(msg, "ok");
+        smNotice(msg);
+        state.dismissedStatusKey = "";
+        state.spawnStatus = { ...(state.spawnStatus || {}), state: "spawning", total: res.total || 0, dispatched: 0, failed: 0, message: msg };
+        renderSpawnReport();
+        ensureSpawnFastPoll();
+      } catch (err) {
+        showBanner(err.message || String(err), "err");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("btn-rep-dismiss").addEventListener("click", () => {
+      const st = state.spawnStatus || state.gameHealth?.status || null;
+      if (st) state.dismissedStatusKey = `${st.request_id || ""}|${st.state}|${st.updated_unix || 0}`;
+      document.getElementById("spawn-report-card").hidden = true;
+    });
+
     document.getElementById("btn-cancel-spawn").addEventListener("click", async () => {
       try {
         await apiJson("/cancel", { method: "POST", body: "{}" });
@@ -1514,6 +1677,7 @@
         clearInterval(pollTimer);
         pollTimer = 0;
       }
+      if (!want) stopSpawnFastPoll();
       if (want) {
         refreshAll(forceRefresh);
         pollTimer = setInterval(() => {

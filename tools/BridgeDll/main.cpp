@@ -47,7 +47,7 @@
 
 namespace
 {
-constexpr const char* BRIDGE_VERSION = "3.0.4";
+constexpr const char* BRIDGE_VERSION = "3.0.5";
 constexpr uint16_t BRIDGE_PORT = 47835;
 constexpr uint16_t COMPANION_DEFAULT_PORT = 47832;
 constexpr double PI = 3.14159265358979323846;
@@ -1112,6 +1112,8 @@ uint8_t classify_spawn_tier(const std::string& raw_name)
 struct ActiveSpawnJob
 {
     std::string request_id;
+    std::string command = "spawn_build";
+    std::string build_name;
     RC::Unreal::UObject* pc = nullptr;
     RC::Unreal::UObject* bmc = nullptr;
     RC::Unreal::UObject* gbm = nullptr;
@@ -1119,11 +1121,14 @@ struct ActiveSpawnJob
     std::unordered_map<RC::Unreal::UObject*, std::vector<PieceReq>> reqs_cache;
     bool spawn_ghost = false;
     bool free_build = true;
+    double manual_z_lift = 0.0;
     size_t original_total = 0;
     std::vector<SpawnEntry> entries;
     std::vector<SpawnEntry> retry_entries;
+    std::vector<SpawnEntry> failed_entries;
     int retry_pass = 0; // 0=initial pass, 1=retry after structure spawned, 2=final micro-lift retry for props
     std::vector<SpawnActorEntry> actor_entries;
+    std::vector<SpawnActorEntry> failed_actors;
     size_t actor_cursor = 0;
     size_t items_dispatched = 0;
     size_t actors_dispatched = 0;
@@ -1138,25 +1143,61 @@ struct ActiveSpawnJob
     bool exited_build_mode = false;
 };
 
+struct FailedRetryStash
+{
+    std::string build_name;
+    bool spawn_ghost = false;
+    bool free_build = true;
+    std::vector<SpawnEntry> entries;      // piece_data_obj always cleared; re-resolved safely by piece_data_index!
+    std::vector<SpawnActorEntry> actors;  // UObject* always cleared; re-resolved safely by asset path!
+};
+
 struct BridgeStatus
 {
     std::string request_id;
+    std::string build_name;
     std::string command = "idle";
     std::string state = "idle";
     size_t total = 0;
     size_t dispatched = 0;
     size_t failed = 0;
+    size_t failed_retryable = 0;
     size_t skipped = 0;
     size_t remapped = 0;
+    size_t recovered_on_retry = 0;
     std::vector<std::string> missing_mods;
-    std::string message = "Native DLL bridge ready (v2.6.0 zero-polling HTTP)";
+    std::vector<std::string> failed_samples;
+    std::string message = "Native DLL bridge ready (v3.0.5 zero-polling HTTP)";
     int64_t updated_unix = 0;
 };
 
 std::mutex g_status_mutex;
 BridgeStatus g_status;
+FailedRetryStash g_retry_stash;
 std::unique_ptr<ActiveSpawnJob> g_active_job;
 std::vector<RC::Unreal::UObject*> g_spawned_extra_actors;
+
+std::vector<std::string> summarize_failed_names(const std::vector<SpawnEntry>& pcs, const std::vector<SpawnActorEntry>& acts)
+{
+    std::unordered_map<std::string, size_t> counts;
+    std::vector<std::string> order;
+    auto push_name = [&](const std::string& raw, const char* fallback) {
+        std::string n = raw.empty() ? std::string(fallback) : raw;
+        if (counts.find(n) == counts.end()) order.push_back(n);
+        counts[n] += 1;
+    };
+    for (const auto& e : pcs) push_name(e.debug_name, ("Piece #" + std::to_string(e.piece_data_index)).c_str());
+    for (const auto& a : acts) push_name(a.debug_name, a.is_world_item ? "Item Prop" : "Actor");
+    std::vector<std::string> out;
+    out.reserve(std::min<size_t>(order.size(), 16));
+    for (const auto& k : order)
+    {
+        if (out.size() >= 16) break;
+        size_t c = counts[k];
+        out.push_back(c > 1 ? (k + " x" + std::to_string(c)) : k);
+    }
+    return out;
+}
 
 void set_status(BridgeStatus next)
 {
@@ -1178,18 +1219,28 @@ std::string serialize_status_json()
        << "\"bridge_version\":" << json_escape(BRIDGE_VERSION) << ","
        << "\"updated_unix\":" << st.updated_unix << ","
        << "\"request_id\":" << json_escape(st.request_id) << ","
+       << "\"build_name\":" << json_escape(st.build_name) << ","
        << "\"command\":" << json_escape(st.command) << ","
        << "\"state\":" << json_escape(st.state) << ","
        << "\"total\":" << st.total << ","
        << "\"dispatched\":" << st.dispatched << ","
        << "\"failed\":" << st.failed << ","
+       << "\"failed_retryable\":" << st.failed_retryable << ","
        << "\"skipped\":" << st.skipped << ","
        << "\"remapped\":" << st.remapped << ","
+       << "\"recovered_on_retry\":" << st.recovered_on_retry << ","
        << "\"missing_mods\":[";
     for (size_t i = 0; i < st.missing_mods.size(); ++i)
     {
         if (i) os << ",";
         os << json_escape(st.missing_mods[i]);
+    }
+    os << "],"
+       << "\"failed_samples\":[";
+    for (size_t i = 0; i < st.failed_samples.size(); ++i)
+    {
+        if (i) os << ",";
+        os << json_escape(st.failed_samples[i]);
     }
     os << "],"
        << "\"message\":" << json_escape(st.message)
@@ -1255,18 +1306,48 @@ void finish_active_job(const std::string& state, const std::string& message)
     // Immediately drop all cached UE5 UFunction*/UObject* pointers after every delivery so
     // level transitions / GC / world exits can NEVER touch stale bridge references!
     clear_all_ue_caches();
+
+    // Stash any remaining failed pieces/actors (stripped of raw UObject* for 100% GC safety!)
+    // so either the Desktop App or F6 Companion can click "Push Failed Pieces" anytime.
+    FailedRetryStash stash;
+    stash.build_name = job->build_name;
+    stash.spawn_ghost = job->spawn_ghost;
+    stash.free_build = job->free_build;
+    for (auto fe : job->failed_entries)
+    {
+        fe.piece_data_obj = nullptr;
+        stash.entries.push_back(std::move(fe));
+    }
+    for (auto fa : job->failed_actors)
+    {
+        fa.actor_class = nullptr;
+        fa.item_data = nullptr;
+        stash.actors.push_back(std::move(fa));
+    }
+    size_t retryable_count = stash.entries.size() + stash.actors.size();
+    auto samples = summarize_failed_names(stash.entries, stash.actors);
+    {
+        std::lock_guard<std::mutex> lock(g_status_mutex);
+        g_retry_stash = std::move(stash);
+    }
+
     BridgeStatus st;
     st.request_id = job->request_id;
-    st.command = "spawn_build";
+    st.build_name = job->build_name;
+    st.command = job->command.empty() ? "spawn_build" : job->command;
     st.state = state;
     st.total = job->original_total > 0 ? job->original_total : job->entries.size();
     st.dispatched = job->dispatched;
     st.failed = job->failed;
+    st.failed_retryable = retryable_count;
     st.skipped = job->skipped;
     st.remapped = job->remapped;
+    st.recovered_on_retry = job->recovered_on_retry;
+    st.failed_samples = std::move(samples);
     st.message = message;
     set_status(std::move(st));
-    log_info(L"spawn_build " + utf8_to_wide(state) + L": " + utf8_to_wide(message) + L" (UE caches cleaned up)");
+    log_info(L"spawn_build " + utf8_to_wide(state) + L": " + utf8_to_wide(message) +
+             L" (retryable=" + std::to_wstring(retryable_count) + L", UE caches cleaned up)");
 }
 
 bool spawn_single_entry(ActiveSpawnJob& job, const SpawnEntry& e, int32_t& out_new_id, unsigned long& out_exc, double extra_z_lift = 0.0)
@@ -1445,10 +1526,11 @@ void step_active_job_on_game_thread()
             return true;
         }
 
-        // Remaining retry_entries after final pass are genuine failures
+        // Remaining retry_entries after final pass are genuine failures — record for manual Retry Failed push!
         for (const auto& fe : g_active_job->retry_entries)
         {
             g_active_job->failed += 1;
+            g_active_job->failed_entries.push_back(fe);
             if (g_active_job->failed <= 8)
             {
                 std::wostringstream w;
@@ -1501,15 +1583,14 @@ void step_active_job_on_game_thread()
         if (g_active_job->cursor < g_active_job->entries.size())
         {
             const auto e = g_active_job->entries[g_active_job->cursor++];
-            // On final retry pass (#2), apply a tiny +0.75cm Z lift for Tier 4/5 props/furniture
-            // in case a prop (like a barrel or bed) was sitting 1cm into a floor's collision plane!
-            double z_lift = (g_active_job->retry_pass >= 2 && e.tier >= 4) ? 0.75 : 0.0;
+            // On final retry pass (#2) or manual retry-failed, apply subtle micro-lift so props/walls clear collision planes
+            double z_lift = g_active_job->manual_z_lift + ((g_active_job->retry_pass >= 2 && e.tier >= 4) ? 0.75 : 0.0);
             int32_t new_id = -1;
             unsigned long exc = 0;
             if (spawn_single_entry(*g_active_job, e, new_id, exc, z_lift))
             {
                 g_active_job->dispatched += 1;
-                if (g_active_job->retry_pass > 0) g_active_job->recovered_on_retry += 1;
+                if (g_active_job->retry_pass > 0 || g_active_job->command == "retry_failed") g_active_job->recovered_on_retry += 1;
                 if (new_id > 0) g_active_job->spawned_piece_ids.push_back(new_id);
             }
             else
@@ -1517,6 +1598,7 @@ void step_active_job_on_game_thread()
                 if (exc != 0)
                 {
                     g_active_job->failed += 1;
+                    g_active_job->failed_entries.push_back(e);
                     std::ostringstream msg;
                     msg << "Aborted safely after UE5 exception 0x" << std::hex << exc << std::dec
                         << " (" << g_active_job->dispatched << " spawned before abort)";
@@ -1539,12 +1621,14 @@ void step_active_job_on_game_thread()
             {
                 if (is_valid_obj(spawned_actor)) g_spawned_extra_actors.push_back(spawned_actor);
                 g_active_job->dispatched += 1;
+                if (g_active_job->command == "retry_failed") g_active_job->recovered_on_retry += 1;
                 if (ae.is_world_item) g_active_job->items_dispatched += 1;
                 else g_active_job->actors_dispatched += 1;
             }
             else
             {
                 g_active_job->failed += 1;
+                g_active_job->failed_actors.push_back(ae);
                 if (exc != 0)
                 {
                     std::ostringstream msg;
@@ -1567,14 +1651,16 @@ void step_active_job_on_game_thread()
     {
         BridgeStatus st;
         st.request_id = g_active_job->request_id;
-        st.command = "spawn_build";
+        st.build_name = g_active_job->build_name;
+        st.command = g_active_job->command.empty() ? "spawn_build" : g_active_job->command;
         st.state = "spawning";
         st.total = g_active_job->original_total;
         st.dispatched = g_active_job->dispatched;
         st.failed = g_active_job->failed;
         st.skipped = g_active_job->skipped;
         st.remapped = g_active_job->remapped;
-        st.message = (g_active_job->retry_pass > 0 ? "Retrying " : "Spawning ") +
+        st.recovered_on_retry = g_active_job->recovered_on_retry;
+        st.message = (g_active_job->retry_pass > 0 || g_active_job->command == "retry_failed" ? "Retrying " : "Spawning ") +
                      std::to_string(g_active_job->dispatched) + " / " +
                      std::to_string(g_active_job->original_total) + "...";
         set_status(std::move(st));
@@ -2375,6 +2461,7 @@ std::string gt_handle_spawn(const std::string& body)
 
     std::string request_id = req.str("request_id", "dll-spawn");
     std::string mode = req.str("mode", "in_front_of_player");
+    std::string build_name = req.str("build_name", "");
     bool spawn_ghost = req.boolean("ghost", false);
     bool free_build = req.boolean("free_build", !spawn_ghost);
     bool allow_partial = req.boolean("allow_partial", false);
@@ -2398,6 +2485,7 @@ std::string gt_handle_spawn(const std::string& body)
 
     const JsonVal* build = req.get("build");
     if (!build || build->type != JsonVal::Object) build = &req;
+    if (build_name.empty()) build_name = build->str("name", "");
     const JsonVal* pieces_arr = build->get("pieces");
     const JsonVal* items_arr = build->get("items");
     const JsonVal* actors_arr = build->get("actors");
@@ -2905,6 +2993,8 @@ std::string gt_handle_spawn(const std::string& body)
             sae.is_world_item = ea.is_world_item;
             sae.actor_class = cls;
             sae.item_data = item_obj;
+            sae.actor_class_path = ea.actor_class;
+            sae.item_data_path = ea.item_path;
             sae.count = ea.count;
             sae.pitch = ea.pitch;
             sae.yaw = ea.yaw;
@@ -2935,6 +3025,7 @@ std::string gt_handle_spawn(const std::string& body)
                  L", actors=" + std::to_wstring(resolved_actors) + L" (from " + std::to_wstring(parsed_extras.size()) + L")");
     }
 
+    job->build_name = build_name;
     job->original_total = job->entries.size() + job->actor_entries.size();
 
     if (!missing_mods.empty() && !allow_partial && !override_mod_check)
@@ -2960,12 +3051,18 @@ std::string gt_handle_spawn(const std::string& body)
         return "{\"ok\":false,\"error\":\"No spawnable building pieces, items, or actors resolved in live game\"}";
     }
 
+    {
+        std::lock_guard<std::mutex> lock(g_status_mutex);
+        g_retry_stash = {};
+    }
+
     size_t total_count = job->original_total;
     size_t pieces_count = job->entries.size();
     size_t extras_count = job->actor_entries.size();
     size_t remapped_count = job->remapped;
     BridgeStatus st;
     st.request_id = request_id;
+    st.build_name = build_name;
     st.command = "spawn_build";
     st.state = "spawning";
     st.total = total_count;
@@ -3371,6 +3468,175 @@ std::string gt_handle_capture(const std::string& body)
         << "\"items\":[" << items_os.str() << "],\"actors\":[]"
         << "}}";
     return out.str();
+}
+
+std::string gt_handle_retry_failed(const std::string& body)
+{
+    if (g_active_job)
+    {
+        return "{\"ok\":false,\"error\":\"Another spawn job is already running\"}";
+    }
+
+    double z_lift_cm = 0.5;
+    if (!body.empty())
+    {
+        JsonVal req;
+        JsonParser p{ body, 0 };
+        if (p.parse_value(req) && req.type == JsonVal::Object)
+        {
+            double zl = req.num("z_lift_cm", 0.5);
+            if (zl >= -50.0 && zl <= 200.0) z_lift_cm = zl;
+        }
+    }
+
+    FailedRetryStash stash;
+    {
+        std::lock_guard<std::mutex> lock(g_status_mutex);
+        stash = g_retry_stash;
+    }
+    if (stash.entries.empty() && stash.actors.empty())
+    {
+        return "{\"ok\":false,\"error\":\"No failed pieces to retry\"}";
+    }
+
+    auto* pc = get_local_player_controller();
+    if (!is_valid_obj(pc))
+    {
+        return "{\"ok\":false,\"error\":\"Player is not in a world (local PlayerController unavailable)\"}";
+    }
+    bool ue_auth = call_bool_getter(pc, L"HasAuthority", true);
+    ServerAuthorityState auth = evaluate_server_authority(true, ue_auth, get_local_player_name(pc));
+    if (!auth.authorized)
+    {
+        return "{\"ok\":false,\"authority_denied\":true,\"need_pin\":" + std::string(auth.need_pin ? "true" : "false") +
+               ",\"error\":" + json_escape(auth.reason) + "}";
+    }
+
+    auto* bmc = get_build_mode_component(pc);
+    if (!is_valid_obj(bmc) || !ensure_spawn_fn_reflected(bmc))
+    {
+        return "{\"ok\":false,\"error\":\"BuildModeComponent or Server_SpawnBuilding unavailable\"}";
+    }
+
+    auto job = std::make_unique<ActiveSpawnJob>();
+    job->request_id = "retry-" + std::to_string((int64_t)std::time(nullptr));
+    job->command = "retry_failed";
+    job->build_name = stash.build_name;
+    job->pc = pc;
+    job->bmc = bmc;
+    job->gbm = get_global_building_manager();
+    job->spawn_ghost = stash.spawn_ghost;
+    job->free_build = stash.free_build;
+    job->manual_z_lift = z_lift_cm;
+    if (!job->spawn_ghost && job->free_build)
+    {
+        job->invs = get_player_inventories(pc);
+        if (!job->invs.empty()) ensure_inv_fns_reflected(job->invs[0]);
+    }
+
+    // Re-resolve BuildingPieceData UObject* safely by piece_data_index (zero stale pointer risk!)
+    if (!stash.entries.empty())
+    {
+        std::vector<RC::Unreal::UObject*> piece_assets;
+        RC::Unreal::UObjectGlobals::FindAllOf(L"BuildingPieceData", piece_assets);
+        std::unordered_map<int32_t, RC::Unreal::UObject*> by_idx;
+        by_idx.reserve(piece_assets.size());
+        for (auto* a : piece_assets)
+        {
+            if (!is_valid_obj(a)) continue;
+            if (auto* ip = static_cast<int32_t*>(a->GetValuePtrByPropertyNameInChain(L"BuildingPieceDataIndex")))
+            {
+                by_idx[*ip] = a;
+            }
+        }
+        for (auto e : stash.entries)
+        {
+            auto it = by_idx.find(e.piece_data_index);
+            if (it != by_idx.end() && is_valid_obj(it->second))
+            {
+                e.piece_data_obj = it->second;
+                job->entries.push_back(std::move(e));
+            }
+            else
+            {
+                job->skipped += 1;
+            }
+        }
+    }
+
+    // Re-resolve decorative item/actor UClass* & ItemData* safely by path
+    if (!stash.actors.empty())
+    {
+        auto resolve_clean = [](const std::string& raw, bool is_cls) -> RC::Unreal::UObject* {
+            if (raw.empty()) return nullptr;
+            size_t sp = raw.find(' ');
+            std::string clean = (sp != std::string::npos) ? raw.substr(sp + 1) : raw;
+            if (auto* found = RC::Unreal::FUObjectHashTables::StaticFindObjectByPath(nullptr, utf8_to_wide(clean).c_str(), false, false))
+            {
+                if (is_valid_obj(found)) return found;
+            }
+            return load_asset_or_class_blocking(clean, is_cls);
+        };
+        for (auto ae : stash.actors)
+        {
+            if (ae.is_world_item)
+            {
+                auto* sma = RC::Unreal::FUObjectHashTables::StaticFindObjectByPath(nullptr, L"/Script/Engine.StaticMeshActor", false, false);
+                ae.actor_class = reinterpret_cast<RC::Unreal::UClass*>(sma);
+                ae.item_data = resolve_clean(ae.item_data_path, false);
+                if (is_valid_obj(ae.actor_class) && is_valid_obj(ae.item_data))
+                {
+                    ae.z += z_lift_cm;
+                    job->actor_entries.push_back(std::move(ae));
+                }
+                else
+                {
+                    job->skipped += 1;
+                }
+            }
+            else
+            {
+                ae.actor_class = reinterpret_cast<RC::Unreal::UClass*>(resolve_clean(ae.actor_class_path, true));
+                if (is_valid_obj(ae.actor_class))
+                {
+                    ae.z += z_lift_cm;
+                    job->actor_entries.push_back(std::move(ae));
+                }
+                else
+                {
+                    job->skipped += 1;
+                }
+            }
+        }
+    }
+
+    job->original_total = job->entries.size() + job->actor_entries.size();
+    if (job->original_total == 0)
+    {
+        return "{\"ok\":false,\"error\":\"Failed pieces could not be re-resolved in the current world\"}";
+    }
+
+    size_t total_count = job->original_total;
+    BridgeStatus st;
+    st.request_id = job->request_id;
+    st.build_name = job->build_name;
+    st.command = "retry_failed";
+    st.state = "spawning";
+    st.total = total_count;
+    st.skipped = job->skipped;
+    st.message = "Retrying " + std::to_string(total_count) + " failed piece(s)...";
+    set_status(std::move(st));
+
+    log_info(L"Queued retry_failed: " + std::to_wstring(job->entries.size()) + L" piece(s), " +
+             std::to_wstring(job->actor_entries.size()) + L" item(s)/actor(s), z_lift=" + std::to_wstring(z_lift_cm));
+
+    g_active_job = std::move(job);
+    g_has_pending_work.store(true, std::memory_order_release);
+
+    std::ostringstream os;
+    os << "{\"ok\":true,\"request_id\":" << json_escape(st.request_id)
+       << ",\"total\":" << total_count << "}";
+    return os.str();
 }
 
 std::string gt_handle_clear_props()
@@ -4104,6 +4370,10 @@ std::string dispatch_bridge_request_internal(const std::string& method, const st
     if (method == "POST" && path == "/spawn")
     {
         return run_on_game_thread([b = body]() { return gt_handle_spawn(b); }, 10000);
+    }
+    if (method == "POST" && path == "/retry-failed")
+    {
+        return run_on_game_thread([b = body]() { return gt_handle_retry_failed(b); }, 10000);
     }
     if (method == "POST" && path == "/capture")
     {

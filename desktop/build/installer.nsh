@@ -17,7 +17,7 @@
 !include "LogicLib.nsh"
 
 !ifndef BUILD_UNINSTALLER
-  !define COMPANION_BUNDLED_VER "3.0.4"
+  !define COMPANION_BUNDLED_VER "3.0.5"
   !addplugindir /x86-unicode "${PROJECT_DIR}\build\nsis-plugins\x86-unicode"
 
   ; Reserve Nexus gallery slideshow assets at front of datablock for instant show

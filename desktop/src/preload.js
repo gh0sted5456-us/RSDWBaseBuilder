@@ -105,6 +105,7 @@ contextBridge.exposeInMainWorld("rsdwDesktop", {
   captureInGame: (options) => ipcRenderer.invoke("rsdw:live-bridge-capture", options),
   readCapturedBuild: () => ipcRenderer.invoke("rsdw:live-bridge-read-capture"),
   deleteInGameGhosts: () => ipcRenderer.invoke("rsdw:live-bridge-delete-ghosts"),
+  retryFailedInGameSpawn: (options) => ipcRenderer.invoke("rsdw:live-bridge-retry-failed", options || {}),
   cancelInGameSpawn: () => ipcRenderer.invoke("rsdw:live-bridge-cancel"),
 
   // Offline / Online World Save (.sav) Reader, Implanter & World Edit Mode

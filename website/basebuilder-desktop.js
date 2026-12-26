@@ -5835,10 +5835,49 @@ export async function initDesktopUi(bridge) {
         </div>
         <div class="rsdw-btn-row">
           <button type="button" id="live-spawn-now" class="rsdw-btn rsdw-btn--success" ${stats.placedCount === 0 || pushBlocked ? "disabled" : ""}>Push Build to Game (${stats.placedCount} piece${stats.placedCount === 1 ? "" : "s"})</button>
+          ${
+            (st.failed_retryable || 0) > 0 && st.state !== "spawning"
+              ? `<button type="button" id="live-retry-failed" class="rsdw-btn rsdw-btn--primary">Push Failed Pieces (${st.failed_retryable})</button>`
+              : ""
+          }
           <button type="button" id="live-cancel-spawn" class="rsdw-btn">Cancel Push</button>
           <button type="button" id="live-delete-ghosts" class="rsdw-btn rsdw-btn--danger">Delete In-Game Ghosts</button>
         </div>
-        ${st.message ? `<div class="rsdw-status-banner ${st.state === "failed" || st.state === "missing_mods" ? "rsdw-status-banner--error" : st.state === "complete" ? "rsdw-status-banner--ok" : ""}"><strong>[${escapeHtml(st.state || "idle")}]</strong> ${escapeHtml(st.message)}${st.total ? ` (${st.dispatched || 0}/${st.total})` : ""}</div>` : ""}
+        ${(() => {
+          const total = Number(st.total || 0);
+          const dispatched = Number(st.dispatched || 0);
+          const failed = Number(st.failed || 0);
+          const retryable = Number(st.failed_retryable || 0);
+          const skipped = Number(st.skipped || 0);
+          const recovered = Number(st.recovered_on_retry || 0);
+          const samples = Array.isArray(st.failed_samples) ? st.failed_samples : [];
+          if (!st.message && !total && !failed) return "";
+          const isSpawning = st.state === "spawning";
+          const isErr = st.state === "failed" || st.state === "missing_mods";
+          const isWarn = !isErr && (failed > 0 || retryable > 0 || st.state === "complete_with_errors");
+          const cls = isErr ? "rsdw-status-banner--error" : isWarn ? "" : st.state === "complete" ? "rsdw-status-banner--ok" : "";
+          const pct = isSpawning && total > 0 ? Math.max(4, Math.min(100, Math.round(((dispatched + failed) / total) * 100))) : 0;
+          const stateLabel = isSpawning ? "Spawning" : st.state === "complete_with_errors" ? "Partial" : st.state === "complete" ? "Complete" : (st.state || "idle");
+          return `<div class="rsdw-status-banner ${cls}" style="${isWarn ? "border-color:rgba(251,191,36,0.48);background:rgba(245,158,11,0.10);" : ""}">
+            <div class="rsdw-card__row" style="gap:8px;flex-wrap:wrap;">
+              <div>
+                <strong>[${escapeHtml(stateLabel)}]${st.build_name ? ` ${escapeHtml(st.build_name)}` : ""}</strong>
+                <span style="margin-left:8px;opacity:0.9;">Placed: <strong>${dispatched.toLocaleString()}</strong>/${total.toLocaleString()}</span>
+                <span style="margin-left:8px;${failed > 0 ? "color:#fca5a5;font-weight:700;" : "opacity:0.85;"}">Failed: ${failed.toLocaleString()}</span>
+                ${skipped > 0 ? `<span style="margin-left:8px;opacity:0.85;">Skipped: ${skipped.toLocaleString()}</span>` : ""}
+                ${recovered > 0 ? `<span style="margin-left:8px;color:#8ee6b4;">Recovered: ${recovered.toLocaleString()}</span>` : ""}
+              </div>
+              ${
+                retryable > 0 && !isSpawning
+                  ? `<button type="button" id="live-retry-failed-inline" class="rsdw-btn rsdw-btn--sm rsdw-btn--primary">Push Failed Pieces (${retryable})</button>`
+                  : ""
+              }
+            </div>
+            ${isSpawning && total > 0 ? `<div style="height:5px;border-radius:999px;background:rgba(255,255,255,0.1);overflow:hidden;margin-top:6px;"><div style="height:100%;width:${pct}%;background:linear-gradient(90deg,#e6c278,#34d399);transition:width 0.25s ease;"></div></div>` : ""}
+            ${st.message ? `<div style="font-size:0.78rem;opacity:0.86;margin-top:4px;">${escapeHtml(st.message)}</div>` : ""}
+            ${samples.length && !isSpawning ? `<div class="rsdw-mono" style="font-size:0.74rem;color:#fde68a;margin-top:5px;">Failed: ${escapeHtml(samples.join(", "))}${retryable > samples.length ? ` (+${retryable - samples.length} more)` : ""}</div>` : ""}
+          </div>`;
+        })()}
         ${liveUiOpts.errorMsg ? `<div class="rsdw-status-banner rsdw-status-banner--error">${escapeHtml(liveUiOpts.errorMsg)}</div>` : ""}
         ${liveUiOpts.busyMsg ? `<div class="rsdw-status-banner rsdw-status-banner--ok">${escapeHtml(liveUiOpts.busyMsg)}</div>` : ""}
       </div>
@@ -6040,6 +6079,29 @@ export async function initDesktopUi(bridge) {
       }
       renderLiveTab();
     });
+
+    async function triggerRetryFailedPieces(triggerBtn) {
+      if (triggerBtn) triggerBtn.disabled = true;
+      liveUiOpts.errorMsg = "";
+      liveUiOpts.busyMsg = "Re-pushing failed piece(s) to live game…";
+      renderLiveTab();
+      try {
+        const res = await api.retryFailedInGameSpawn({ zLiftCm: 0.5 });
+        liveUiOpts.busyMsg = `Retrying ${res?.total || 0} failed piece(s) in-game…`;
+        bridge.showNotice?.(`Retrying ${res?.total || 0} failed piece(s) in-game!`);
+        await pollLiveBridge({ force: true });
+        syncLivePollLifecycle();
+      } catch (err) {
+        liveUiOpts.busyMsg = "";
+        liveUiOpts.errorMsg = err?.message || String(err);
+        bridge.showNotice?.(`Retry failed: ${liveUiOpts.errorMsg}`);
+      } finally {
+        if (triggerBtn) triggerBtn.disabled = false;
+      }
+      renderLiveTab();
+    }
+    managerBody.querySelector("#live-retry-failed")?.addEventListener("click", (e) => triggerRetryFailedPieces(e.currentTarget));
+    managerBody.querySelector("#live-retry-failed-inline")?.addEventListener("click", (e) => triggerRetryFailedPieces(e.currentTarget));
 
     managerBody.querySelector("#live-cancel-spawn")?.addEventListener("click", async () => {
       await api.cancelInGameSpawn();

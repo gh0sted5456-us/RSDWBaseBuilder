@@ -577,6 +577,7 @@ std::string handle_local_summon(const std::string& body, int& out_status)
 
     std::ostringstream sp;
     sp << "{\"request_id\":\"f6-local-" << (int64_t)std::time(nullptr) << "\""
+       << ",\"build_name\":" << json_escape(label)
        << ",\"mode\":" << json_escape(mode)
        << ",\"ghost\":" << (ghost ? "true" : "false")
        << ",\"free_build\":" << (free_build ? "true" : "false")

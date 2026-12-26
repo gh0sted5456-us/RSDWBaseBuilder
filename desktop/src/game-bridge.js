@@ -1215,6 +1215,7 @@ async function sendSpawnBuildCommand({
           "/spawn",
           {
             request_id: requestId,
+            build_name: String(buildJson?.name || "").trim(),
             mode,
             ghost: Boolean(ghost),
             free_build: Boolean(freeBuild),
@@ -1346,6 +1347,24 @@ async function sendDeleteGhostsCommand(appDataRoot = "", { bridgeUrl = NATIVE_BR
   }
 }
 
+async function sendRetryFailedCommand({ zLiftCm = 0.5, bridgeUrl = NATIVE_BRIDGE_URL } = {}) {
+  const res = await requestNativeBridge(
+    "POST",
+    "/retry-failed",
+    { z_lift_cm: Number.isFinite(Number(zLiftCm)) ? Number(zLiftCm) : 0.5 },
+    { bridgeUrl, timeoutMs: 10000 }
+  );
+  if (res && res.ok === false) {
+    throw new Error(res.error || "Bridge rejected retry-failed request.");
+  }
+  return {
+    ok: true,
+    transport: "native_dll_http",
+    requestId: res?.request_id || "",
+    total: res?.total || 0,
+  };
+}
+
 async function sendCancelBridgeCommand(appDataRoot = "", { bridgeUrl = NATIVE_BRIDGE_URL } = {}) {
   try {
     await requestNativeBridge("POST", "/cancel", {}, { bridgeUrl, timeoutMs: 3000 });
@@ -1384,5 +1403,6 @@ module.exports = {
   sendCaptureNearbyCommand,
   readCapturedBuildJson,
   sendDeleteGhostsCommand,
+  sendRetryFailedCommand,
   sendCancelBridgeCommand,
 };

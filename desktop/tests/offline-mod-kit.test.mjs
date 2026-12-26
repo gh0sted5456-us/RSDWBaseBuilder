@@ -3548,3 +3548,65 @@ test("Standalone Companion Mod packager & independent updater verify SHA-256 and
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("Bridge status report exposes failed piece counts & sendRetryFailedCommand posts /retry-failed", async () => {
+  const { sendRetryFailedCommand, readLiveBridgeStateAsync } = require("../src/game-bridge");
+  let retryBody = null;
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => { body += c.toString("utf8"); });
+    req.on("end", () => {
+      if (req.method === "GET" && req.url === "/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          ok: true,
+          bridge_type: "native_dll",
+          bridge_version: "3.0.5",
+          in_world: true,
+          can_spawn: true,
+          status: {
+            state: "complete_with_errors",
+            build_name: "OSRS Fountain 2",
+            total: 397,
+            dispatched: 392,
+            failed: 5,
+            failed_retryable: 5,
+            skipped: 0,
+            recovered_on_retry: 2,
+            failed_samples: ["SM_StoneWall x3", "Item_Barrel x2"],
+            message: "Spawned 392 object(s) (5 failed, 0 skipped)",
+          },
+        }));
+        return;
+      }
+      if (req.method === "POST" && req.url === "/retry-failed") {
+        retryBody = JSON.parse(body || "{}");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, request_id: "retry-123", total: 5 }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  const bridgeUrl = `http://127.0.0.1:${port}`;
+  try {
+    const live = await readLiveBridgeStateAsync({ bridgeUrl });
+    assert.equal(live.online, true);
+    assert.equal(live.status.state, "complete_with_errors");
+    assert.equal(live.status.failed, 5);
+    assert.equal(live.status.failed_retryable, 5);
+    assert.equal(live.status.build_name, "OSRS Fountain 2");
+    assert.deepEqual(live.status.failed_samples, ["SM_StoneWall x3", "Item_Barrel x2"]);
+
+    const retry = await sendRetryFailedCommand({ zLiftCm: 0.75, bridgeUrl });
+    assert.equal(retry.ok, true);
+    assert.equal(retry.total, 5);
+    assert.equal(retryBody.z_lift_cm, 0.75);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});

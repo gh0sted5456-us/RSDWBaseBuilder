@@ -88,6 +88,7 @@ const {
   sendCaptureNearbyCommand,
   readCapturedBuildJson,
   sendDeleteGhostsCommand,
+  sendRetryFailedCommand,
   sendCancelBridgeCommand,
 } = require("./game-bridge");
 const {
@@ -1568,6 +1569,9 @@ function registerIpcHandlers(envPaths) {
   });
   ipcMain.handle("rsdw:live-bridge-delete-ghosts", () => {
     return sendDeleteGhostsCommand();
+  });
+  ipcMain.handle("rsdw:live-bridge-retry-failed", (_evt, opts) => {
+    return sendRetryFailedCommand(opts || {});
   });
   ipcMain.handle("rsdw:live-bridge-cancel", () => {
     return sendCancelBridgeCommand();

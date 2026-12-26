@@ -480,6 +480,8 @@ struct SpawnActorEntry
     bool is_world_item = false;
     RC::Unreal::UClass* actor_class = nullptr;
     RC::Unreal::UObject* item_data = nullptr;
+    std::string actor_class_path;
+    std::string item_data_path;
     int32_t count = 1;
     double x = 0, y = 0, z = 0;
     double pitch = 0, yaw = 0, roll = 0;
