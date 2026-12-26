@@ -965,19 +965,68 @@ function mergeRuneSchemaOverrides(staged, modDir) {
   return staged;
 }
 
-function resolveRuneSchemaDepPaks(modDir) {
+function resolveRuneSchemaDepPaks(modDir, vanillaPaksDir = "") {
   const depDirs = [];
-  const modJson = parseJsoncSafe(path.join(modDir, "mod.json"));
-  if (!modJson || !Array.isArray(modJson.requires)) return depDirs;
-  const parentModsDir = path.dirname(modDir);
-  for (const reqId of modJson.requires) {
-    const siblingDir = path.join(parentModsDir, String(reqId));
-    if (!fs.existsSync(siblingDir)) continue;
-    const siblingPaks = fs.readdirSync(siblingDir, { withFileTypes: true }).find(
-      (e) => e.isDirectory() && e.name.toLowerCase() === "paks"
-    );
-    if (siblingPaks) depDirs.push(path.join(siblingDir, siblingPaks.name));
+  const seen = new Set();
+  const addDir = (d) => {
+    if (!d) return;
+    const norm = path.resolve(d);
+    const key = norm.toLowerCase();
+    if (seen.has(key) || !fs.existsSync(norm)) return;
+    seen.add(key);
+    depDirs.push(norm);
+  };
+
+  if (modDir && fs.existsSync(modDir)) {
+    const parentModsDir = path.dirname(modDir);
+    const modJson = parseJsoncSafe(path.join(modDir, "mod.json"));
+    // 1. Explicitly required sibling mods first
+    if (modJson && Array.isArray(modJson.requires)) {
+      for (const reqId of modJson.requires) {
+        const siblingDir = path.join(parentModsDir, String(reqId));
+        if (!fs.existsSync(siblingDir)) continue;
+        const siblingPaks = fs.readdirSync(siblingDir, { withFileTypes: true }).find(
+          (e) => e.isDirectory() && e.name.toLowerCase() === "paks"
+        );
+        if (siblingPaks) addDir(path.join(siblingDir, siblingPaks.name));
+      }
+    }
+    // 2. Holistically mount ALL sibling RuneSchema / UE4SS mod /paks dirs as read-only dependencies
+    //    so cross-mod parent shaders, master materials, and shared textures ALWAYS resolve
+    //    (RsdwModExtractor still filters exported pieces strictly to --input archives!)
+    if (fs.existsSync(parentModsDir) && fs.statSync(parentModsDir).isDirectory()) {
+      const modNorm = path.resolve(modDir).toLowerCase();
+      for (const entry of fs.readdirSync(parentModsDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const sibFull = path.join(parentModsDir, entry.name);
+        if (path.resolve(sibFull).toLowerCase() === modNorm) continue;
+        const sibPaks = fs.readdirSync(sibFull, { withFileTypes: true }).find(
+          (e) => e.isDirectory() && e.name.toLowerCase() === "paks"
+        );
+        if (sibPaks) addDir(path.join(sibFull, sibPaks.name));
+      }
+    }
   }
+
+  // 3. Also discover RuneSchema/mods/*/paks from the game's Binaries folder when importing standalone paks/zips
+  if (vanillaPaksDir && fs.existsSync(vanillaPaksDir)) {
+    const gameRoot = path.resolve(vanillaPaksDir, "..", "..");
+    const binRoot = path.join(gameRoot, "Binaries");
+    if (fs.existsSync(binRoot)) {
+      for (const plat of ["Win64", "WinGDK"]) {
+        const rsMods = path.join(binRoot, plat, "ue4ss", "Mods", "RuneSchema", "mods");
+        if (!fs.existsSync(rsMods)) continue;
+        for (const entry of fs.readdirSync(rsMods, { withFileTypes: true })) {
+          if (!entry.isDirectory()) continue;
+          const sibPaks = fs.readdirSync(path.join(rsMods, entry.name), { withFileTypes: true }).find(
+            (e) => e.isDirectory() && e.name.toLowerCase() === "paks"
+          );
+          if (sibPaks) addDir(path.join(rsMods, entry.name, sibPaks.name));
+        }
+      }
+    }
+  }
+
   return depDirs;
 }
 
@@ -1160,10 +1209,9 @@ async function importModSource({
               fs.copyFileSync(sibling, path.join(pakGroupDir, `${stem}${ext}`));
             }
           }
-          // If this pak trio lives inside a RuneSchema mod, also mount sibling required mod paks
-          const depPaksDirs = [];
+          // Mount sibling RuneSchema / game mod paks as read-only dependencies so shared materials/textures resolve
+          const depPaksDirs = resolveRuneSchemaDepPaks(parentModDir, vanillaPaksDir);
           if (parentModDir && fs.existsSync(parentModDir)) {
-            depPaksDirs.push(...resolveRuneSchemaDepPaks(parentModDir));
             const parentPaks = fs.readdirSync(parentModDir, { withFileTypes: true }).find(
               (e) => e.isDirectory() && e.name.toLowerCase() === "paks"
             );
@@ -1205,7 +1253,7 @@ async function importModSource({
         const extractorInput = internalPaks ? path.join(ueInput, internalPaks.name) : ueInput;
         const defaultName = (modJson?.name && String(modJson.name).trim()) || humanizeStem(path.basename(ueInput));
         const defaultId = (modJson?.id && slugifyId(modJson.id)) || slugifyId(kitName || defaultName);
-        const depPaksDirs = resolveRuneSchemaDepPaks(ueInput);
+        const depPaksDirs = resolveRuneSchemaDepPaks(ueInput, vanillaPaksDir);
         staged = await runUeExtractor({
           inputPath: extractorInput,
           stageDir,
@@ -1243,6 +1291,7 @@ async function importModSource({
             kitId: kitId || slugifyId(baseName),
             usmapPath: resolvedUsmap,
             vanillaPaksDir,
+            depPaksDirs: resolveRuneSchemaDepPaks("", vanillaPaksDir),
             extractorExe,
             onProgress: wrapExtractorProgress,
           });

@@ -111,6 +111,7 @@ internal static class Program
             SearchOption.AllDirectories,
             version,
             StringComparer.OrdinalIgnoreCase);
+        provider.ReadShaderMaps = true;
 
         if (!string.IsNullOrWhiteSpace(opts.Usmap) && File.Exists(opts.Usmap))
         {
@@ -286,13 +287,19 @@ internal static class Program
         );
 
         var meshRegistry = new Dictionary<string, (UObject MeshObj, string SafeStem)>(StringComparer.OrdinalIgnoreCase);
+        var overriddenMeshRegistry = new Dictionary<string, (UObject MeshObj, string SafeStem, string[] OverridePaths)>(StringComparer.OrdinalIgnoreCase);
         var meshKeyByLookup = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var iconRegistry = new Dictionary<string, (UTexture2D TexObj, string SafeStem)>(StringComparer.OrdinalIgnoreCase);
         var iconKeyByLookup = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        string RegisterMesh(string objectPath, string fallbackStem)
+        string RegisterMesh(string objectPath, string fallbackStem, string[]? overrideMaterialPaths = null)
         {
-            var lookupKey = !string.IsNullOrWhiteSpace(objectPath) ? StripObjectIndex(objectPath) : fallbackStem;
+            var hasOverrides = overrideMaterialPaths is not null && overrideMaterialPaths.Any(p => !string.IsNullOrWhiteSpace(p));
+            var overrideSig = hasOverrides
+                ? string.Join("|", overrideMaterialPaths!.Select(p => string.IsNullOrWhiteSpace(p) ? "" : StripObjectIndex(p)))
+                : "";
+            var lookupKey = (!string.IsNullOrWhiteSpace(objectPath) ? StripObjectIndex(objectPath) : fallbackStem)
+                + (hasOverrides ? $"#ovr:{overrideSig}" : "");
             if (string.IsNullOrWhiteSpace(lookupKey)) return "";
             if (meshKeyByLookup.TryGetValue(lookupKey, out var existing)) return existing;
 
@@ -310,7 +317,8 @@ internal static class Program
             }
             if (meshObj is null)
             {
-                foreach (var cand in new[] { lookupKey, UeAssetPathToPackagePath(objectPath) }.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct())
+                var baseLookup = !string.IsNullOrWhiteSpace(objectPath) ? StripObjectIndex(objectPath) : fallbackStem;
+                foreach (var cand in new[] { baseLookup, UeAssetPathToPackagePath(objectPath) }.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct())
                 {
                     try
                     {
@@ -326,10 +334,19 @@ internal static class Program
                 meshKeyByLookup[lookupKey] = "";
                 return "";
             }
-            var objPath = meshObj.GetPathName();
+            var objPath = meshObj.GetPathName() + (hasOverrides ? $"#ovr:{overrideSig}" : "");
             var safeStem = Slugify(string.IsNullOrWhiteSpace(stem) ? meshObj.Name : stem);
-            if (!meshRegistry.ContainsKey(objPath))
+            if (hasOverrides)
+            {
+                var firstMatStem = Slugify(ExtractStemFromObjectPath(overrideMaterialPaths!.First(p => !string.IsNullOrWhiteSpace(p))));
+                var ovrStem = string.IsNullOrWhiteSpace(firstMatStem) ? safeStem : $"{safeStem}_{firstMatStem}";
+                if (!overriddenMeshRegistry.ContainsKey(objPath))
+                    overriddenMeshRegistry[objPath] = (meshObj, ovrStem, overrideMaterialPaths!);
+            }
+            else if (!meshRegistry.ContainsKey(objPath))
+            {
                 meshRegistry[objPath] = (meshObj, safeStem);
+            }
             meshKeyByLookup[lookupKey] = objPath;
             return objPath;
         }
@@ -387,7 +404,7 @@ internal static class Program
 
             var meshPath = !string.IsNullOrWhiteSpace(bp?.StaticMeshObjectPath) ? bp!.StaticMeshObjectPath : da.DirectMeshObjectPath;
             var meshStem = !string.IsNullOrWhiteSpace(bp?.StaticMeshStem) ? bp!.StaticMeshStem : ExtractStemFromObjectPath(meshPath);
-            var meshKey = RegisterMesh(meshPath, meshStem);
+            var meshKey = RegisterMesh(meshPath, meshStem, bp?.OverrideMaterialPaths);
             if (string.IsNullOrEmpty(meshKey)) continue;
 
             if (!string.IsNullOrWhiteSpace(meshStem)) usedMeshStems.Add(meshStem);
@@ -447,7 +464,7 @@ internal static class Program
         foreach (var bp in bpIndex.Values.Distinct())
         {
             if (usedBps.Contains(bp.BpName)) continue;
-            var meshKey = RegisterMesh(bp.StaticMeshObjectPath, bp.StaticMeshStem);
+            var meshKey = RegisterMesh(bp.StaticMeshObjectPath, bp.StaticMeshStem, bp.OverrideMaterialPaths);
             if (string.IsNullOrEmpty(meshKey)) continue;
 
             if (!string.IsNullOrWhiteSpace(bp.StaticMeshStem)) usedMeshStems.Add(bp.StaticMeshStem);
@@ -597,13 +614,14 @@ internal static class Program
 
         // 5. Parallel batched export of ALL unique meshes (shares decoded textures across the entire kit!)
         var exportedMeshRelByObjPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var usedFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var finalModelsDir = Path.Combine(outDir, "models");
+        Directory.CreateDirectory(finalModelsDir);
         if (meshRegistry.Count > 0)
         {
             EmitProgress("export", $"Batch exporting {meshRegistry.Count} unique meshes with shared textures...", 0, meshRegistry.Count);
             var meshStageDir = Path.Combine(outDir, "_stage_meshes");
-            var finalModelsDir = Path.Combine(outDir, "models");
             Directory.CreateDirectory(meshStageDir);
-            Directory.CreateDirectory(finalModelsDir);
 
             var meshSession = new ExportSession();
             var objPathByExportPath = new Dictionary<string, (string ObjPath, string SafeStem)>(StringComparer.OrdinalIgnoreCase);
@@ -626,7 +644,6 @@ internal static class Program
             });
 
             var meshResults = meshSession.RunAsync(meshStageDir, exportOptions, meshProgress).GetAwaiter().GetResult();
-            var usedFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var res in meshResults)
             {
@@ -666,6 +683,77 @@ internal static class Program
             }
 
             try { Directory.Delete(meshStageDir, true); } catch { }
+        }
+
+        // 5b. Export Blueprint meshes with StaticMeshComponent.OverrideMaterials[] cleanly
+        if (overriddenMeshRegistry.Count > 0)
+        {
+            EmitProgress("export", $"Exporting {overriddenMeshRegistry.Count} Blueprint material-overridden meshes...", 0, overriddenMeshRegistry.Count);
+            int ovrIdx = 0;
+            foreach (var (objPath, entry) in overriddenMeshRegistry)
+            {
+                ovrIdx++;
+                var resolvedOverrides = new List<UMaterialInterface?>(entry.OverridePaths.Length);
+                foreach (var mp in entry.OverridePaths)
+                {
+                    UMaterialInterface? mat = null;
+                    if (!string.IsNullOrWhiteSpace(mp))
+                    {
+                        foreach (var cand in new[] { StripObjectIndex(mp), UeAssetPathToPackagePath(mp) }.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct())
+                        {
+                            try
+                            {
+                                var pkg = provider.LoadPackage(cand);
+                                mat = pkg.GetExports().OfType<UMaterialInterface>().FirstOrDefault();
+                                if (mat != null) break;
+                            }
+                            catch { }
+                        }
+                    }
+                    resolvedOverrides.Add(mat);
+                }
+
+                var ovrOptions = new ExportOptions(
+                    meshFormat: EMeshFormat.Gltf2,
+                    meshQuality: EMeshQuality.Highest,
+                    texturePlatform: ETexturePlatform.DesktopMobile,
+                    textureFormat: ETextureFormat.Jpeg,
+                    textureQuality: 82,
+                    materialDepth: EMaterialDepth.AllLayers,
+                    exportMaterials: true,
+                    exportMorphTargets: false,
+                    maxLodTriangles: 15000,
+                    maxTextureSize: 1024,
+                    materialSlotOverrides: resolvedOverrides
+                );
+                var ovrStage = Path.Combine(outDir, $"_stage_ovr_{ovrIdx}");
+                Directory.CreateDirectory(ovrStage);
+                try
+                {
+                    var ovrSession = new ExportSession();
+                    ovrSession.Add(entry.MeshObj);
+                    var ovrResults = ovrSession.RunAsync(ovrStage, ovrOptions).GetAwaiter().GetResult();
+                    var glbPath = ovrResults
+                        .Where(r => r.Success && r.DiskFilePaths != null)
+                        .SelectMany(r => r.DiskFilePaths!)
+                        .FirstOrDefault(f => f.EndsWith(".glb", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".gltf", StringComparison.OrdinalIgnoreCase));
+                    if (!string.IsNullOrEmpty(glbPath) && File.Exists(glbPath))
+                    {
+                        var ext = Path.GetExtension(glbPath).ToLowerInvariant();
+                        var candidateName = $"{entry.SafeStem}{ext}";
+                        int suffix = 2;
+                        while (!usedFileNames.Add(candidateName))
+                            candidateName = $"{entry.SafeStem}-{suffix++}{ext}";
+                        File.Copy(glbPath, Path.Combine(finalModelsDir, candidateName), overwrite: true);
+                        exportedMeshRelByObjPath[objPath] = $"models/{candidateName}";
+                    }
+                }
+                catch { }
+                finally
+                {
+                    try { Directory.Delete(ovrStage, true); } catch { }
+                }
+            }
         }
 
         // 6. Parallel batched export of ALL unique icons
@@ -784,7 +872,7 @@ internal static class Program
         var uePath = PackagePathToUePath(packagePath);
         var classPath = uePath.EndsWith("_C", StringComparison.OrdinalIgnoreCase) ? uePath : uePath + "_C";
 
-        string smObjectPath = FindMeshInBlueprintWithInheritance(exports, bpObj, provider, 0);
+        var (smObjectPath, overrideMaterials) = FindMeshAndOverridesInBlueprintWithInheritance(exports, bpObj, provider, 0);
         var snapData = ExtractSnapsWithInheritance(exports, bpObj, provider, 0);
 
         return new BpRecord
@@ -795,33 +883,49 @@ internal static class Program
             ClassName = $"BlueprintGeneratedClass {classPath}",
             StaticMeshObjectPath = smObjectPath,
             StaticMeshStem = ExtractStemFromObjectPath(smObjectPath),
+            OverrideMaterialPaths = overrideMaterials,
             SnapData = snapData,
         };
     }
 
-    private static string FindMeshInBlueprintWithInheritance(JArray exports, JObject bpObj, DefaultFileProvider provider, int depth)
+    private static (string MeshPath, string[] OverrideMaterials) FindMeshAndOverridesInBlueprintWithInheritance(JArray exports, JObject bpObj, DefaultFileProvider provider, int depth)
     {
-        if (depth > 6) return "";
+        if (depth > 6) return ("", []);
+        string foundMesh = "";
+        string[] foundOverrides = [];
         foreach (var token in exports.OfType<JObject>())
         {
             var t = (string?)token["Type"] ?? "";
             if (t.Contains("StaticMeshComponent", StringComparison.OrdinalIgnoreCase) ||
                 t.Contains("SkeletalMeshComponent", StringComparison.OrdinalIgnoreCase))
             {
-                var p = (string?)token["Properties"]?["StaticMesh"]?["ObjectPath"]
-                     ?? (string?)token["Properties"]?["SkeletalMesh"]?["ObjectPath"]
-                     ?? (string?)token["Properties"]?["SkinnedAsset"]?["ObjectPath"];
-                if (!string.IsNullOrWhiteSpace(p)) return p;
+                var props = token["Properties"] as JObject;
+                var p = (string?)props?["StaticMesh"]?["ObjectPath"]
+                     ?? (string?)props?["SkeletalMesh"]?["ObjectPath"]
+                     ?? (string?)props?["SkinnedAsset"]?["ObjectPath"];
+                if (props?["OverrideMaterials"] is JArray ovrArr && ovrArr.Count > 0 && foundOverrides.Length == 0)
+                {
+                    var paths = ovrArr.Select(x => (string?)x?["ObjectPath"] ?? "").ToArray();
+                    if (paths.Any(s => !string.IsNullOrWhiteSpace(s)))
+                        foundOverrides = paths;
+                }
+                if (!string.IsNullOrWhiteSpace(p) && string.IsNullOrWhiteSpace(foundMesh))
+                    foundMesh = p;
             }
         }
-        // Check Super if mesh is inherited
+        if (!string.IsNullOrWhiteSpace(foundMesh))
+            return (foundMesh, foundOverrides);
+
+        // Check Super if mesh is inherited (preserve child OverrideMaterials if set!)
         var superPath = (string?)bpObj["Super"]?["ObjectPath"];
-        if (string.IsNullOrWhiteSpace(superPath)) return "";
+        if (string.IsNullOrWhiteSpace(superPath)) return ("", foundOverrides);
         var superExports = TryLoadPackageJArray(StripObjectIndex(superPath), provider);
-        if (superExports is null) return "";
+        if (superExports is null) return ("", foundOverrides);
         var superBp = superExports.OfType<JObject>()
             .FirstOrDefault(t => string.Equals((string?)t["Type"], "BlueprintGeneratedClass", StringComparison.OrdinalIgnoreCase));
-        return superBp is not null ? FindMeshInBlueprintWithInheritance(superExports, superBp, provider, depth + 1) : "";
+        if (superBp is null) return ("", foundOverrides);
+        var (superMesh, superOverrides) = FindMeshAndOverridesInBlueprintWithInheritance(superExports, superBp, provider, depth + 1);
+        return (superMesh, foundOverrides.Length > 0 ? foundOverrides : superOverrides);
     }
 
     private static Dictionary<string, object?>? ExtractSnapsWithInheritance(
@@ -2143,6 +2247,7 @@ internal static class Program
         public string ClassName { get; init; } = "";
         public string StaticMeshObjectPath { get; init; } = "";
         public string StaticMeshStem { get; init; } = "";
+        public string[] OverrideMaterialPaths { get; init; } = [];
         public Dictionary<string, object?>? SnapData { get; init; }
     }
 

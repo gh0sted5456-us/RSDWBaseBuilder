@@ -1,6 +1,6 @@
 {
   "name": "rsdw-base-builder-offline",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "Offline desktop editor for RuneScape: Dragonwilds with custom modded building kit extraction, diffing, and export.",
   "main": "src/main.js",
   "private": true,

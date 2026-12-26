@@ -2510,13 +2510,14 @@ import {
     if (!mat || !isGlassMaterial(mat)) return false;
     const style = inferGlassStyle(mat.name);
     const hasDiffuse = Boolean(mat.map);
-    const isWhiteFallback = !hasDiffuse && mat.color && mat.color.r > 0.94 && mat.color.g > 0.94 && mat.color.b > 0.94;
-    if (isWhiteFallback) {
+    const isWhiteFallback = mat.color && mat.color.r > 0.94 && mat.color.g > 0.94 && mat.color.b > 0.94;
+    const hasNamedTint = /amber|honey|gold|yellow|jade|emerald|green|ruby|crimson|rose|red|violet|purple|amethyst|sky|azure|blue|sapphire|pixel|stained|mosaic|frost|smoke|crystal|sugar/i.test(mat.name || "");
+    if (isWhiteFallback && (!hasDiffuse || hasNamedTint)) {
       mat.color.setHex(style.hex);
     }
     mat.transparent = true;
     if (!Number.isFinite(mat.opacity) || mat.opacity >= 0.98 || mat.opacity <= 0.01) {
-      mat.opacity = hasDiffuse ? 0.72 : style.opacity;
+      mat.opacity = hasDiffuse ? Math.min(0.68, style.opacity + 0.14) : style.opacity;
     }
     if (typeof mat.roughness === "number") {
       if (!mat.roughnessMap && mat.roughness >= 0.65) {
@@ -2536,16 +2537,139 @@ import {
     return true;
   }
 
+  function applyRsdwShaderEnhancements(mat, shaderMeta) {
+    if (!mat || !shaderMeta || typeof shaderMeta !== "object") return;
+    if (mat.userData?.rsdwShaderApplied) return;
+
+    const uvTiling = Array.isArray(shaderMeta.uvTiling) ? shaderMeta.uvTiling : [1, 1];
+    const tileU = Number(uvTiling[0]) || 1;
+    const tileV = Number(uvTiling[1]) || 1;
+    const applyRepeat = (tex) => {
+      if (!tex) return;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      if (Math.abs(tileU - 1) > 0.01 || Math.abs(tileV - 1) > 0.01) {
+        tex.repeat.set(tileU, tileV);
+      }
+      tex.needsUpdate = true;
+    };
+    applyRepeat(mat.map);
+    applyRepeat(mat.normalMap);
+    applyRepeat(mat.roughnessMap);
+    applyRepeat(mat.metalnessMap);
+    applyRepeat(mat.aoMap);
+    applyRepeat(mat.emissiveMap);
+
+    const tileCm = Number(shaderMeta.tileCm) || 0;
+    const useTriplanar = Boolean(shaderMeta.worldAligned && tileCm > 0 && mat.map);
+    const residualGain = Math.max(1.0, Math.min(2.5, Number(shaderMeta.residualGain) || 1.0));
+    const useGain = residualGain > 1.02;
+    const veilArr = Array.isArray(shaderMeta.veilColor) ? shaderMeta.veilColor : null;
+    const hasVeil = Boolean(veilArr && (veilArr[0] > 0.002 || veilArr[1] > 0.002 || veilArr[2] > 0.002));
+
+    if (!useTriplanar && !useGain && !hasVeil) return;
+
+    const tileMeters = Math.max(0.15, tileCm / 100.0);
+    const cacheKey = `rsdw_sh_${useTriplanar ? "tri" : "uv"}_${useGain ? "g" : ""}_${hasVeil ? "v" : ""}`;
+    mat.customProgramCacheKey = () => cacheKey;
+    mat.userData = { ...(mat.userData || {}), rsdwShaderApplied: true };
+
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uRsdwTileScale = { value: 1.0 / tileMeters };
+      shader.uniforms.uRsdwResidualGain = { value: residualGain };
+      shader.uniforms.uRsdwVeilColor = {
+        value: hasVeil ? new THREE.Color(veilArr[0], veilArr[1], veilArr[2]) : new THREE.Color(0, 0, 0),
+      };
+
+      if (useTriplanar) {
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            "#include <common>",
+            `#include <common>
+varying vec3 vRsdwLocalPos;
+varying vec3 vRsdwLocalNormal;`
+          )
+          .replace(
+            "#include <begin_vertex>",
+            `#include <begin_vertex>
+vRsdwLocalPos = position;
+vRsdwLocalNormal = normalize(objectNormal);`
+          );
+
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            "#include <common>",
+            `#include <common>
+uniform float uRsdwTileScale;
+varying vec3 vRsdwLocalPos;
+varying vec3 vRsdwLocalNormal;
+vec4 rsdwSampleTriplanar(sampler2D tex, vec3 pos, vec3 nrm, float scale) {
+  vec3 w = pow(abs(nrm), vec3(4.0));
+  w /= max(w.x + w.y + w.z, 0.0001);
+  vec2 uvX = pos.zy * scale;
+  vec2 uvY = pos.xz * scale;
+  vec2 uvZ = pos.xy * scale;
+  return texture2D(tex, uvX) * w.x + texture2D(tex, uvY) * w.y + texture2D(tex, uvZ) * w.z;
+}`
+          )
+          .replace(
+            "#include <map_fragment>",
+            `#ifdef USE_MAP
+  vec4 sampledDiffuseColor = rsdwSampleTriplanar(map, vRsdwLocalPos, normalize(vRsdwLocalNormal), uRsdwTileScale);
+  diffuseColor *= sampledDiffuseColor;
+#endif
+${useGain ? "diffuseColor.rgb = min(diffuseColor.rgb * uRsdwResidualGain, vec3(1.4));" : ""}`
+          );
+      }
+
+      if (useGain) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          "#include <common>",
+          `#include <common>
+uniform float uRsdwResidualGain;`
+        );
+        if (!useTriplanar) {
+          shader.fragmentShader = shader.fragmentShader.replace(
+            "#include <map_fragment>",
+            `#include <map_fragment>
+diffuseColor.rgb = min(diffuseColor.rgb * uRsdwResidualGain, vec3(1.4));`
+          );
+        }
+      }
+
+      if (hasVeil) {
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            "#include <common>",
+            `#include <common>
+uniform vec3 uRsdwVeilColor;`
+          )
+          .replace(
+            "#include <emissivemap_fragment>",
+            `#include <emissivemap_fragment>
+float rsdwFresnel = pow(1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0), 2.8);
+totalEmissiveRadiance += uRsdwVeilColor * (0.28 + rsdwFresnel * 0.95);`
+          );
+      }
+    };
+    mat.needsUpdate = true;
+  }
+
   function normalizeModdedMaterial(mat, kitId = "") {
     if (!mat) return mat;
-    if (mat.map) {
-      mat.map.colorSpace = THREE.SRGBColorSpace;
-      mat.map.anisotropy = Math.min(8, renderer?.capabilities?.getMaxAnisotropy?.() || 4);
-      mat.map.generateMipmaps = true;
+    const maxAniso = Math.min(8, renderer?.capabilities?.getMaxAnisotropy?.() || 4);
+    for (const tex of [mat.map, mat.normalMap, mat.roughnessMap, mat.metalnessMap, mat.aoMap, mat.emissiveMap]) {
+      if (!tex) continue;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.anisotropy = maxAniso;
+      tex.generateMipmaps = true;
     }
+    if (mat.map) mat.map.colorSpace = THREE.SRGBColorSpace;
     if (mat.emissiveMap) mat.emissiveMap.colorSpace = THREE.SRGBColorSpace;
 
     const glassUpgraded = enhanceGlassMaterial(mat);
+    const shaderMeta = mat.userData?.rsdwShader || null;
 
     if (!glassUpgraded) {
       if (mat.transparent && mat.opacity >= 0.99 && !mat.alphaMap && mat.alphaTest === 0) {
@@ -2572,11 +2696,12 @@ import {
         }
         if (typeof mat.roughness === "number") mat.roughness = Math.max(mat.roughness, 0.78);
       }
+      if (shaderMeta) applyRsdwShaderEnhancements(mat, shaderMeta);
       mat.needsUpdate = true;
     }
 
     // Deduplicate identical untextured materials within the same mod kit to cut shader/state switches
-    if (!mat.map && !mat.normalMap && !mat.roughnessMap && !mat.metalnessMap && !mat.emissiveMap && !mat.aoMap && !mat.alphaMap) {
+    if (!shaderMeta && !mat.map && !mat.normalMap && !mat.roughnessMap && !mat.metalnessMap && !mat.emissiveMap && !mat.aoMap && !mat.alphaMap) {
       const key = [
         kitId || "mod",
         mat.type || "mat",
