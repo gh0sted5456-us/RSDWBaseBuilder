@@ -3610,3 +3610,100 @@ test("Bridge status report exposes failed piece counts & sendRetryFailedCommand 
     await new Promise((r) => server.close(r));
   }
 });
+
+test("sendPurgeAreaCommand (dry_run + purge) and sendClearPropsCommand post expected bridge payloads", async () => {
+  const { sendPurgeAreaCommand, sendClearPropsCommand } = require("../src/game-bridge");
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => { body += c.toString("utf8"); });
+    req.on("end", () => {
+      const parsed = JSON.parse(body || "{}");
+      seen.push({ url: req.url, body: parsed });
+      if (req.method === "POST" && req.url === "/purge-area") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          ok: true,
+          dry_run: Boolean(parsed.dry_run),
+          radius_cm: parsed.radius_cm,
+          buildings_count: 14,
+          actors_count: 2,
+          props_count: 9,
+          world_items_count: 3,
+          ghosts_count: 1,
+          buildings_deleted: parsed.dry_run ? 0 : 14,
+          actors_deleted: parsed.dry_run ? 0 : 2,
+          props_deleted: parsed.dry_run ? 0 : 9,
+          world_items_deleted: parsed.dry_run ? 0 : 3,
+          ghosts_deleted: parsed.dry_run ? 0 : 1,
+          total: 29,
+          deleted: parsed.dry_run ? 0 : 29,
+          destroy_fn_sig: "GBM::DestroyBuildingPiece(IntProperty PieceID@0x0) [4B]",
+          message: parsed.dry_run ? "Found 29 target(s) within 15m" : "Purged 29 object(s) within 15m",
+        }));
+        return;
+      }
+      if (req.method === "POST" && req.url === "/clear-props") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          ok: true,
+          deleted: 11,
+          props_deleted: 9,
+          world_items_deleted: 2,
+          radius_cm: parsed.radius_cm,
+          message: "Cleared 11 decorative prop(s) (9 static props, 2 stuck world items)",
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  const bridgeUrl = `http://127.0.0.1:${port}`;
+  try {
+    const scan = await sendPurgeAreaCommand({
+      radiusCm: 1500,
+      includeBuildings: true,
+      includeDecorations: true,
+      includeGhosts: true,
+      dryRun: true,
+      bridgeUrl,
+    });
+    assert.equal(scan.ok, true);
+    assert.equal(scan.dryRun, true);
+    assert.equal(scan.total, 29);
+    assert.equal(scan.deleted, 0);
+    assert.equal(scan.propsCount, 9);
+    assert.equal(scan.buildingsCount, 14);
+    assert.equal(seen[0].url, "/purge-area");
+    assert.equal(seen[0].body.dry_run, true);
+    assert.equal(seen[0].body.radius_cm, 1500);
+
+    const purged = await sendPurgeAreaCommand({
+      radiusCm: 1500,
+      includeBuildings: true,
+      includeDecorations: true,
+      includeGhosts: true,
+      dryRun: false,
+      bridgeUrl,
+    });
+    assert.equal(purged.ok, true);
+    assert.equal(purged.dryRun, false);
+    assert.equal(purged.deleted, 29);
+    assert.equal(purged.propsDeleted, 9);
+    assert.equal(purged.buildingsDeleted, 14);
+
+    const cleared = await sendClearPropsCommand({ radiusCm: 5000, bridgeUrl });
+    assert.equal(cleared.ok, true);
+    assert.equal(cleared.deleted, 11);
+    assert.equal(cleared.propsDeleted, 9);
+    assert.equal(cleared.worldItemsDeleted, 2);
+    assert.equal(seen[2].url, "/clear-props");
+    assert.equal(seen[2].body.radius_cm, 5000);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});

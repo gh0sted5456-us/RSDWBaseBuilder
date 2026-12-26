@@ -1240,6 +1240,11 @@ async function sendSpawnBuildCommand({
           piecesTotal: res?.pieces_total ?? (Array.isArray(buildJson.pieces) ? buildJson.pieces.length : 0),
           extrasTotal: res?.extras_total ?? (totalObjects - (Array.isArray(buildJson.pieces) ? buildJson.pieces.length : 0)),
           remapped: res?.remapped || 0,
+          totalWaves: res?.total_waves || 0,
+          batchSize: res?.batch_size || 0,
+          batchIntervalMs: res?.batch_interval_ms || 0,
+          waveSettleMs: res?.wave_settle_ms || 0,
+          etaSeconds: res?.eta_seconds || 0,
           spawnFnSig: res?.spawn_fn_sig || "",
         };
       } catch (err) {
@@ -1347,6 +1352,72 @@ async function sendDeleteGhostsCommand(appDataRoot = "", { bridgeUrl = NATIVE_BR
   }
 }
 
+async function sendClearPropsCommand({ radiusCm = 5000, bridgeUrl = NATIVE_BRIDGE_URL } = {}) {
+  const res = await requestNativeBridge(
+    "POST",
+    "/clear-props",
+    { radius_cm: Number.isFinite(Number(radiusCm)) ? Number(radiusCm) : 5000 },
+    { bridgeUrl, timeoutMs: 10000 }
+  );
+  if (res && res.ok === false) {
+    throw new Error(res.error || "Bridge rejected clear-props request.");
+  }
+  return {
+    ok: true,
+    transport: "native_dll_http",
+    deleted: res?.deleted || 0,
+    propsDeleted: res?.props_deleted || 0,
+    worldItemsDeleted: res?.world_items_deleted || 0,
+    radiusCm: res?.radius_cm ?? radiusCm,
+    message: res?.message || `Cleared ${res?.deleted || 0} decorative prop(s).`,
+  };
+}
+
+async function sendPurgeAreaCommand({
+  radiusCm = 1500,
+  includeBuildings = true,
+  includeDecorations = true,
+  includeGhosts = true,
+  dryRun = false,
+  bridgeUrl = NATIVE_BRIDGE_URL,
+} = {}) {
+  const res = await requestNativeBridge(
+    "POST",
+    "/purge-area",
+    {
+      radius_cm: Number.isFinite(Number(radiusCm)) ? Number(radiusCm) : 1500,
+      include_buildings: Boolean(includeBuildings),
+      include_decorations: Boolean(includeDecorations),
+      include_ghosts: Boolean(includeGhosts),
+      dry_run: Boolean(dryRun),
+    },
+    { bridgeUrl, timeoutMs: 18000 }
+  );
+  if (res && res.ok === false) {
+    throw new Error(res.error || "Bridge rejected purge-area request.");
+  }
+  return {
+    ok: true,
+    transport: "native_dll_http",
+    dryRun: Boolean(res?.dry_run ?? dryRun),
+    radiusCm: res?.radius_cm ?? radiusCm,
+    buildingsCount: res?.buildings_count || 0,
+    actorsCount: res?.actors_count || 0,
+    propsCount: res?.props_count || 0,
+    worldItemsCount: res?.world_items_count || 0,
+    ghostsCount: res?.ghosts_count || 0,
+    buildingsDeleted: res?.buildings_deleted || 0,
+    actorsDeleted: res?.actors_deleted || 0,
+    propsDeleted: res?.props_deleted || 0,
+    worldItemsDeleted: res?.world_items_deleted || 0,
+    ghostsDeleted: res?.ghosts_deleted || 0,
+    total: res?.total || 0,
+    deleted: res?.deleted || 0,
+    destroyFnSig: res?.destroy_fn_sig || "",
+    message: res?.message || "",
+  };
+}
+
 async function sendRetryFailedCommand({ zLiftCm = 0.5, bridgeUrl = NATIVE_BRIDGE_URL } = {}) {
   const res = await requestNativeBridge(
     "POST",
@@ -1403,6 +1474,8 @@ module.exports = {
   sendCaptureNearbyCommand,
   readCapturedBuildJson,
   sendDeleteGhostsCommand,
+  sendClearPropsCommand,
+  sendPurgeAreaCommand,
   sendRetryFailedCommand,
   sendCancelBridgeCommand,
 };

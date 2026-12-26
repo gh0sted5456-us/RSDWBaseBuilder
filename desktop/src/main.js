@@ -88,6 +88,8 @@ const {
   sendCaptureNearbyCommand,
   readCapturedBuildJson,
   sendDeleteGhostsCommand,
+  sendClearPropsCommand,
+  sendPurgeAreaCommand,
   sendRetryFailedCommand,
   sendCancelBridgeCommand,
 } = require("./game-bridge");
@@ -1569,6 +1571,12 @@ function registerIpcHandlers(envPaths) {
   });
   ipcMain.handle("rsdw:live-bridge-delete-ghosts", () => {
     return sendDeleteGhostsCommand();
+  });
+  ipcMain.handle("rsdw:live-bridge-clear-props", (_evt, opts) => {
+    return sendClearPropsCommand(opts || {});
+  });
+  ipcMain.handle("rsdw:live-bridge-purge-area", (_evt, opts) => {
+    return sendPurgeAreaCommand(opts || {});
   });
   ipcMain.handle("rsdw:live-bridge-retry-failed", (_evt, opts) => {
     return sendRetryFailedCommand(opts || {});

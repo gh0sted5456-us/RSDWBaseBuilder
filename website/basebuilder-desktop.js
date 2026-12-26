@@ -5862,7 +5862,9 @@ export async function initDesktopUi(bridge) {
             <div class="rsdw-card__row" style="gap:8px;flex-wrap:wrap;">
               <div>
                 <strong>[${escapeHtml(stateLabel)}]${st.build_name ? ` ${escapeHtml(st.build_name)}` : ""}</strong>
+                ${isSpawning && Number(st.total_waves || 0) > 0 ? `<span style="margin-left:8px;color:#e6c278;">Wave <strong>${Number(st.current_wave || 1)}/${Number(st.total_waves)}</strong>${st.wave_label ? ` (${escapeHtml(st.wave_label)})` : ""}</span>` : ""}
                 <span style="margin-left:8px;opacity:0.9;">Placed: <strong>${dispatched.toLocaleString()}</strong>/${total.toLocaleString()}</span>
+                ${isSpawning && Number(st.eta_seconds || 0) > 0.5 ? `<span style="margin-left:8px;opacity:0.85;">~${Math.ceil(Number(st.eta_seconds))}s left</span>` : ""}
                 <span style="margin-left:8px;${failed > 0 ? "color:#fca5a5;font-weight:700;" : "opacity:0.85;"}">Failed: ${failed.toLocaleString()}</span>
                 ${skipped > 0 ? `<span style="margin-left:8px;opacity:0.85;">Skipped: ${skipped.toLocaleString()}</span>` : ""}
                 ${recovered > 0 ? `<span style="margin-left:8px;color:#8ee6b4;">Recovered: ${recovered.toLocaleString()}</span>` : ""}
@@ -5880,6 +5882,54 @@ export async function initDesktopUi(bridge) {
         })()}
         ${liveUiOpts.errorMsg ? `<div class="rsdw-status-banner rsdw-status-banner--error">${escapeHtml(liveUiOpts.errorMsg)}</div>` : ""}
         ${liveUiOpts.busyMsg ? `<div class="rsdw-status-banner rsdw-status-banner--ok">${escapeHtml(liveUiOpts.busyMsg)}</div>` : ""}
+      </div>
+
+      <div class="rsdw-card">
+        <div class="rsdw-card__row" style="align-items:flex-start;gap:12px;flex-wrap:wrap;">
+          <div>
+            <h3>Purge Area (Player Buildings &amp; Phantom Decorations)</h3>
+            <p class="rsdw-muted">Removes stuck/phantom bridge decorations (including from earlier sessions), world items, ghosts, and player building pieces within a chosen radius around your character. Safely ignores native world terrain &amp; map geometry.</p>
+          </div>
+        </div>
+        <div class="rsdw-form-grid" style="margin-top:8px;">
+          <label class="rsdw-field">
+            <span>Purge Radius Around Player</span>
+            <select id="live-purge-radius">
+              ${[5, 10, 15, 25, 50, 100]
+                .map(
+                  (m) =>
+                    `<option value="${m}" ${Number(liveUiOpts.purgeRadiusM || 15) === m ? "selected" : ""}>${m}m Radius (${m * 100} cm)</option>`
+                )
+                .join("")}
+            </select>
+          </label>
+          <div class="rsdw-field" style="grid-column:span 2;justify-content:center;">
+            <div class="rsdw-btn-row" style="gap:14px;flex-wrap:wrap;margin-top:6px;">
+              <label class="mod-filter-toggle">
+                <input id="live-purge-decor" type="checkbox" ${liveUiOpts.purgeDecorations !== false ? "checked" : ""} />
+                <span>Phantom Decorations &amp; Props</span>
+              </label>
+              <label class="mod-filter-toggle">
+                <input id="live-purge-buildings" type="checkbox" ${liveUiOpts.purgeBuildings !== false ? "checked" : ""} />
+                <span>Player Building Pieces</span>
+              </label>
+              <label class="mod-filter-toggle">
+                <input id="live-purge-ghosts" type="checkbox" ${liveUiOpts.purgeGhosts !== false ? "checked" : ""} />
+                <span>Ghosts</span>
+              </label>
+            </div>
+          </div>
+        </div>
+        <div class="rsdw-btn-row" style="margin-top:10px;flex-wrap:wrap;">
+          <button type="button" id="live-purge-scan" class="rsdw-btn rsdw-btn--info">Scan Range</button>
+          <button type="button" id="live-purge-run" class="rsdw-btn rsdw-btn--danger">${
+            Date.now() < (liveUiOpts.purgeConfirmUntil || 0)
+              ? `Confirm Purge (${Number(liveUiOpts.purgeRadiusM || 15)}m)?`
+              : `Purge Area (${Number(liveUiOpts.purgeRadiusM || 15)}m)`
+          }</button>
+          <button type="button" id="live-clear-props" class="rsdw-btn rsdw-btn--sm">Clear Phantom Props (50m)</button>
+        </div>
+        ${liveUiOpts.purgeStatusMsg ? `<div class="rsdw-status-banner ${liveUiOpts.purgeStatusErr ? "rsdw-status-banner--error" : "rsdw-status-banner--ok"}" style="margin-top:8px;">${escapeHtml(liveUiOpts.purgeStatusMsg)}</div>` : ""}
       </div>
 
       <div class="rsdw-card">
@@ -6065,8 +6115,9 @@ export async function initDesktopUi(bridge) {
           yawOffset: liveUiOpts.yawOffset,
         });
         const queuedCount = Number(res?.total ?? buildJson.pieces.length);
-        liveUiOpts.busyMsg = `Spawning ${queuedCount} piece(s) in-game via RSDWBuilderBridge${res?.remapped ? ` (${res.remapped} remapped)` : ""}…`;
-        bridge.showNotice(`Pushed ${queuedCount} piece(s) to game!`);
+        const waveNote = res?.totalWaves ? ` in ${res.totalWaves} bottom-up waves` : "";
+        liveUiOpts.busyMsg = `Spawning ${queuedCount} piece(s)${waveNote} via RSDWBuilderBridge${res?.remapped ? ` (${res.remapped} remapped)` : ""}…`;
+        bridge.showNotice(`Pushed ${queuedCount} piece(s)${waveNote} to game!`);
         // Immediately pull live status & start active progress polling until spawning completes
         await pollLiveBridge({ force: true });
         syncLivePollLifecycle();
@@ -6111,6 +6162,109 @@ export async function initDesktopUi(bridge) {
     managerBody.querySelector("#live-delete-ghosts")?.addEventListener("click", async () => {
       await api.deleteInGameGhosts();
       liveUiOpts.busyMsg = "Sent delete_ghosts request to game bridge.";
+      renderLiveTab();
+    });
+
+    // Purge Area & Clear Phantom Props controls
+    const resetLivePurgeConfirm = () => {
+      liveUiOpts.purgeConfirmUntil = 0;
+      if (liveUiOpts._purgeConfirmTimer) {
+        clearTimeout(liveUiOpts._purgeConfirmTimer);
+        liveUiOpts._purgeConfirmTimer = 0;
+      }
+    };
+    managerBody.querySelector("#live-purge-radius")?.addEventListener("change", (e) => {
+      liveUiOpts.purgeRadiusM = Number(e.target.value) || 15;
+      resetLivePurgeConfirm();
+      renderLiveTab();
+    });
+    managerBody.querySelector("#live-purge-decor")?.addEventListener("change", (e) => {
+      liveUiOpts.purgeDecorations = Boolean(e.target.checked);
+      resetLivePurgeConfirm();
+    });
+    managerBody.querySelector("#live-purge-buildings")?.addEventListener("change", (e) => {
+      liveUiOpts.purgeBuildings = Boolean(e.target.checked);
+      resetLivePurgeConfirm();
+    });
+    managerBody.querySelector("#live-purge-ghosts")?.addEventListener("change", (e) => {
+      liveUiOpts.purgeGhosts = Boolean(e.target.checked);
+      resetLivePurgeConfirm();
+    });
+
+    async function runLivePurgeArea(dryRun, triggerBtn) {
+      const radiusM = Number(liveUiOpts.purgeRadiusM || 15);
+      const includeDecorations = liveUiOpts.purgeDecorations !== false;
+      const includeBuildings = liveUiOpts.purgeBuildings !== false;
+      const includeGhosts = liveUiOpts.purgeGhosts !== false;
+      if (!includeDecorations && !includeBuildings && !includeGhosts) {
+        liveUiOpts.purgeStatusErr = true;
+        liveUiOpts.purgeStatusMsg = "Select at least one category to scan or purge.";
+        renderLiveTab();
+        return;
+      }
+      if (triggerBtn) triggerBtn.disabled = true;
+      liveUiOpts.purgeStatusErr = false;
+      liveUiOpts.purgeStatusMsg = dryRun ? `Scanning objects within ${radiusM}m…` : `Purging selected objects within ${radiusM}m…`;
+      renderLiveTab();
+      try {
+        const res = await api.purgeInGameArea({
+          radiusCm: Math.round(radiusM * 100),
+          includeBuildings,
+          includeDecorations,
+          includeGhosts,
+          dryRun: Boolean(dryRun),
+        });
+        liveUiOpts.purgeStatusErr = false;
+        liveUiOpts.purgeStatusMsg =
+          res?.message || (dryRun ? `Found ${res?.total || 0} object(s) within ${radiusM}m.` : `Purged ${res?.deleted || 0} object(s).`);
+        bridge.showNotice?.(liveUiOpts.purgeStatusMsg);
+        if (!dryRun) await pollLiveBridge({ force: true });
+      } catch (err) {
+        liveUiOpts.purgeStatusErr = true;
+        liveUiOpts.purgeStatusMsg = err?.message || String(err);
+      } finally {
+        if (triggerBtn) triggerBtn.disabled = false;
+      }
+      renderLiveTab();
+    }
+
+    managerBody.querySelector("#live-purge-scan")?.addEventListener("click", (e) => {
+      resetLivePurgeConfirm();
+      runLivePurgeArea(true, e.currentTarget);
+    });
+    managerBody.querySelector("#live-purge-run")?.addEventListener("click", (e) => {
+      const radiusM = Number(liveUiOpts.purgeRadiusM || 15);
+      if (Date.now() > (liveUiOpts.purgeConfirmUntil || 0)) {
+        liveUiOpts.purgeConfirmUntil = Date.now() + 6000;
+        liveUiOpts.purgeStatusErr = false;
+        liveUiOpts.purgeStatusMsg = `Click "Confirm Purge (${radiusM}m)?" again within 6 seconds to permanently delete selected items in range.`;
+        if (liveUiOpts._purgeConfirmTimer) clearTimeout(liveUiOpts._purgeConfirmTimer);
+        liveUiOpts._purgeConfirmTimer = setTimeout(() => {
+          liveUiOpts.purgeConfirmUntil = 0;
+          if (!managerBackdrop.hidden && activeTab === "live") renderLiveTab();
+        }, 6200);
+        renderLiveTab();
+        return;
+      }
+      resetLivePurgeConfirm();
+      runLivePurgeArea(false, e.currentTarget);
+    });
+    managerBody.querySelector("#live-clear-props")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      if (btn) btn.disabled = true;
+      liveUiOpts.purgeStatusErr = false;
+      liveUiOpts.purgeStatusMsg = "Sweeping phantom decorative props within 50m…";
+      renderLiveTab();
+      try {
+        const res = await api.clearInGameProps({ radiusCm: 5000 });
+        liveUiOpts.purgeStatusMsg = res?.message || `Cleared ${res?.deleted || 0} decorative prop(s) within 50m.`;
+        bridge.showNotice?.(liveUiOpts.purgeStatusMsg);
+      } catch (err) {
+        liveUiOpts.purgeStatusErr = true;
+        liveUiOpts.purgeStatusMsg = err?.message || String(err);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
       renderLiveTab();
     });
     async function runLiveCaptureWorkflow({ openSavePreset = false, updateMode = false, silent = false } = {}) {

@@ -105,6 +105,8 @@ contextBridge.exposeInMainWorld("rsdwDesktop", {
   captureInGame: (options) => ipcRenderer.invoke("rsdw:live-bridge-capture", options),
   readCapturedBuild: () => ipcRenderer.invoke("rsdw:live-bridge-read-capture"),
   deleteInGameGhosts: () => ipcRenderer.invoke("rsdw:live-bridge-delete-ghosts"),
+  clearInGameProps: (options) => ipcRenderer.invoke("rsdw:live-bridge-clear-props", options || {}),
+  purgeInGameArea: (options) => ipcRenderer.invoke("rsdw:live-bridge-purge-area", options || {}),
   retryFailedInGameSpawn: (options) => ipcRenderer.invoke("rsdw:live-bridge-retry-failed", options || {}),
   cancelInGameSpawn: () => ipcRenderer.invoke("rsdw:live-bridge-cancel"),
 

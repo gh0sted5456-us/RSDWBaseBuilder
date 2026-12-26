@@ -141,12 +141,26 @@ namespace RC
             __declspec(dllimport) auto GetFieldMask() const -> const uint8_t&;
         };
 
+        class UField;
+        class UEnum;
         class UStruct;
         class UScriptStruct;
         class UClass;
         class UFunction;
         class UWorld;
         class UEngine;
+
+        class FByteProperty : public FProperty
+        {
+          public:
+            __declspec(dllimport) auto GetEnum() -> TObjectPtr<UEnum>&;
+        };
+
+        class FEnumProperty : public FProperty
+        {
+          public:
+            __declspec(dllimport) auto GetEnum() -> TObjectPtr<UEnum>&;
+        };
 
         class FStructProperty : public FProperty
         {
@@ -212,9 +226,20 @@ namespace RC
             __declspec(dllimport) auto GetWorld() const -> UWorld*;
         };
 
-        class UStruct : public UObject
+        class UField : public UObject
         {
           public:
+            __declspec(dllimport) auto GetNext() -> TObjectPtr<UField>&;
+        };
+
+        class UEnum : public UField
+        {
+        };
+
+        class UStruct : public UField
+        {
+          public:
+            __declspec(dllimport) auto GetChildren() -> TObjectPtr<UField>&;
             __declspec(dllimport) auto GetChildProperties() -> FField*&;
             __declspec(dllimport) auto GetSuperStruct() -> UStruct*&;
             __declspec(dllimport) auto GetPropertiesSize() -> int32_t&;

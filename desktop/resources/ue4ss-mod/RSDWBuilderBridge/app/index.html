@@ -614,6 +614,9 @@
       <button class="tab-btn" data-tab="export" type="button">
         <span>Export</span>
       </button>
+      <button class="tab-btn" data-tab="purge" type="button">
+        <span>Purge</span>
+      </button>
       <button class="tab-btn" data-tab="paks" type="button">
         <span>Paks</span>
         <span id="badge-paks" class="tab-badge" hidden>0</span>
@@ -808,7 +811,55 @@
         </div>
       </section>
 
-      <!-- TAB 3: HEALTH & PAKS SYNC -->
+      <!-- TAB 3: PURGE AREA (Buildings & Phantom Decorations) -->
+      <section id="tab-purge" class="list" hidden>
+        <div class="panel">
+          <div class="section-title">1. Purge Radius Around Character</div>
+          <div class="range-box" style="margin-top:0;">
+            <div class="row row--between">
+              <div class="chips" id="purge-presets">
+                <button class="chip" type="button" data-purge-m="5">5m</button>
+                <button class="chip" type="button" data-purge-m="10">10m</button>
+                <button class="chip is-active" type="button" data-purge-m="15">15m</button>
+                <button class="chip" type="button" data-purge-m="25">25m</button>
+                <button class="chip" type="button" data-purge-m="50">50m</button>
+                <button class="chip" type="button" data-purge-m="100">100m</button>
+              </div>
+              <span id="purge-readout" class="range-readout">15 m</span>
+            </div>
+            <input id="purge-slider" type="range" min="2" max="150" step="1" value="15" />
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="section-title">2. What to Remove (Safe — Never Touches World Terrain/Map Geometry)</div>
+          <div class="row" style="gap:16px;margin-bottom:12px;">
+            <label class="check-row">
+              <input id="purge-decor" type="checkbox" checked />
+              <span>Phantom Decorations, Props &amp; Stuck World Items</span>
+            </label>
+            <label class="check-row">
+              <input id="purge-buildings" type="checkbox" checked />
+              <span>Player Building Pieces &amp; Structures</span>
+            </label>
+            <label class="check-row">
+              <input id="purge-ghosts" type="checkbox" checked />
+              <span>Ghost Previews</span>
+            </label>
+          </div>
+          <div class="row row--between" style="padding-top:10px;border-top:1px solid var(--border);">
+            <span id="purge-status" style="font-size:12px;color:var(--muted);">Click Scan Range to preview counts, or Purge Area to remove immediately.</span>
+            <div class="row">
+              <button id="btn-purge-inspect" class="btn" type="button" title="List all actor classes within 20m so any stubborn phantom object can be identified">Inspect Nearby</button>
+              <button id="btn-purge-scan" class="btn" type="button">Scan Range</button>
+              <button id="btn-purge-run" class="btn btn--danger btn--lg" type="button">Purge Area (15m)</button>
+            </div>
+          </div>
+          <div id="purge-inspect-box" class="report-failed-list" style="margin-top:8px;white-space:pre-wrap;font-family:Consolas,monospace;" hidden></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: HEALTH & PAKS SYNC -->
       <section id="tab-paks" class="list" hidden>
         <div class="grid" id="health-grid"></div>
         <div class="panel">
@@ -835,6 +886,9 @@
       exportScope: "connected", // connected | radius | world
       exportRadiusM: 25,
       exportSaveAs: "both", // both | preset | project
+      purgeRadiusM: 15,
+      purgeConfirmUntil: 0,
+      purgeConfirmTimer: 0,
       gameHealth: null,
       appHealth: null,
       prefabs: [],
@@ -916,6 +970,12 @@
         `<span>Placed: <strong class="is-ok">${dispatched.toLocaleString()}</strong> / ${total.toLocaleString()}</span>`,
         `<span>Failed: <strong class="${failed > 0 ? "is-fail" : ""}">${failed.toLocaleString()}</strong></span>`,
       ];
+      if (isSpawning && Number(st.total_waves || 0) > 0) {
+        parts.unshift(`<span>Wave: <strong>${Number(st.current_wave || 1)}/${Number(st.total_waves)}</strong>${st.wave_label ? ` (${esc(st.wave_label)})` : ""}</span>`);
+      }
+      if (isSpawning && Number(st.eta_seconds || 0) > 0.5) {
+        parts.push(`<span>ETA: <strong>~${Math.ceil(Number(st.eta_seconds))}s</strong></span>`);
+      }
       if (skipped > 0) parts.push(`<span>Skipped: <strong>${skipped.toLocaleString()}</strong></span>`);
       if (recovered > 0) parts.push(`<span>Recovered: <strong class="is-ok">${recovered.toLocaleString()}</strong></span>`);
       metricsEl.innerHTML = parts.join("");
@@ -969,12 +1029,33 @@
     function switchTab(nextTab) {
       state.tab = nextTab;
       document.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("is-active", b.dataset.tab === nextTab));
-      ["prefabs", "export", "paks"].forEach((t) => {
+      ["prefabs", "export", "purge", "paks"].forEach((t) => {
         document.getElementById("tab-" + t).hidden = t !== nextTab;
       });
       if (nextTab === "paks") {
         refreshDesktopAppBackground(false, true);
       }
+    }
+
+    function resetPurgeConfirm() {
+      state.purgeConfirmUntil = 0;
+      if (state.purgeConfirmTimer) {
+        clearTimeout(state.purgeConfirmTimer);
+        state.purgeConfirmTimer = 0;
+      }
+      const runBtn = document.getElementById("btn-purge-run");
+      if (runBtn) runBtn.textContent = `Purge Area (${state.purgeRadiusM}m)`;
+    }
+
+    function setPurgeRadiusM(meters) {
+      const m = Math.max(2, Math.min(150, Math.round(Number(meters) || 15)));
+      state.purgeRadiusM = m;
+      document.getElementById("purge-slider").value = String(m);
+      document.getElementById("purge-readout").textContent = m + " m";
+      document.querySelectorAll("#purge-presets [data-purge-m]").forEach((btn) => {
+        btn.classList.toggle("is-active", Number(btn.dataset.purgeM) === m);
+      });
+      resetPurgeConfirm();
     }
 
     function setExportScope(scope) {
@@ -1066,9 +1147,14 @@
       }
 
       const canExportNow = Boolean(state.gameHealth?.in_world);
+      const canPurgeNow = canExportNow && (!auth || auth.authorized);
       document.getElementById("btn-quick-export-here").disabled = !canExportNow;
       document.getElementById("btn-export-build").disabled = !canExportNow;
       document.getElementById("btn-scan-count").disabled = !canExportNow;
+      const psBtn = document.getElementById("btn-purge-scan");
+      const prBtn = document.getElementById("btn-purge-run");
+      if (psBtn) psBtn.disabled = !canPurgeNow;
+      if (prBtn) prBtn.disabled = !canPurgeNow;
     }
 
     async function summonPrefabById(id, ghost, triggerBtn = null, kind = "") {
@@ -1578,14 +1664,103 @@
 
     async function handleClearPropsClick() {
       try {
-        const res = await apiJson("/clear-props", { method: "POST", body: "{}" });
-        const msg = `Removed ${res.deleted || 0} decorative prop(s) / actor(s).`;
+        const res = await apiJson("/clear-props", { method: "POST", body: JSON.stringify({ radius_cm: 5000 }) });
+        const msg = res.message || `Removed ${res.deleted || 0} decorative prop(s) within 50m.`;
         showBanner(msg, "ok");
         smNotice(msg);
       } catch (err) { showBanner(err.message || String(err), "err"); }
     }
     document.getElementById("btn-clear-props").addEventListener("click", handleClearPropsClick);
     document.getElementById("btn-clear-props-inline")?.addEventListener("click", handleClearPropsClick);
+
+    // Purge Area Tab controls
+    document.querySelectorAll("#purge-presets [data-purge-m]").forEach((btn) => {
+      btn.addEventListener("click", () => setPurgeRadiusM(btn.dataset.purgeM));
+    });
+    document.getElementById("purge-slider").addEventListener("input", (ev) => {
+      setPurgeRadiusM(ev.target.value);
+    });
+    ["purge-decor", "purge-buildings", "purge-ghosts"].forEach((id) => {
+      document.getElementById(id)?.addEventListener("change", resetPurgeConfirm);
+    });
+
+    async function callPurgeArea(dryRun, triggerBtn) {
+      const includeDecorations = document.getElementById("purge-decor").checked;
+      const includeBuildings = document.getElementById("purge-buildings").checked;
+      const includeGhosts = document.getElementById("purge-ghosts").checked;
+      if (!includeDecorations && !includeBuildings && !includeGhosts) {
+        showBanner("Select at least one category (Phantom Decorations, Player Building Pieces, or Ghosts).", "err");
+        return;
+      }
+      const statusEl = document.getElementById("purge-status");
+      if (triggerBtn) triggerBtn.disabled = true;
+      statusEl.textContent = dryRun ? `Scanning within ${state.purgeRadiusM}m…` : `Purging objects within ${state.purgeRadiusM}m…`;
+      try {
+        const res = await apiJson("/purge-area", {
+          method: "POST",
+          body: JSON.stringify({
+            radius_cm: Math.round(state.purgeRadiusM * 100),
+            include_buildings: includeBuildings,
+            include_decorations: includeDecorations,
+            include_ghosts: includeGhosts,
+            dry_run: Boolean(dryRun),
+          }),
+        });
+        const msg = res.message || (dryRun ? `Found ${res.total || 0} target(s).` : `Purged ${res.deleted || 0} object(s).`);
+        statusEl.textContent = msg;
+        showBanner(msg, "ok");
+        if (!dryRun) {
+          smNotice(msg);
+          refreshGameHealth();
+        }
+      } catch (err) {
+        statusEl.textContent = err.message || "Purge failed";
+        showBanner(err.message || String(err), "err");
+      } finally {
+        if (triggerBtn) triggerBtn.disabled = false;
+      }
+    }
+
+    document.getElementById("btn-purge-inspect").addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      const box = document.getElementById("purge-inspect-box");
+      btn.disabled = true;
+      box.hidden = false;
+      box.textContent = "Inspecting nearby actor classes (20m)…";
+      try {
+        const d = await apiJson("/debug-purge");
+        const lines = [
+          `Destroy RPC: ${d.build_interact_sig || d.selected_destroy_fn || "(none)"}`,
+          `Nearby Classes (20m): ${(d.nearby_actor_classes_20m || []).join(", ") || "(none)"}`,
+          `Non-Map StaticMeshActors: ${(d.nearby_non_uaid_static_meshes || []).join(", ") || "(none)"}`,
+        ];
+        box.textContent = lines.join("\n");
+      } catch (err) {
+        box.textContent = "Inspect failed: " + (err.message || String(err));
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("btn-purge-scan").addEventListener("click", (ev) => {
+      resetPurgeConfirm();
+      callPurgeArea(true, ev.currentTarget);
+    });
+
+    document.getElementById("btn-purge-run").addEventListener("click", (ev) => {
+      const btn = ev.currentTarget;
+      const now = Date.now();
+      if (now > state.purgeConfirmUntil) {
+        state.purgeConfirmUntil = now + 6000;
+        btn.textContent = `Confirm Purge (${state.purgeRadiusM}m)?`;
+        showBanner(`Click "Confirm Purge (${state.purgeRadiusM}m)?" again within 6s to permanently remove selected items in range.`);
+        if (state.purgeConfirmTimer) clearTimeout(state.purgeConfirmTimer);
+        state.purgeConfirmTimer = setTimeout(resetPurgeConfirm, 6200);
+        return;
+      }
+      resetPurgeConfirm();
+      callPurgeArea(false, btn);
+    });
 
     document.getElementById("btn-del-ghosts").addEventListener("click", async () => {
       try {
