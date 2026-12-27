@@ -85,6 +85,7 @@ const {
   testCoopEndpoint,
 } = require("./coop-engine");
 const { getPlatformInfo } = require("./platform-info");
+const { PRIVACY_NOTICES, getPrivacyNotice } = require("./privacy-notices");
 const {
   NATIVE_BRIDGE_URL,
   normalizeBridgePakMode,
@@ -468,6 +469,8 @@ function registerIpcHandlers(envPaths) {
       bridgePort: serverInfo?.port || 0,
       mcpServerPath: envPaths.mcpServerPath,
       config: cfg,
+      privacyNotices: PRIVACY_NOTICES,
+      activePrivacyNotice: getPrivacyNotice(cfg.privacyRegion),
       storage: getStorageStats(),
       extractorAvailable: Boolean(extractorExe),
       extractorPath: extractorExe,

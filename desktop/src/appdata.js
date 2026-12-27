@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
+const { classifyPrivacyRegion, detectSystemPrivacyRegion } = require("./privacy-notices");
 
 const DEFAULT_PERFORMANCE = {
   maxHeapMb: 4096, // 2048 | 4096 | 8192 | 16384
@@ -18,6 +19,11 @@ const DEFAULT_PERFORMANCE = {
 const DEFAULT_CONFIG = {
   schema: "RSDWBaseBuilder.DesktopConfig.v1",
   offlineMode: false,
+  onlineEnabled: true,
+  lanDiscoverable: true,
+  privacyRegion: "",
+  privacyConsentVersion: "",
+  privacyConsentUtc: "",
   autoCheckUpdates: true,
   gameInstallPath: "",
   gameInstallPaths: [], // Multi-install list: [{ path, label }]
@@ -103,9 +109,21 @@ function hydrateConfig(raw) {
   const base = raw && typeof raw === "object" ? raw : {};
   const gameInstallPaths = normalizeDirectoryList(base.gameInstallPaths, base.gameInstallPath || "");
   const extraKitFolders = normalizeDirectoryList(base.extraKitFolders);
+  const offlineMode =
+    typeof base.offlineMode === "boolean"
+      ? base.offlineMode
+      : typeof base.onlineEnabled === "boolean"
+        ? !base.onlineEnabled
+        : DEFAULT_CONFIG.offlineMode;
+  const onlineEnabled = !offlineMode;
+  const privacyRegion = base.privacyRegion ? classifyPrivacyRegion(base.privacyRegion) : detectSystemPrivacyRegion();
   return {
     ...DEFAULT_CONFIG,
     ...base,
+    offlineMode,
+    onlineEnabled,
+    lanDiscoverable: base.lanDiscoverable === undefined ? true : Boolean(base.lanDiscoverable),
+    privacyRegion,
     gameInstallPath: base.gameInstallPath || gameInstallPaths[0]?.path || "",
     gameInstallPaths,
     extraKitFolders,
@@ -230,6 +248,20 @@ function loadConfig(overrideRoot = "") {
         if (prefs.bridgePakMode && ["auto", "settings_menu", "standard"].includes(prefs.bridgePakMode)) {
           patch.bridgePakMode = prefs.bridgePakMode;
         }
+        if (typeof prefs.onlineEnabled === "boolean") {
+          patch.onlineEnabled = prefs.onlineEnabled;
+          patch.offlineMode = !prefs.onlineEnabled;
+        }
+        if (typeof prefs.lanDiscoverable === "boolean") {
+          patch.lanDiscoverable = prefs.lanDiscoverable;
+        }
+        if (typeof prefs.privacyRegion === "string" && prefs.privacyRegion.trim()) {
+          patch.privacyRegion = classifyPrivacyRegion(prefs.privacyRegion);
+        }
+        if (typeof prefs.privacyConsentVersion === "string" && prefs.privacyConsentVersion.trim()) {
+          patch.privacyConsentVersion = prefs.privacyConsentVersion.trim();
+          patch.privacyConsentUtc = prefs.privacyConsentUtc || new Date().toISOString();
+        }
         if (Object.keys(patch).length) {
           writeJsonAtomic(p.configFile, { ...DEFAULT_CONFIG, ...(curRaw || {}), ...patch });
           configCache.delete(p.configFile);
@@ -258,6 +290,11 @@ function saveConfig(patch, overrideRoot = "") {
   const p = ensureAppDataDirs(overrideRoot);
   const current = loadConfig(overrideRoot);
   const nextRaw = { ...current, ...patch };
+  if (patch && typeof patch.onlineEnabled === "boolean" && typeof patch.offlineMode !== "boolean") {
+    nextRaw.offlineMode = !patch.onlineEnabled;
+  } else if (patch && typeof patch.offlineMode === "boolean" && typeof patch.onlineEnabled !== "boolean") {
+    nextRaw.onlineEnabled = !patch.offlineMode;
+  }
   if (patch && patch.performance && typeof patch.performance === "object") {
     nextRaw.performance = normalizePerformanceConfig({ ...current.performance, ...patch.performance });
   }

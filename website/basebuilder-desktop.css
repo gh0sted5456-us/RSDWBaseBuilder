@@ -10507,6 +10507,18 @@ html.is-desktop[data-theme="light"] .rsdw-coop-invite-toast {
   color: #161d2b;
 }
 
+/* Broadcasted Project Room Preview Card (found by Code / IP) */
+.rsdw-coop-preview-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  background: rgba(16, 185, 129, 0.08);
+}
+html.is-desktop[data-theme="light"] .rsdw-coop-preview-card {
+  border-color: rgba(16, 185, 129, 0.48);
+  background: rgba(16, 185, 129, 0.1);
+}
+
 
 
 

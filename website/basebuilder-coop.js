@@ -43,7 +43,7 @@ function formatInviteLink(host, port, pin = "") {
   return cleanPin ? `${base}#${encodeURIComponent(cleanPin)}` : base;
 }
 
-export function initCoopUi({ api, bridge, getProfile, onStatusChange, onOpenBuilder }) {
+export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnlineEnabled, onStatusChange, onOpenBuilder }) {
   const coopApi = api?.coop;
   if (!coopApi || !bridge?.coop) return null;
 
@@ -771,9 +771,10 @@ export function initCoopUi({ api, bridge, getProfile, onStatusChange, onOpenBuil
     const lanPrimary = state.lanAddresses[0]?.address || "127.0.0.1";
     const gatewayIp = state.gatewayIp || "192.168.1.1";
     const port = Number(state.room?.port || state.hostDraft.port || 47840);
+    const onlineEnabled = typeof getOnlineEnabled === "function" ? Boolean(getOnlineEnabled()) : true;
     const activePin = state.connected ? state.activePin : state.hostDraft.pin;
     const lanInviteLink = formatInviteLink(lanPrimary, port, activePin);
-    const publicInviteLink = state.publicIp ? formatInviteLink(state.publicIp, port, activePin) : "";
+    const publicInviteLink = onlineEnabled && state.publicIp ? formatInviteLink(state.publicIp, port, activePin) : "";
     const defaultName = resolvePlayerName(state.hostDraft.hostName);
     const sceneMeta = bridge.getActiveBuildMeta?.() || { placedCount: 0, buildName: "" };
 
@@ -992,21 +993,29 @@ export function initCoopUi({ api, bridge, getProfile, onStatusChange, onOpenBuil
       <div class="rsdw-coop-columns">
         <div class="rsdw-card rsdw-coop-col-card">
           <div class="rsdw-card__row" style="margin-bottom:4px;">
-            <h3>Host Current Project</h3>
+            <h3>Host a Project Room</h3>
             <span class="rsdw-source-tag rsdw-source-tag--base">${Number(sceneMeta.placedCount || 0).toLocaleString()} pcs</span>
           </div>
-          <p class="rsdw-muted" style="margin-bottom:10px;">Share your open 3D build live. Guests automatically stream your modded kits.</p>
+          <p class="rsdw-muted" style="margin-bottom:10px;">Broadcast your active project as a live Project Room. Multiple PCs on the same LAN can host different projects at once.</p>
 
           <div class="rsdw-coop-seg" role="group" aria-label="Host Visibility">
             <button type="button" data-host-vis="lan" class="${state.hostVisibility === "lan" ? "is-active" : ""}">
-              <strong>Local LAN</strong>
-              <span>Instant · Zero setup</span>
+              <strong>Local LAN Room</strong>
+              <span>Instant · Appears on LAN</span>
             </button>
             <button type="button" data-host-vis="public" class="${state.hostVisibility === "public" ? "is-active" : ""}">
-              <strong>Public Internet</strong>
-              <span>Friends anywhere</span>
+              <strong>Public Project Room</strong>
+              <span>${onlineEnabled ? "Friends anywhere via code/IP" : "Online toggle is OFF"}</span>
             </button>
           </div>
+          ${
+            state.hostVisibility === "public" && !onlineEnabled
+              ? `<div class="rsdw-status-banner" style="margin-top:8px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                   <span style="font-size:0.76rem;">Online Features are currently turned OFF (LAN-Only Mode).</span>
+                   <button type="button" id="coop-enable-online-btn" class="rsdw-btn rsdw-btn--xs rsdw-btn--primary">Enable Online</button>
+                 </div>`
+              : ""
+          }
 
           <div class="rsdw-form-grid" style="margin-top:10px;">
             <label class="rsdw-field rsdw-field--full">
@@ -1057,38 +1066,49 @@ export function initCoopUi({ api, bridge, getProfile, onStatusChange, onOpenBuil
           </details>
 
           <div class="rsdw-btn-row" style="margin-top:12px;">
-            <button type="button" id="coop-start-host" class="rsdw-btn rsdw-btn--success" style="width:100%;" ${state.busy ? "disabled" : ""}>${state.busy ? "Starting Room…" : "Start Hosting Current Project"}</button>
+            <button type="button" id="coop-start-host" class="rsdw-btn rsdw-btn--success" style="width:100%;" ${state.busy ? "disabled" : ""}>${state.busy ? "Starting Project Room…" : "Host Project Room"}</button>
           </div>
         </div>
 
         <div class="rsdw-card rsdw-coop-col-card">
           <div class="rsdw-card__row" style="margin-bottom:4px;">
-            <h3>Join a Session</h3>
-            <span class="rsdw-source-tag rsdw-source-tag--runeschema">${state.lanRooms.length} on LAN</span>
+            <h3>Project Rooms &amp; Network</h3>
+            <span class="rsdw-source-tag rsdw-source-tag--runeschema">${state.lanRooms.length} room${state.lanRooms.length === 1 ? "" : "s"} on LAN</span>
           </div>
-          <p class="rsdw-muted" style="margin-bottom:10px;">Click a nearby LAN room below or paste an invite link (<code>rsdw://…</code>) or <code>IP:Port</code>.</p>
+          <p class="rsdw-muted" style="margin-bottom:10px;">Join any Project Room hosted on your LAN below, or type/paste a Room Code or IP to preview and join a broadcasted Project Room.</p>
 
           <div class="rsdw-coop-paste-row">
-            <input id="coop-join-addr" type="text" value="${escapeHtml(state.joinDraft.address)}" placeholder="Paste rsdw://ip:port#pin or IP:Port" />
-            <button type="button" id="coop-paste-btn" class="rsdw-btn rsdw-btn--sm" title="Paste invite link from clipboard">Paste</button>
+            <input id="coop-join-addr" type="text" value="${escapeHtml(state.joinDraft.address)}" placeholder="Room code (rsdw://...) or IP:Port" />
+            <button type="button" id="coop-paste-btn" class="rsdw-btn rsdw-btn--sm" title="Paste invite code from clipboard &amp; preview room">Paste</button>
+            <button type="button" id="coop-test-btn" class="rsdw-btn rsdw-btn--sm rsdw-btn--info" ${state.busy ? "disabled" : ""} title="Look up broadcasted Project Room details">Find Room</button>
             <button type="button" id="coop-join-btn" class="rsdw-btn rsdw-btn--sm rsdw-btn--primary" ${state.busy ? "disabled" : ""}>${state.busy ? "…" : "Join"}</button>
           </div>
 
           <div class="rsdw-btn-row" style="margin-top:8px;gap:6px;">
-            <input id="coop-join-pin" type="password" value="${escapeHtml(state.joinDraft.pin)}" placeholder="PIN (only if not in link)" style="flex:1;min-height:32px;height:32px;" />
+            <input id="coop-join-pin" type="password" value="${escapeHtml(state.joinDraft.pin)}" placeholder="PIN (only if required)" style="flex:1;min-height:32px;height:32px;" />
             <input id="coop-join-name" type="text" maxlength="40" value="${escapeHtml(state.joinDraft.name || defaultName)}" placeholder="Your Name" style="flex:1;min-height:32px;height:32px;" />
-            <button type="button" id="coop-test-btn" class="rsdw-btn rsdw-btn--sm" ${state.busy ? "disabled" : ""} title="Ping host before joining">Test</button>
           </div>
 
           ${
             state.testResult
-              ? `<div class="rsdw-status-banner ${state.testResult.ok ? "rsdw-status-banner--ok" : "rsdw-status-banner--error"}" style="margin-top:8px;">
-                   ${
-                     state.testResult.ok
-                       ? `Reachable (${state.testResult.latencyMs}ms): "${escapeHtml(state.testResult.info?.roomName)}" &bull; ${state.testResult.info?.playerCount}/${state.testResult.info?.maxPlayers} players &bull; ${state.testResult.info?.pieceCount || 0} pcs`
-                       : `Unreachable: ${escapeHtml(state.testResult.error)}`
-                   }
-                 </div>`
+              ? state.testResult.ok
+                ? `<div class="rsdw-coop-preview-card" style="margin-top:10px;">
+                     <div class="rsdw-card__row" style="gap:8px;flex-wrap:wrap;">
+                       <div>
+                         <div class="rsdw-btn-row" style="gap:6px;">
+                           <strong>${escapeHtml(state.testResult.info?.roomName || "Project Room")}</strong>
+                           <span class="rsdw-source-tag rsdw-source-tag--runeschema">${Number(state.testResult.info?.playerCount || 1)}/${Number(state.testResult.info?.maxPlayers || 8)} online</span>
+                           ${state.testResult.info?.hasPin ? `<span class="rsdw-source-tag rsdw-source-tag--paks">PIN</span>` : ""}
+                           ${state.testResult.info?.moddedKitCount ? `<span class="rsdw-source-tag rsdw-source-tag--ue4ss">${state.testResult.info.moddedKitCount} mod kit(s)</span>` : ""}
+                         </div>
+                         <div class="rsdw-muted" style="font-size:0.74rem;margin-top:3px;">
+                           Project: <strong>${escapeHtml(state.testResult.info?.buildName || "Build")}</strong> (${Number(state.testResult.info?.pieceCount || 0).toLocaleString()} pcs) &bull; Host: ${escapeHtml(state.testResult.info?.hostName || "Host")} &bull; ${state.testResult.latencyMs}ms
+                         </div>
+                       </div>
+                       <button type="button" id="coop-join-preview-btn" class="rsdw-btn rsdw-btn--sm rsdw-btn--success" ${state.busy ? "disabled" : ""}>Join Project Room</button>
+                     </div>
+                   </div>`
+                : `<div class="rsdw-status-banner rsdw-status-banner--error" style="margin-top:8px;">No Project Room found at <code>${escapeHtml(state.joinDraft.address)}</code>: ${escapeHtml(state.testResult.error)}</div>`
               : ""
           }
 
@@ -1097,10 +1117,10 @@ export function initCoopUi({ api, bridge, getProfile, onStatusChange, onOpenBuil
           <div class="rsdw-divider-top" style="margin-top:12px;padding-top:10px;">
             <div class="rsdw-card__row" style="margin-bottom:6px;gap:8px;">
               <div class="rsdw-muted" style="font-size:0.72rem;font-weight:800;text-transform:uppercase;letter-spacing:0.06em;">
-                Nearby on LAN (${state.lanRooms.length} room${state.lanRooms.length === 1 ? "" : "s"} &middot; ${(state.lanPeers || []).filter((p) => p.status !== "hosting").length} PC${(state.lanPeers || []).filter((p) => p.status !== "hosting").length === 1 ? "" : "s"} open)
+                LAN Project Rooms (${state.lanRooms.length})
               </div>
               <div class="rsdw-btn-row" style="gap:8px;">
-                <label class="mod-filter-toggle" style="font-size:0.72rem;" title="Allow other PCs on your Wi-Fi/LAN to see that this PC has RSDW Base Builder open">
+                <label class="mod-filter-toggle" style="font-size:0.72rem;" title="Allow other PCs on your Wi-Fi/LAN to see this PC and hosted Project Rooms">
                   <input id="coop-lan-discoverable" type="checkbox" ${state.lanDiscoverable ? "checked" : ""} />
                   <span>Broadcast PC</span>
                 </label>
@@ -1109,8 +1129,13 @@ export function initCoopUi({ api, bridge, getProfile, onStatusChange, onOpenBuil
             </div>
             <div class="rsdw-checklist">
               ${lanListHtml}
-              ${renderNearbyLanPeersHtml({ isHosting: false })}
             </div>
+            ${
+              (state.lanPeers || []).filter((p) => p.status !== "hosting").length > 0
+                ? `<div class="rsdw-muted" style="font-size:0.7rem;font-weight:800;text-transform:uppercase;letter-spacing:0.06em;margin:10px 0 6px;">Other PCs Open on LAN (${(state.lanPeers || []).filter((p) => p.status !== "hosting").length})</div>
+                   <div class="rsdw-checklist">${renderNearbyLanPeersHtml({ isHosting: false })}</div>`
+                : ""
+            }
           </div>
         </div>
       </div>
@@ -1185,6 +1210,16 @@ export function initCoopUi({ api, bridge, getProfile, onStatusChange, onOpenBuil
       startHosting();
     });
 
+    targetEl.querySelector("#coop-enable-online-btn")?.addEventListener("click", async () => {
+      await onSetOnlineEnabled?.(true);
+      await refreshIps();
+      bridge.showNotice?.("Online Features enabled!");
+      renderTab(targetEl);
+    });
+    targetEl.querySelector("#coop-join-preview-btn")?.addEventListener("click", () => {
+      syncJoin();
+      joinRoom({ address: state.joinDraft.address, pin: state.joinDraft.pin, name: state.joinDraft.name });
+    });
     targetEl.querySelector("#coop-paste-btn")?.addEventListener("click", async () => {
       try {
         const clip = String((await navigator.clipboard?.readText?.()) || "").trim();
@@ -1195,11 +1230,19 @@ export function initCoopUi({ api, bridge, getProfile, onStatusChange, onOpenBuil
         state.joinDraft.address = clip;
         const addrInp = targetEl.querySelector("#coop-join-addr");
         if (addrInp) addrInp.value = clip;
-        if (clip.startsWith("rsdw://")) {
-          syncJoin();
-          joinRoom({ address: clip, pin: state.joinDraft.pin, name: state.joinDraft.name });
-        } else {
-          addrInp?.focus();
+        syncJoin();
+        // Auto-preview the broadcasted Project Room immediately on paste!
+        state.error = "";
+        state.testResult = null;
+        state.busy = true;
+        renderTab(targetEl);
+        try {
+          state.testResult = await coopApi.testEndpoint({ address: clip });
+        } catch (err) {
+          state.testResult = { ok: false, error: err?.message || String(err) };
+        } finally {
+          state.busy = false;
+          renderTab(targetEl);
         }
       } catch {
         targetEl.querySelector("#coop-join-addr")?.focus();

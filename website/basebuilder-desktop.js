@@ -75,8 +75,8 @@ const TAB_META = {
   },
   coop: {
     eyebrow: "Multiplayer Studio",
-    title: "Co-Op Collaborative Building",
-    subtitle: "Host or join live LAN & Public-IP build sessions with real-time 3D sync, cursors, chat, and modded kit streaming.",
+    title: "Project Rooms & Co-Op",
+    subtitle: "Browse all hosted Project Rooms on your LAN, host your active project, or look up any broadcasted room by code or IP.",
   },
   about: {
     eyebrow: "About",
@@ -299,6 +299,11 @@ export async function initDesktopUi(bridge) {
     api,
     bridge,
     getProfile: () => appInfo?.config?.profile || {},
+    getOnlineEnabled: () => !appInfo?.config?.offlineMode,
+    onSetOnlineEnabled: async (enabled) => {
+      await api.saveConfig({ onlineEnabled: Boolean(enabled), offlineMode: !enabled });
+      await refreshState({ force: true });
+    },
     onStatusChange: (st) => {
       const dot = document.getElementById("desktop-coop-dot");
       const lanCount = Number(st?.lanTotal || 0);
@@ -3985,16 +3990,56 @@ export async function initDesktopUi(bridge) {
       </div>
 
       <div class="rsdw-card">
-        <div class="rsdw-card__row">
+        <div class="rsdw-card__row" style="margin-bottom:8px;">
           <div>
-            <h3>Offline Mode &amp; Vanilla Sync</h3>
-            <p class="rsdw-muted">Vanilla pieces cache permanently into AppData as you use them, or bulk-sync them now for 100% offline editing.</p>
+            <h3>Online Features, LAN Project Rooms &amp; Regional Privacy</h3>
+            <p class="rsdw-muted">Toggle internet connectivity on or off anytime. LAN Project Rooms run locally over your Wi-Fi/Ethernet with zero internet traffic.</p>
           </div>
-          <label class="mod-filter-toggle">
-            <input id="offline-mode-toggle" type="checkbox" ${offline ? "checked" : ""} />
-            <span><strong>Strict Offline Mode</strong></span>
+          <span class="rsdw-source-tag ${offline ? "rsdw-source-tag--base" : "rsdw-source-tag--runeschema"}">${offline ? "Offline Only" : "Online Enabled"}</span>
+        </div>
+        <div class="rsdw-checklist" style="margin-bottom:10px;">
+          <label class="rsdw-check-row" style="cursor:pointer;">
+            <div class="rsdw-check-copy">
+              <strong>Enable Online Features</strong>
+              <div class="rsdw-muted" style="font-size:0.74rem;">Allows Public Project Room IP detection, GitHub auto-updates, Nexus Mods lookup, RSDWBuilds feed, and vanilla mesh sync. Turn OFF for Strict Offline Mode.</div>
+            </div>
+            <input id="online-features-toggle" type="checkbox" ${!offline ? "checked" : ""} />
+          </label>
+          <label class="rsdw-check-row" style="cursor:pointer;">
+            <div class="rsdw-check-copy">
+              <strong>Local LAN Project Room Discovery</strong>
+              <div class="rsdw-muted" style="font-size:0.74rem;">Broadcast &amp; discover hosted Project Rooms and open RSDW Base Builder PCs on your local Wi-Fi / LAN (works even with Online Features OFF).</div>
+            </div>
+            <input id="lan-discovery-toggle" type="checkbox" ${appInfo?.config?.lanDiscoverable !== false ? "checked" : ""} />
           </label>
         </div>
+
+        ${(() => {
+          const notices = appInfo?.privacyNotices || {};
+          const regionCode = appInfo?.config?.privacyRegion || appInfo?.activePrivacyNotice?.code || "NA";
+          const activeNotice = notices[regionCode] || appInfo?.activePrivacyNotice || {
+            code: regionCode,
+            label: "Regional Privacy Notice",
+            framework: "Local-First Privacy",
+            summary: "RSDW Base Builder collects zero telemetry and stores projects locally on your PC.",
+          };
+          return `
+          <div class="rsdw-subbox" style="margin-bottom:10px;">
+            <div class="rsdw-card__row" style="gap:8px;margin-bottom:6px;">
+              <div>
+                <strong style="font-size:0.8rem;">Regional Privacy Compliance (${escapeHtml(activeNotice.framework || regionCode)})</strong>
+              </div>
+              <select id="settings-privacy-region" class="rsdw-console__select" style="max-width:260px;" aria-label="Privacy compliance region">
+                <option value="NA" ${regionCode === "NA" ? "selected" : ""}>United States / North America (CCPA / CPRA)</option>
+                <option value="CA" ${regionCode === "CA" ? "selected" : ""}>Canada (PIPEDA &amp; Quebec Law 25)</option>
+                <option value="EU" ${regionCode === "EU" ? "selected" : ""}>European Union / EEA / UK (GDPR)</option>
+                <option value="INTL" ${regionCode === "INTL" ? "selected" : ""}>Other / International</option>
+              </select>
+            </div>
+            <div class="rsdw-muted" style="font-size:0.74rem;line-height:1.45;">${escapeHtml(activeNotice.summary || "")}</div>
+          </div>`;
+        })()}
+
         <div class="rsdw-btn-row" style="margin-top:8px;">
           <button type="button" id="sync-pieces-btn" class="rsdw-btn rsdw-btn--success" ${vanillaSync.running || offline ? "disabled" : ""}>Sync All Building Pieces Offline</button>
           <button type="button" id="sync-all-btn" class="rsdw-btn rsdw-btn--info" ${vanillaSync.running || offline ? "disabled" : ""}>Sync Full Catalog</button>
@@ -4344,9 +4389,21 @@ export async function initDesktopUi(bridge) {
       }
     });
 
-    managerBody.querySelector("#offline-mode-toggle")?.addEventListener("change", async (e) => {
-      await api.saveConfig({ offlineMode: e.target.checked });
-      await refreshState();
+    managerBody.querySelector("#online-features-toggle")?.addEventListener("change", async (e) => {
+      const online = Boolean(e.target.checked);
+      await api.saveConfig({ onlineEnabled: online, offlineMode: !online });
+      await refreshState({ force: true });
+      bridge.showNotice?.(online ? "Online Features enabled." : "Online Features disabled (Strict Offline Mode).");
+    });
+    managerBody.querySelector("#lan-discovery-toggle")?.addEventListener("change", async (e) => {
+      const enabled = Boolean(e.target.checked);
+      await api.coop?.setLanDiscoverable?.(enabled);
+      await refreshState({ force: true });
+      bridge.showNotice?.(enabled ? "Local LAN Project Room discovery enabled." : "Local LAN discovery paused.");
+    });
+    managerBody.querySelector("#settings-privacy-region")?.addEventListener("change", async (e) => {
+      await api.saveConfig({ privacyRegion: e.target.value });
+      await refreshState({ force: true });
     });
     managerBody.querySelector("#open-appdata-btn")?.addEventListener("click", () => api.openAppDataFolder());
     managerBody.querySelector("#clear-cache-btn")?.addEventListener("click", async () => {

@@ -3937,3 +3937,53 @@ test("CoopLanPresence broadcasts & discovers open PCs on LAN, sends direct invit
     pcB.stop();
   }
 });
+
+test("Region-aware privacy notices (NA/CA/EU/INTL) and installer-prefs Online/LAN handoff", () => {
+  const { classifyPrivacyRegion, getPrivacyNotice } = require("../src/privacy-notices");
+  const { loadConfig, saveConfig } = require("../src/appdata");
+
+  assert.equal(classifyPrivacyRegion("US"), "NA");
+  assert.equal(classifyPrivacyRegion("en-US"), "NA");
+  assert.equal(classifyPrivacyRegion("CA"), "CA");
+  assert.equal(classifyPrivacyRegion("fr-CA"), "CA");
+  assert.equal(classifyPrivacyRegion("DE"), "EU");
+  assert.equal(classifyPrivacyRegion("en-GB"), "EU");
+  assert.equal(classifyPrivacyRegion("fr-FR"), "EU");
+  assert.equal(classifyPrivacyRegion("JP"), "INTL");
+
+  assert.equal(getPrivacyNotice("EU").defaultOnlineOptIn, false);
+  assert.equal(getPrivacyNotice("CA").defaultOnlineOptIn, false);
+  assert.equal(getPrivacyNotice("NA").defaultOnlineOptIn, true);
+  assert.match(getPrivacyNotice("EU").summary, /GDPR/i);
+  assert.match(getPrivacyNotice("CA").summary, /PIPEDA/i);
+  assert.match(getPrivacyNotice("NA").summary, /CCPA/i);
+
+  const tmpRoot = makeTempDir("rsdw-privacy-handoff-");
+  try {
+    fs.writeFileSync(
+      path.join(tmpRoot, "installer-prefs.json"),
+      JSON.stringify({
+        bridgePakMode: "settings_menu",
+        onlineEnabled: false,
+        lanDiscoverable: true,
+        privacyRegion: "EU",
+        privacyConsentVersion: "2026-1",
+      })
+    );
+    const cfg = loadConfig(tmpRoot);
+    assert.equal(cfg.bridgePakMode, "settings_menu");
+    assert.equal(cfg.onlineEnabled, false);
+    assert.equal(cfg.offlineMode, true);
+    assert.equal(cfg.lanDiscoverable, true);
+    assert.equal(cfg.privacyRegion, "EU");
+    assert.equal(cfg.privacyConsentVersion, "2026-1");
+    assert.equal(fs.existsSync(path.join(tmpRoot, "installer-prefs.json")), false);
+
+    // Toggling onlineEnabled true syncs offlineMode false
+    const updated = saveConfig({ onlineEnabled: true }, tmpRoot);
+    assert.equal(updated.onlineEnabled, true);
+    assert.equal(updated.offlineMode, false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
