@@ -1369,6 +1369,7 @@ class CoopLanScanner extends EventEmitter {
 class CoopLanPresence extends EventEmitter {
   constructor({
     discoveryPort = DEFAULT_LAN_DISCOVERY_PORT,
+    sendPort = 0,
     instanceId = "",
     hostname = "",
     builderName = "Builder",
@@ -1381,6 +1382,7 @@ class CoopLanPresence extends EventEmitter {
   } = {}) {
     super();
     this.discoveryPort = Number(discoveryPort) || DEFAULT_LAN_DISCOVERY_PORT;
+    this.sendPort = Number(sendPort) || this.discoveryPort;
     this.instanceId = instanceId || crypto.randomUUID();
     this.hostname = String(hostname || os.hostname() || "PC").slice(0, 64);
     this.builderName = String(builderName || "Builder").slice(0, 48);
@@ -1486,7 +1488,7 @@ class CoopLanPresence extends EventEmitter {
       } catch {}
       return;
     }
-    sendUdpMultiTarget(this.socket, buf, this.discoveryPort, this.explicitTargets);
+    sendUdpMultiTarget(this.socket, buf, this.sendPort, this.explicitTargets);
   }
 
   broadcastBye() {
@@ -1495,7 +1497,7 @@ class CoopLanPresence extends EventEmitter {
       JSON.stringify({ magic: "RSDW_LAN_BYE_V1", instanceId: this.instanceId, ts: Date.now() }),
       "utf8"
     );
-    sendUdpMultiTarget(this.socket, buf, this.discoveryPort, this.explicitTargets);
+    sendUdpMultiTarget(this.socket, buf, this.sendPort, this.explicitTargets);
   }
 
   probeNow() {
@@ -1504,7 +1506,7 @@ class CoopLanPresence extends EventEmitter {
       JSON.stringify({ magic: "RSDW_LAN_PROBE_V1", instanceId: this.instanceId, ts: Date.now() }),
       "utf8"
     );
-    sendUdpMultiTarget(this.socket, buf, this.discoveryPort, this.explicitTargets);
+    sendUdpMultiTarget(this.socket, buf, this.sendPort, this.explicitTargets);
     if (this.discoverable) this.broadcastPresence();
     return this.getSnapshot();
   }

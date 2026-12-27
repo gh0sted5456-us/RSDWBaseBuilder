@@ -3853,25 +3853,28 @@ test("CoopLanPresence broadcasts & discovers open PCs on LAN, sends direct invit
   assert.ok(targets.includes("255.255.255.255"));
   assert.ok(targets.includes(DEFAULT_LAN_MULTICAST_ADDR));
 
-  const testPort = 47941 + Math.floor(Math.random() * 500);
+  const portA = 47941 + Math.floor(Math.random() * 400);
+  const portB = portA + 1;
   let hostRoom = null;
   const pcA = new CoopLanPresence({
-    discoveryPort: testPort,
+    discoveryPort: portA,
+    sendPort: portB,
     instanceId: "inst-pc-a",
     hostname: "GAMING-PC",
     builderName: "Tat",
-    appVersion: "1.0.11",
-    explicitTargets: [DEFAULT_LAN_MULTICAST_ADDR],
+    appVersion: "1.0.12",
+    explicitTargets: ["127.0.0.1"],
     beaconIntervalMs: 1000,
     getHostSummary: () => hostRoom,
   });
   const pcB = new CoopLanPresence({
-    discoveryPort: testPort,
+    discoveryPort: portB,
+    sendPort: portA,
     instanceId: "inst-pc-b",
     hostname: "LAPTOP-PC",
     builderName: "J4S",
-    appVersion: "1.0.11",
-    explicitTargets: [DEFAULT_LAN_MULTICAST_ADDR],
+    appVersion: "1.0.12",
+    explicitTargets: ["127.0.0.1"],
     beaconIntervalMs: 1000,
   });
 
@@ -3908,8 +3911,8 @@ test("CoopLanPresence broadcasts & discovers open PCs on LAN, sends direct invit
       pcB.once("invite", (inv) => { clearTimeout(t); resolve(inv); });
     });
     const sendRes = pcA.sendInvite({
-      targetIp: DEFAULT_LAN_MULTICAST_ADDR,
-      targetPort: testPort,
+      targetIp: "127.0.0.1",
+      targetPort: portB,
       targetInstanceId: "inst-pc-b",
       roomName: hostRoom.roomName,
       port: 47840,
