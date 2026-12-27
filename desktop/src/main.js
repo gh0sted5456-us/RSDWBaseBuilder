@@ -83,6 +83,7 @@ const {
   guessDefaultGateway,
   detectPublicIp,
   testCoopEndpoint,
+  downloadCoopKitZip,
 } = require("./coop-engine");
 const { getPlatformInfo } = require("./platform-info");
 const { PRIVACY_NOTICES, getPrivacyNotice } = require("./privacy-notices");
@@ -1711,6 +1712,8 @@ function registerIpcHandlers(envPaths) {
       lanBroadcast: opts.lanBroadcast !== false,
       appDataRoot: appDataPaths.root,
       appVersion: app.getVersion(),
+      allowedKitIds: Array.isArray(opts.allowedKitIds) ? opts.allowedKitIds : null,
+      allowKitZipSync: opts.allowKitZipSync !== false,
       initialSnapshot: opts.initialSnapshot || null,
     });
     host.on("event", (ev) => {
@@ -1807,6 +1810,40 @@ function registerIpcHandlers(envPaths) {
   ipcMain.handle("rsdw:coop-set-role", (_evt, { peerId = "", role = "builder" } = {}) => {
     if (!coopHost) return { ok: false, error: "Only the room host can change roles." };
     return { ok: coopHost.setPeerRole(peerId, role), state: getCoopStatePayload() };
+  });
+
+  ipcMain.handle("rsdw:coop-set-room-mods", (_evt, { allowedKitIds = null, allowKitZipSync = null } = {}) => {
+    if (!coopHost) return { ok: false, error: "Only the room host can change Project Room mods." };
+    const summary = coopHost.setAllowedKits(allowedKitIds, { allowKitZipSync });
+    coopLanPresence?.broadcastPresence?.();
+    return { ok: true, room: summary, state: getCoopStatePayload() };
+  });
+
+  ipcMain.handle("rsdw:coop-broadcast-kit-zips", (_evt, { kitIds = null } = {}) => {
+    if (!coopHost) return { ok: false, error: "Only the room host can broadcast kit .zips." };
+    return coopHost.broadcastKitZipOffer(kitIds);
+  });
+
+  ipcMain.handle("rsdw:coop-sync-kit-zip", async (_evt, { address = "", host = "", port = DEFAULT_COOP_PORT, pin = "", kitId = "" } = {}) => {
+    const parsed = address ? parseCoopAddress(address, DEFAULT_COOP_PORT) : { host: host || "", port: Number(port) || DEFAULT_COOP_PORT, pin: "" };
+    const targetHost = parsed.host || (coopGuest?.connected ? coopGuest.host : "");
+    const targetPort = parsed.port || (coopGuest?.connected ? coopGuest.port : DEFAULT_COOP_PORT);
+    const effectivePin = String(pin || parsed.pin || "");
+    const effectiveToken = coopGuest?.connected ? coopGuest.token : "";
+    if (!targetHost) throw new Error("Host address is required to sync kit .zip.");
+    const res = await downloadCoopKitZip({
+      host: targetHost,
+      port: targetPort,
+      pin: effectivePin,
+      token: effectiveToken,
+      kitId,
+      destDir: appDataPaths.builderModsDir,
+      onProgress: (p) => sendToRenderer("rsdw:coop-kit-sync-progress", p),
+    });
+    invalidateStorageStatsCache();
+    offlineServer?.invalidateCatalogCache?.();
+    sendToRenderer("rsdw:mods-changed", { reason: "coop-kit-zip-sync", kitId: res.kitId, zipPath: res.zipPath });
+    return res;
   });
 
   ipcMain.handle("rsdw:coop-lan-state", async () => {

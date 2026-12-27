@@ -205,6 +205,9 @@ contextBridge.exposeInMainWorld("rsdwDesktop", {
     sendPing: (position, label = "") => ipcRenderer.invoke("rsdw:coop-ping", { position, label }),
     kickPeer: (peerId, reason) => ipcRenderer.invoke("rsdw:coop-kick", { peerId, reason }),
     setPeerRole: (peerId, role) => ipcRenderer.invoke("rsdw:coop-set-role", { peerId, role }),
+    setRoomMods: (opts) => ipcRenderer.invoke("rsdw:coop-set-room-mods", opts || {}),
+    broadcastKitZips: (opts) => ipcRenderer.invoke("rsdw:coop-broadcast-kit-zips", opts || {}),
+    syncKitZip: (opts) => ipcRenderer.invoke("rsdw:coop-sync-kit-zip", opts || {}),
     scanLan: () => ipcRenderer.invoke("rsdw:coop-lan-scan"),
     stopScanLan: () => ipcRenderer.invoke("rsdw:coop-lan-stop"),
     getLanState: () => ipcRenderer.invoke("rsdw:coop-lan-state"),
@@ -215,5 +218,6 @@ contextBridge.exposeInMainWorld("rsdwDesktop", {
     onLanRooms: (cb) => subscribe("rsdw:coop-lan-rooms", cb),
     onLanState: (cb) => subscribe("rsdw:coop-lan-state", cb),
     onLanInvite: (cb) => subscribe("rsdw:coop-lan-invite", cb),
+    onKitSyncProgress: (cb) => subscribe("rsdw:coop-kit-sync-progress", cb),
   },
 });

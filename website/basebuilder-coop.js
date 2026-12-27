@@ -60,6 +60,12 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
     lanDiscoverable: true,
     lanHostname: "",
     pendingInvite: null,
+    installedKits: [],
+    selectedRoomKitIds: null, // Set of kit_id strings (null = uninitialized)
+    allowKitZipSync: true,
+    prejoin: null, // { address, pin, name, roomInfo, syncingKitId, syncedIds: Set, error }
+    kitSyncProgress: null, // { kitId, receivedBytes, totalBytes, pct }
+    kitBroadcastOffer: null, // { fromName, roomName, kits }
     lanAddresses: [],
     gatewayIp: "192.168.1.1",
     publicIp: "",
@@ -100,6 +106,274 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
   let inviteToastEl = null;
   let inviteDismissTimer = 0;
   let metaSyncTimer = 0;
+  let prejoinModalEl = null;
+  let kitOfferToastEl = null;
+
+  async function refreshInstalledKits() {
+    try {
+      const list = (await api.listKits?.()) || [];
+      state.installedKits = Array.isArray(list) ? list : [];
+      if (state.selectedRoomKitIds === null) {
+        const sceneKits = (bridge.getSceneSources?.()?.kits || []).map((k) => String(k.kitId || k.kit_id || "").toLowerCase()).filter(Boolean);
+        const enabledIds = state.installedKits.filter((k) => k.enabled !== false).map((k) => k.kit_id);
+        if (sceneKits.length) {
+          const matched = state.installedKits
+            .filter((k) => sceneKits.includes(String(k.kit_id || "").toLowerCase()))
+            .map((k) => k.kit_id);
+          state.selectedRoomKitIds = new Set(matched.length ? matched : enabledIds);
+        } else {
+          state.selectedRoomKitIds = new Set(enabledIds);
+        }
+      }
+    } catch {}
+  }
+
+  function isKitInstalledLocally(kitId) {
+    const target = String(kitId || "").toLowerCase();
+    return (state.installedKits || []).some((k) => String(k.kit_id || "").toLowerCase() === target);
+  }
+
+  function renderModPillsHtml(roomMods = []) {
+    if (!Array.isArray(roomMods) || !roomMods.length) {
+      return `<span class="rsdw-source-tag rsdw-source-tag--base">Vanilla</span>`;
+    }
+    const pills = roomMods.slice(0, 4).map((m) => `<span class="rsdw-source-tag rsdw-source-tag--ue4ss" title="${escapeHtml(m.kit_name)} v${escapeHtml(m.version || "1.0.0")}">${escapeHtml(m.kit_name || m.kit_id)}</span>`);
+    if (roomMods.length > 4) pills.push(`<span class="rsdw-source-tag rsdw-source-tag--base">+${roomMods.length - 4} more</span>`);
+    return pills.join("");
+  }
+
+  function ensurePrejoinModalEl() {
+    if (prejoinModalEl && document.body.contains(prejoinModalEl)) return prejoinModalEl;
+    prejoinModalEl = document.createElement("div");
+    prejoinModalEl.id = "coop-prejoin-modal";
+    prejoinModalEl.className = "rsdw-modal-backdrop rsdw-modal-backdrop--full";
+    prejoinModalEl.hidden = true;
+    document.body.appendChild(prejoinModalEl);
+    return prejoinModalEl;
+  }
+
+  function closePrejoinModal() {
+    state.prejoin = null;
+    state.kitSyncProgress = null;
+    if (prejoinModalEl) prejoinModalEl.hidden = true;
+  }
+
+  async function syncSingleKitZipFromHost({ address, pin, kitId }) {
+    state.kitSyncProgress = { kitId, receivedBytes: 0, totalBytes: 0, pct: 0 };
+    if (state.prejoin) {
+      state.prejoin.syncingKitId = kitId;
+      state.prejoin.error = "";
+      renderPrejoinModal();
+    }
+    try {
+      const res = await coopApi.syncKitZip?.({ address, pin, kitId });
+      if (!res?.ok) throw new Error(res?.error || "Kit .zip sync failed.");
+      await refreshInstalledKits();
+      await bridge.reloadModCatalog?.({ notify: false });
+      if (state.prejoin) state.prejoin.syncedIds.add(String(kitId).toLowerCase());
+      bridge.showNotice?.(`Synced & installed mod kit "${res.kitName || kitId}" (.rsdwbuilder.zip)!`);
+      return res;
+    } catch (err) {
+      if (state.prejoin) state.prejoin.error = err?.message || String(err);
+      throw err;
+    } finally {
+      state.kitSyncProgress = null;
+      if (state.prejoin) {
+        state.prejoin.syncingKitId = "";
+        renderPrejoinModal();
+      }
+    }
+  }
+
+  function renderPrejoinModal() {
+    const el = ensurePrejoinModalEl();
+    const pj = state.prejoin;
+    if (!pj) {
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    const info = pj.roomInfo || {};
+    const mods = Array.isArray(info.roomMods) ? info.roomMods : [];
+    const missingMods = mods.filter((m) => !isKitInstalledLocally(m.kit_id));
+    const canSyncAny = Boolean(info.allowKitZipSync && missingMods.some((m) => m.can_sync_zip !== false));
+    const prog = state.kitSyncProgress;
+
+    const rowsHtml = mods
+      .map((m) => {
+        const installed = isKitInstalledLocally(m.kit_id);
+        const syncingThis = pj.syncingKitId === m.kit_id;
+        return `
+          <div class="rsdw-check-row ${installed ? "is-done" : ""}" style="flex-wrap:wrap;gap:8px;">
+            <div class="rsdw-check-copy">
+              <div class="rsdw-btn-row" style="gap:6px;">
+                <strong>${escapeHtml(m.kit_name || m.kit_id)}</strong>
+                <span class="rsdw-source-tag rsdw-source-tag--base">v${escapeHtml(m.version || "1.0.0")}</span>
+                <span class="rsdw-source-tag ${installed ? "rsdw-source-tag--runeschema" : "rsdw-source-tag--paks"}">${installed ? "✓ Installed" : "Missing"}</span>
+              </div>
+              <div class="rsdw-muted" style="font-size:0.73rem;margin-top:2px;">
+                ${Number(m.piece_count || 0).toLocaleString()} pcs${m.author ? ` &bull; by ${escapeHtml(m.author)}` : ""}
+              </div>
+            </div>
+            <div class="rsdw-btn-row" style="gap:6px;">
+              ${m.nexus_url ? `<button type="button" class="rsdw-btn rsdw-btn--xs rsdw-btn--info" data-pj-url="${escapeHtml(m.nexus_url)}">Nexus Mods &#8599;</button>` : ""}
+              ${m.curseforge_url ? `<button type="button" class="rsdw-btn rsdw-btn--xs" data-pj-url="${escapeHtml(m.curseforge_url)}">CurseForge &#8599;</button>` : ""}
+              ${
+                !installed && info.allowKitZipSync && m.can_sync_zip !== false
+                  ? `<button type="button" class="rsdw-btn rsdw-btn--xs rsdw-btn--success" data-pj-sync="${escapeHtml(m.kit_id)}" ${pj.syncingKitId ? "disabled" : ""}>${syncingThis ? `${prog?.pct || 0}%…` : "↓ Sync .ZIP"}</button>`
+                  : ""
+              }
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    el.innerHTML = `
+      <section class="rsdw-modal rsdw-modal--compact" role="dialog" aria-modal="true" aria-label="Project Room Mod Kits">
+        <header class="rsdw-modal__header">
+          <div>
+            <p class="rsdw-modal__eyebrow">Project Room Mod Check</p>
+            <h2 class="rsdw-modal__title">${escapeHtml(info.roomName || "Project Room")}</h2>
+            <p class="rsdw-modal__subtitle">
+              Project: <strong>${escapeHtml(info.buildName || "Build")}</strong> (${Number(info.pieceCount || 0).toLocaleString()} pcs) &bull; Host: ${escapeHtml(info.hostName || "Host")} &bull; ${Number(info.playerCount || 1)}/${Number(info.maxPlayers || 8)} online
+            </p>
+          </div>
+          <button type="button" id="pj-close" class="rsdw-modal__close" aria-label="Close">&times;</button>
+        </header>
+        <div class="rsdw-modal__body">
+          <div class="rsdw-muted" style="font-size:0.79rem;">
+            ${
+              missingMods.length
+                ? `This Project Room uses <strong>${mods.length}</strong> mod kit${mods.length === 1 ? "" : "s"} (${missingMods.length} not installed on this PC). Grab them on Nexus Mods, sync the building kit <code>.zip</code> directly from the host, or join with temporary streaming.`
+                : `All <strong>${mods.length}</strong> mod kit${mods.length === 1 ? "" : "s"} enabled in this Project Room are already installed locally!`
+            }
+          </div>
+          <div class="rsdw-checklist">${rowsHtml}</div>
+          ${
+            prog
+              ? `<div class="rsdw-progress" style="margin-top:6px;">
+                   <div class="rsdw-muted" style="font-size:0.75rem;">Syncing <code>${escapeHtml(prog.kitId)}.rsdwbuilder.zip</code> from host… ${prog.pct}%</div>
+                   <div class="rsdw-progress__bar"><div class="rsdw-progress__fill" style="width:${Math.max(4, prog.pct || 0)}%"></div></div>
+                 </div>`
+              : ""
+          }
+          ${pj.error ? `<div class="rsdw-status-banner rsdw-status-banner--error">${escapeHtml(pj.error)}</div>` : ""}
+          <div class="rsdw-btn-row" style="justify-content:flex-end;gap:8px;margin-top:6px;flex-wrap:wrap;">
+            <button type="button" id="pj-cancel" class="rsdw-btn rsdw-btn--sm" ${pj.syncingKitId ? "disabled" : ""}>Cancel</button>
+            ${
+              missingMods.length && canSyncAny
+                ? `<button type="button" id="pj-sync-all-join" class="rsdw-btn rsdw-btn--sm rsdw-btn--success" ${pj.syncingKitId ? "disabled" : ""}>↓ Sync ${missingMods.length} Missing Kit${missingMods.length === 1 ? "" : "s"} &amp; Join</button>`
+                : ""
+            }
+            <button type="button" id="pj-join-now" class="rsdw-btn rsdw-btn--sm rsdw-btn--primary" ${pj.syncingKitId ? "disabled" : ""}>${missingMods.length ? "Join Now (Stream Temporarily)" : "Join Project Room"}</button>
+          </div>
+        </div>
+      </section>
+    `;
+
+    el.querySelector("#pj-close")?.addEventListener("click", closePrejoinModal);
+    el.querySelector("#pj-cancel")?.addEventListener("click", closePrejoinModal);
+    for (const btn of el.querySelectorAll("[data-pj-url]")) {
+      btn.addEventListener("click", () => api.openExternalUrl?.(btn.dataset.pjUrl));
+    }
+    for (const btn of el.querySelectorAll("[data-pj-sync]")) {
+      btn.addEventListener("click", () => {
+        syncSingleKitZipFromHost({ address: pj.address, pin: pj.pin, kitId: btn.dataset.pjSync }).catch(() => {});
+      });
+    }
+    el.querySelector("#pj-sync-all-join")?.addEventListener("click", async () => {
+      try {
+        for (const m of missingMods) {
+          if (m.can_sync_zip === false) continue;
+          await syncSingleKitZipFromHost({ address: pj.address, pin: pj.pin, kitId: m.kit_id });
+        }
+        const { address, pin, name } = pj;
+        closePrejoinModal();
+        await joinRoom({ address, pin, name });
+      } catch {}
+    });
+    el.querySelector("#pj-join-now")?.addEventListener("click", async () => {
+      const { address, pin, name } = pj;
+      closePrejoinModal();
+      await joinRoom({ address, pin, name });
+    });
+  }
+
+  function ensureKitOfferToastEl() {
+    if (kitOfferToastEl && document.body.contains(kitOfferToastEl)) return kitOfferToastEl;
+    kitOfferToastEl = document.createElement("div");
+    kitOfferToastEl.id = "coop-kit-offer-toast";
+    kitOfferToastEl.className = "rsdw-coop-invite-toast";
+    kitOfferToastEl.hidden = true;
+    document.body.appendChild(kitOfferToastEl);
+    return kitOfferToastEl;
+  }
+
+  function renderKitBroadcastOfferToast() {
+    const el = ensureKitOfferToastEl();
+    const offer = state.kitBroadcastOffer;
+    if (!offer || !Array.isArray(offer.kits) || !offer.kits.length) {
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    const names = offer.kits.map((k) => k.kit_name || k.kit_id).join(", ");
+    el.innerHTML = `
+      <div class="rsdw-coop-invite-toast__head">
+        <span class="rsdw-source-tag rsdw-source-tag--ue4ss">Host Mod Kit .ZIP Sync</span>
+        <button type="button" id="coop-koffer-close" class="rsdw-coop-invite-toast__x" aria-label="Dismiss">&times;</button>
+      </div>
+      <div class="rsdw-coop-invite-toast__title">
+        <strong>${escapeHtml(offer.fromName || "Host")}</strong> is sharing building kit .ZIP${offer.kits.length === 1 ? "" : "s"}
+      </div>
+      <div class="rsdw-coop-invite-toast__meta">${escapeHtml(names)}</div>
+      <div class="rsdw-btn-row" style="justify-content:flex-end;margin-top:8px;">
+        <button type="button" id="coop-koffer-dismiss" class="rsdw-btn rsdw-btn--sm">Dismiss</button>
+        <button type="button" id="coop-koffer-sync" class="rsdw-btn rsdw-btn--sm rsdw-btn--success">↓ Sync &amp; Install</button>
+      </div>
+    `;
+    const dismiss = () => { state.kitBroadcastOffer = null; el.hidden = true; };
+    el.querySelector("#coop-koffer-close")?.addEventListener("click", dismiss);
+    el.querySelector("#coop-koffer-dismiss")?.addEventListener("click", dismiss);
+    el.querySelector("#coop-koffer-sync")?.addEventListener("click", async () => {
+      const kitsToSync = offer.kits.slice();
+      dismiss();
+      for (const k of kitsToSync) {
+        try {
+          await syncSingleKitZipFromHost({ address: "", pin: "", kitId: k.kit_id });
+        } catch (err) {
+          bridge.showNotice?.(`Could not sync ${k.kit_name}: ${err?.message || err}`);
+        }
+      }
+    });
+  }
+
+  async function requestJoinWithModCheck({ address, pin = "", name = "" }) {
+    const cleanAddr = String(address || "").trim();
+    if (!cleanAddr) {
+      state.error = "Paste an invite link (rsdw://...) or host IP:Port to join.";
+      if (containerEl) renderTab(containerEl);
+      return;
+    }
+    await refreshInstalledKits();
+    try {
+      const probe = await coopApi.testEndpoint({ address: cleanAddr });
+      if (probe?.ok && Array.isArray(probe.info?.roomMods) && probe.info.roomMods.length > 0) {
+        state.prejoin = {
+          address: cleanAddr,
+          pin: String(pin || "").trim(),
+          name: resolvePlayerName(name),
+          roomInfo: probe.info,
+          syncingKitId: "",
+          syncedIds: new Set(),
+          error: "",
+        };
+        renderPrejoinModal();
+        return;
+      }
+    } catch {}
+    await joinRoom({ address: cleanAddr, pin, name });
+  }
 
   function resolvePlayerName(explicit = "") {
     const clean = String(explicit || "").trim();
@@ -202,7 +476,7 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
       const target = state.pendingInvite;
       dismissPendingInvite();
       if (!target) return;
-      joinRoom({
+      requestJoinWithModCheck({
         address: `${target.host}:${target.port}`,
         pin: target.pin || "",
         name: resolvePlayerName(state.joinDraft.name),
@@ -284,6 +558,11 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
     bridge.showNotice?.(`LAN Co-Op invite from ${invite.fromName} (${invite.roomName})`);
   });
 
+  coopApi.onKitSyncProgress?.((p) => {
+    state.kitSyncProgress = p || null;
+    if (state.prejoin) renderPrejoinModal();
+  });
+
   // Prime always-on LAN radar immediately on app launch
   coopApi.getLanState?.().then((snap) => {
     if (snap) applyLanSnapshot(snap);
@@ -335,6 +614,23 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
       if (state.tabActive && containerEl) renderTab(containerEl);
       return;
     }
+    if (ev.type === "kit_zip_broadcast" && Array.isArray(ev.kits)) {
+      await refreshInstalledKits();
+      const missing = ev.kits.filter((k) => !isKitInstalledLocally(k.kit_id));
+      state.kitBroadcastOffer = {
+        fromName: ev.fromName || "Host",
+        roomName: ev.roomName || state.room?.roomName || "Project Room",
+        kits: missing.length ? missing : ev.kits,
+      };
+      renderKitBroadcastOfferToast();
+      bridge.showNotice?.(`${ev.fromName || "Host"} broadcast ${ev.kits.length} mod kit .ZIP(s) for sync!`);
+      return;
+    }
+    if (ev.type === "room_mods_updated") {
+      if (state.room && Array.isArray(ev.roomMods)) state.room.roomMods = ev.roomMods;
+      if (state.tabActive && containerEl) renderTab(containerEl);
+      return;
+    }
     if (ev.type === "kicked" || ev.type === "host_closed" || ev.type === "disconnected" || ev.type === "session_ended") {
       state.connected = false;
       state.mode = "offline";
@@ -380,6 +676,8 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
         maxPlayers: Number(state.hostDraft.maxPlayers) || 8,
         defaultRole: state.hostDraft.defaultRole,
         lanBroadcast: Boolean(state.hostDraft.lanBroadcast),
+        allowedKitIds: state.selectedRoomKitIds ? Array.from(state.selectedRoomKitIds) : null,
+        allowKitZipSync: Boolean(state.allowKitZipSync),
         initialSnapshot,
       });
       state.activePin = pin;
@@ -868,6 +1166,62 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
           <div class="rsdw-checklist">${peersRows}</div>
         </div>
 
+        <div class="rsdw-card">
+          <div class="rsdw-card__row" style="margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+            <div>
+              <h3>Project Room Mod Kits (${(state.room?.roomMods || []).length})</h3>
+              <div class="rsdw-muted" style="font-size:0.74rem;">
+                ${isHost ? "Toggle which mod kits are enabled in this Project Room, or broadcast kit .ZIPs directly to connected clients." : "Mod kits enabled in this Project Room (click Nexus or sync .ZIP from host)."}
+              </div>
+            </div>
+            ${
+              isHost
+                ? `<button type="button" id="coop-broadcast-zips" class="rsdw-btn rsdw-btn--sm rsdw-btn--success" ${!(state.room?.roomMods || []).length || !state.allowKitZipSync ? "disabled" : ""}>Broadcast Kit .ZIPs to Clients</button>`
+                : ""
+            }
+          </div>
+          ${
+            isHost
+              ? `<div class="rsdw-coop-mod-list">
+                   ${
+                     state.installedKits.length
+                       ? state.installedKits
+                           .map((k) => {
+                             const checked = (state.room?.roomMods || []).some((rm) => String(rm.kit_id).toLowerCase() === String(k.kit_id).toLowerCase());
+                             return `<label class="rsdw-coop-mod-chip ${checked ? "is-active" : ""}">
+                               <input type="checkbox" data-live-room-mod="${escapeHtml(k.kit_id)}" ${checked ? "checked" : ""} />
+                               <span>${escapeHtml(k.kit_name || k.kit_id)}</span>
+                               <em>${Number(k.piece_count || 0)}</em>
+                             </label>`;
+                           })
+                           .join("")
+                       : `<div class="rsdw-muted" style="font-size:0.76rem;">No modded building kits installed (Vanilla Project Room).</div>`
+                   }
+                 </div>`
+              : `<div class="rsdw-checklist">
+                   ${
+                     (state.room?.roomMods || []).length
+                       ? (state.room.roomMods)
+                           .map((m) => {
+                             const inst = isKitInstalledLocally(m.kit_id);
+                             return `<div class="rsdw-check-row ${inst ? "is-done" : ""}">
+                               <div class="rsdw-check-copy">
+                                 <strong>${escapeHtml(m.kit_name || m.kit_id)}</strong>
+                                 <span class="rsdw-source-tag ${inst ? "rsdw-source-tag--runeschema" : "rsdw-source-tag--paks"}" style="margin-left:6px;">${inst ? "Installed" : "Streamed"}</span>
+                               </div>
+                               <div class="rsdw-btn-row" style="gap:6px;">
+                                 ${m.nexus_url ? `<button type="button" class="rsdw-btn rsdw-btn--xs rsdw-btn--info" data-coop-ext-url="${escapeHtml(m.nexus_url)}">Nexus &#8599;</button>` : ""}
+                                 ${!inst && state.room?.allowKitZipSync ? `<button type="button" class="rsdw-btn rsdw-btn--xs rsdw-btn--success" data-live-sync-zip="${escapeHtml(m.kit_id)}">↓ Sync .ZIP</button>` : ""}
+                               </div>
+                             </div>`;
+                           })
+                           .join("")
+                       : `<div class="rsdw-muted" style="font-size:0.76rem;">100% Vanilla Project Room.</div>`
+                   }
+                 </div>`
+          }
+        </div>
+
         ${
           isHost
             ? `<div class="rsdw-card">
@@ -884,6 +1238,33 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
         }
       `;
 
+      targetEl.querySelector("#coop-broadcast-zips")?.addEventListener("click", async () => {
+        const res = await coopApi.broadcastKitZips?.({}).catch((e) => ({ ok: false, error: e?.message || String(e) }));
+        if (res?.ok) {
+          state.notice = `Broadcast ${res.count} building kit .ZIP(s) to connected clients!`;
+          bridge.showNotice?.(state.notice);
+        } else {
+          state.error = res?.error || "Could not broadcast kit .ZIPs.";
+        }
+        renderTab(targetEl);
+      });
+      for (const cb of targetEl.querySelectorAll("[data-live-room-mod]")) {
+        cb.addEventListener("change", async () => {
+          const nextIds = Array.from(targetEl.querySelectorAll("[data-live-room-mod]:checked")).map((x) => x.dataset.liveRoomMod);
+          state.selectedRoomKitIds = new Set(nextIds);
+          const res = await coopApi.setRoomMods?.({ allowedKitIds: nextIds, allowKitZipSync: state.allowKitZipSync });
+          if (res?.state) applyStateSnapshot(res.state);
+          renderTab(targetEl);
+        });
+      }
+      for (const btn of targetEl.querySelectorAll("[data-coop-ext-url]")) {
+        btn.addEventListener("click", () => api.openExternalUrl?.(btn.dataset.coopExtUrl));
+      }
+      for (const btn of targetEl.querySelectorAll("[data-live-sync-zip]")) {
+        btn.addEventListener("click", () => {
+          syncSingleKitZipFromHost({ address: "", pin: "", kitId: btn.dataset.liveSyncZip }).then(() => renderTab(targetEl)).catch(() => {});
+        });
+      }
       targetEl.querySelector("#coop-lan-probe")?.addEventListener("click", async () => {
         const snap = await coopApi.scanLan?.().catch(() => null);
         if (snap) applyLanSnapshot(snap);
@@ -956,6 +1337,11 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
                   <div class="rsdw-muted" style="font-size:0.74rem;margin-top:2px;">
                     ${escapeHtml(r.hostName)} &bull; ${Number(r.pieceCount || 0).toLocaleString()} pcs &bull; <code>${escapeHtml(addr)}</code>
                   </div>
+                  ${
+                    Array.isArray(r.roomMods) && r.roomMods.length
+                      ? `<div class="rsdw-btn-row" style="gap:4px;margin-top:4px;flex-wrap:wrap;">${renderModPillsHtml(r.roomMods)}</div>`
+                      : ""
+                  }
                 </div>
                 ${
                   promptOpen
@@ -1031,6 +1417,39 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
             </label>
           </div>
 
+          <div class="rsdw-coop-mod-box" style="margin-top:10px;">
+            <div class="rsdw-card__row" style="gap:6px;margin-bottom:6px;">
+              <span class="rsdw-muted" style="font-size:0.72rem;font-weight:800;text-transform:uppercase;letter-spacing:0.05em;">
+                Project Room Mods (${state.selectedRoomKitIds ? state.selectedRoomKitIds.size : 0}/${state.installedKits.length})
+              </span>
+              <div class="rsdw-btn-row" style="gap:4px;">
+                <button type="button" id="coop-mods-scene" class="rsdw-btn rsdw-btn--xs" title="Select only mod kits used in the active build">Scene Only</button>
+                <button type="button" id="coop-mods-all" class="rsdw-btn rsdw-btn--xs">All</button>
+                <button type="button" id="coop-mods-none" class="rsdw-btn rsdw-btn--xs">Vanilla</button>
+              </div>
+            </div>
+            <div class="rsdw-coop-mod-list">
+              ${
+                state.installedKits.length
+                  ? state.installedKits
+                      .map((k) => {
+                        const checked = state.selectedRoomKitIds ? state.selectedRoomKitIds.has(k.kit_id) : k.enabled !== false;
+                        return `<label class="rsdw-coop-mod-chip ${checked ? "is-active" : ""}">
+                          <input type="checkbox" data-host-room-mod="${escapeHtml(k.kit_id)}" ${checked ? "checked" : ""} />
+                          <span>${escapeHtml(k.kit_name || k.kit_id)}</span>
+                          <em>${Number(k.piece_count || 0)}</em>
+                        </label>`;
+                      })
+                      .join("")
+                  : `<span class="rsdw-muted" style="font-size:0.75rem;">No modded building kits installed (Vanilla Project Room).</span>`
+              }
+            </div>
+            <label class="mod-filter-toggle" style="margin-top:8px;font-size:0.75rem;">
+              <input id="coop-host-allow-zip-sync" type="checkbox" ${state.allowKitZipSync ? "checked" : ""} />
+              <span>Allow clients to download &amp; sync enabled mod kit <code>.zip</code>s directly from this PC</span>
+            </label>
+          </div>
+
           <details class="rsdw-coop-adv" style="margin-top:10px;">
             <summary>Advanced &amp; 24/7 Dedicated Server</summary>
             <div class="rsdw-form-grid" style="margin-top:8px;">
@@ -1103,6 +1522,9 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
                          </div>
                          <div class="rsdw-muted" style="font-size:0.74rem;margin-top:3px;">
                            Project: <strong>${escapeHtml(state.testResult.info?.buildName || "Build")}</strong> (${Number(state.testResult.info?.pieceCount || 0).toLocaleString()} pcs) &bull; Host: ${escapeHtml(state.testResult.info?.hostName || "Host")} &bull; ${state.testResult.latencyMs}ms
+                         </div>
+                         <div class="rsdw-btn-row" style="gap:4px;margin-top:5px;flex-wrap:wrap;">
+                           ${renderModPillsHtml(state.testResult.info?.roomMods || [])}
                          </div>
                        </div>
                        <button type="button" id="coop-join-preview-btn" class="rsdw-btn rsdw-btn--sm rsdw-btn--success" ${state.busy ? "disabled" : ""}>Join Project Room</button>
@@ -1210,6 +1632,31 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
       startHosting();
     });
 
+    targetEl.querySelector("#coop-host-allow-zip-sync")?.addEventListener("change", (e) => {
+      state.allowKitZipSync = Boolean(e.target.checked);
+    });
+    for (const cb of targetEl.querySelectorAll("[data-host-room-mod]")) {
+      cb.addEventListener("change", () => {
+        const nextIds = Array.from(targetEl.querySelectorAll("[data-host-room-mod]:checked")).map((x) => x.dataset.hostRoomMod);
+        state.selectedRoomKitIds = new Set(nextIds);
+        renderTab(targetEl);
+      });
+    }
+    targetEl.querySelector("#coop-mods-scene")?.addEventListener("click", () => {
+      const sceneIds = new Set((bridge.getSceneSources?.()?.kits || []).map((k) => String(k.kitId || k.kit_id || "").toLowerCase()));
+      state.selectedRoomKitIds = new Set(
+        state.installedKits.filter((k) => sceneIds.has(String(k.kit_id || "").toLowerCase())).map((k) => k.kit_id)
+      );
+      renderTab(targetEl);
+    });
+    targetEl.querySelector("#coop-mods-all")?.addEventListener("click", () => {
+      state.selectedRoomKitIds = new Set(state.installedKits.map((k) => k.kit_id));
+      renderTab(targetEl);
+    });
+    targetEl.querySelector("#coop-mods-none")?.addEventListener("click", () => {
+      state.selectedRoomKitIds = new Set();
+      renderTab(targetEl);
+    });
     targetEl.querySelector("#coop-enable-online-btn")?.addEventListener("click", async () => {
       await onSetOnlineEnabled?.(true);
       await refreshIps();
@@ -1218,7 +1665,7 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
     });
     targetEl.querySelector("#coop-join-preview-btn")?.addEventListener("click", () => {
       syncJoin();
-      joinRoom({ address: state.joinDraft.address, pin: state.joinDraft.pin, name: state.joinDraft.name });
+      requestJoinWithModCheck({ address: state.joinDraft.address, pin: state.joinDraft.pin, name: state.joinDraft.name });
     });
     targetEl.querySelector("#coop-paste-btn")?.addEventListener("click", async () => {
       try {
@@ -1272,7 +1719,7 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
 
     targetEl.querySelector("#coop-join-btn")?.addEventListener("click", () => {
       syncJoin();
-      joinRoom({ address: state.joinDraft.address, pin: state.joinDraft.pin, name: state.joinDraft.name });
+      requestJoinWithModCheck({ address: state.joinDraft.address, pin: state.joinDraft.pin, name: state.joinDraft.name });
     });
 
     for (const btn of targetEl.querySelectorAll("[data-recent-join]")) {
@@ -1287,7 +1734,7 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
           targetEl.querySelector("#coop-join-pin")?.focus();
           return;
         }
-        joinRoom({ address: addr, pin: state.joinDraft.pin, name: state.joinDraft.name });
+        requestJoinWithModCheck({ address: addr, pin: state.joinDraft.pin, name: state.joinDraft.name });
       });
     }
 
@@ -1303,7 +1750,7 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
           targetEl.querySelector(`[data-lan-pin-form="${CSS.escape(addr)}"] input`)?.focus();
           return;
         }
-        joinRoom({ address: addr, pin: state.joinDraft.pin, name: state.joinDraft.name });
+        requestJoinWithModCheck({ address: addr, pin: state.joinDraft.pin, name: state.joinDraft.name });
       });
     }
 
@@ -1313,7 +1760,7 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
         syncJoin();
         const addr = form.dataset.lanPinForm;
         const pinVal = form.querySelector("input")?.value || "";
-        joinRoom({ address: addr, pin: pinVal, name: state.joinDraft.name });
+        requestJoinWithModCheck({ address: addr, pin: pinVal, name: state.joinDraft.name });
       });
     }
 
@@ -1343,6 +1790,7 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
     openTab: async (targetEl) => {
       state.tabActive = true;
       containerEl = targetEl;
+      await refreshInstalledKits();
       renderTab(targetEl);
       syncLocalLanMeta();
       await refreshIps();

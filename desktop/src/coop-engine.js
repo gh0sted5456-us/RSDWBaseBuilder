@@ -6,7 +6,9 @@ const os = require("node:os");
 const fs = require("node:fs");
 const path = require("node:path");
 const { EventEmitter } = require("node:events");
-const { loadMergedModCatalog, safeJoinInside } = require("./mod-diff");
+const { loadMergedModCatalog, listInstalledKits, exportKitZip, safeJoinInside } = require("./mod-diff");
+const { loadDropInZipKits } = require("./zip-kits");
+const { slugifyId } = require("./appdata");
 
 const DEFAULT_COOP_PORT = 47840;
 const DEFAULT_LAN_DISCOVERY_PORT = 47841;
@@ -302,6 +304,103 @@ async function detectPublicIp({ offlineMode = false, timeoutMs = 3000 } = {}) {
   }
 }
 
+async function downloadCoopKitZip({
+  host,
+  port = DEFAULT_COOP_PORT,
+  pin = "",
+  token = "",
+  kitId,
+  destDir,
+  maxBytes = 512 * 1024 * 1024,
+  timeoutMs = 120000,
+  onProgress = null,
+} = {}) {
+  const safeId = slugifyId(kitId);
+  if (!safeId) throw new Error("Invalid mod kit ID.");
+  if (!destDir) throw new Error("Destination directory is required.");
+  fs.mkdirSync(destDir, { recursive: true });
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  const finalPath = path.join(destDir, `${safeId}.rsdwbuilder.zip`);
+  const tmpPath = `${finalPath}.${process.pid}.${Date.now()}.tmp`;
+
+  try {
+    const res = await fetch(`http://${host}:${port}/coop/kit-zip`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kitId, pin: String(pin || ""), token: String(token || "") }),
+      signal: ctrl.signal,
+    });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      throw new Error(errJson?.error || `Host returned HTTP ${res.status}`);
+    }
+    const totalBytes = Number(res.headers.get("content-length") || 0);
+    if (totalBytes > maxBytes) {
+      throw new Error(`Kit archive exceeds ${Math.round(maxBytes / (1024 * 1024))} MB safety limit.`);
+    }
+    const ws = fs.createWriteStream(tmpPath);
+    let receivedBytes = 0;
+    let firstBytes = Buffer.alloc(0);
+
+    const reader = res.body?.getReader?.();
+    if (reader) {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = Buffer.from(value);
+        receivedBytes += chunk.length;
+        if (receivedBytes > maxBytes) {
+          ws.destroy();
+          throw new Error(`Kit archive exceeded ${Math.round(maxBytes / (1024 * 1024))} MB limit.`);
+        }
+        if (firstBytes.length < 4) {
+          firstBytes = Buffer.concat([firstBytes, chunk]).subarray(0, 4);
+        }
+        ws.write(chunk);
+        onProgress?.({
+          kitId,
+          receivedBytes,
+          totalBytes,
+          pct: totalBytes > 0 ? Math.min(100, Math.round((receivedBytes / totalBytes) * 100)) : 0,
+        });
+      }
+    } else {
+      const buf = Buffer.from(await res.arrayBuffer());
+      receivedBytes = buf.length;
+      firstBytes = buf.subarray(0, 4);
+      ws.write(buf);
+      onProgress?.({ kitId, receivedBytes, totalBytes: receivedBytes, pct: 100 });
+    }
+
+    await new Promise((resolve, reject) => {
+      ws.once("error", reject);
+      ws.end(() => resolve());
+    });
+
+    // Verify ZIP signature (PK\x03\x04 or PK\x05\x06)
+    if (firstBytes.length < 2 || firstBytes[0] !== 0x50 || firstBytes[1] !== 0x4b) {
+      throw new Error("Downloaded file is not a valid .zip building kit.");
+    }
+
+    fs.renameSync(tmpPath, finalPath);
+    const kitName = decodeURIComponent(res.headers.get("x-rsdw-kit-name") || "") || kitId;
+    return {
+      ok: true,
+      kitId: safeId,
+      kitName,
+      zipPath: finalPath,
+      bytes: receivedBytes,
+    };
+  } catch (err) {
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function testCoopEndpoint(host, port, timeoutMs = 4000) {
   const start = Date.now();
   const ctrl = new AbortController();
@@ -567,7 +666,9 @@ class CoopHostServer extends EventEmitter {
     lanBroadcast = true,
     lanDiscoveryPort = DEFAULT_LAN_DISCOVERY_PORT,
     appDataRoot = "",
-    appVersion = "1.0.9",
+    appVersion = "1.0.13",
+    allowedKitIds = null,
+    allowKitZipSync = true,
     initialSnapshot = null,
     headless = false,
     autosavePath = "",
@@ -585,7 +686,9 @@ class CoopHostServer extends EventEmitter {
     this.lanBroadcast = Boolean(lanBroadcast);
     this.lanDiscoveryPort = Number(lanDiscoveryPort) || DEFAULT_LAN_DISCOVERY_PORT;
     this.appDataRoot = appDataRoot || "";
-    this.appVersion = appVersion || "1.0.9";
+    this.appVersion = appVersion || "1.0.13";
+    this.allowedKitIds = Array.isArray(allowedKitIds) ? allowedKitIds.map((x) => String(x || "").trim()).filter(Boolean) : null;
+    this.allowKitZipSync = allowKitZipSync !== false;
     this.headless = Boolean(headless);
     this.autosavePath = autosavePath || "";
     this.autosaveIntervalMs = Math.max(5000, Number(autosaveIntervalMs) || 30000);
@@ -638,14 +741,115 @@ class CoopHostServer extends EventEmitter {
     return out;
   }
 
-  getRoomSummary() {
-    let kitsCount = 0;
+  getRoomModManifests({ includePaths = false } = {}) {
+    if (!this.appDataRoot) return [];
+    const allowSet = Array.isArray(this.allowedKitIds)
+      ? new Set(this.allowedKitIds.map((x) => String(x).toLowerCase()))
+      : null;
+    const byId = new Map();
     try {
-      if (this.appDataRoot) {
-        const merged = loadMergedModCatalog(this.appDataRoot);
-        kitsCount = (merged?.kits || []).filter((k) => k.enabled !== false).length;
+      const installed = listInstalledKits(this.appDataRoot) || [];
+      for (const k of installed) {
+        if (!k?.kit_id) continue;
+        const idLower = String(k.kit_id).toLowerCase();
+        if (allowSet ? !allowSet.has(idLower) : k.enabled === false) continue;
+        const nxUrl = k.nexus?.url || k.nexus_url || (k.nexus?.modId || k.nexus_mod_id ? `https://www.nexusmods.com/runescapedragonwilds/mods/${k.nexus?.modId || k.nexus_mod_id}` : "");
+        byId.set(idLower, {
+          kit_id: k.kit_id,
+          kit_name: k.kit_name || k.kit_id,
+          version: k.version || "1.0.0",
+          author: k.author || "",
+          piece_count: Number(k.piece_count || 0),
+          nexus_mod_id: Number(k.nexus?.modId || k.nexus_mod_id || 0) || null,
+          nexus_url: nxUrl,
+          curseforge_url: k.curseforge?.url || k.curseforge_url || "",
+          can_sync_zip: Boolean(this.allowKitZipSync),
+          is_dropin_zip: false,
+          ...(includePaths ? { zip_path: "" } : {}),
+        });
       }
     } catch {}
+    try {
+      const dropins = loadDropInZipKits({ appDataRoot: this.appDataRoot, includeGameInstall: false }) || {};
+      for (const k of dropins.kits || []) {
+        if (!k?.kit_id) continue;
+        const idLower = String(k.kit_id).toLowerCase();
+        if (byId.has(idLower)) continue;
+        if (allowSet ? !allowSet.has(idLower) : k.enabled === false) continue;
+        const nxUrl = k.nexus?.url || k.nexus_url || (k.nexus?.modId || k.nexus_mod_id ? `https://www.nexusmods.com/runescapedragonwilds/mods/${k.nexus?.modId || k.nexus_mod_id}` : "");
+        byId.set(idLower, {
+          kit_id: k.kit_id,
+          kit_name: k.kit_name || k.kit_id,
+          version: k.version || "1.0.0",
+          author: k.author || "",
+          piece_count: Number(k.piece_count || 0),
+          nexus_mod_id: Number(k.nexus?.modId || k.nexus_mod_id || 0) || null,
+          nexus_url: nxUrl,
+          curseforge_url: k.curseforge?.url || k.curseforge_url || "",
+          can_sync_zip: Boolean(this.allowKitZipSync && k.zip_path && fs.existsSync(k.zip_path)),
+          is_dropin_zip: true,
+          ...(includePaths ? { zip_path: k.zip_path || "" } : {}),
+        });
+      }
+    } catch {}
+    return Array.from(byId.values());
+  }
+
+  setAllowedKits(kitIds, { allowKitZipSync = null } = {}) {
+    this.allowedKitIds = Array.isArray(kitIds) ? kitIds.map((x) => String(x || "").trim()).filter(Boolean) : null;
+    if (typeof allowKitZipSync === "boolean") this.allowKitZipSync = allowKitZipSync;
+    const summary = this.getRoomSummary();
+    this.broadcast({ type: "room_mods_updated", roomMods: summary.roomMods, allowKitZipSync: summary.allowKitZipSync });
+    this.emit("event", { type: "room_mods_updated", roomMods: summary.roomMods, allowKitZipSync: summary.allowKitZipSync });
+    return summary;
+  }
+
+  ensureCachedKitZip(kitId) {
+    if (!this.allowKitZipSync) throw new Error("Host has disabled building kit .zip sync for this Project Room.");
+    const mods = this.getRoomModManifests({ includePaths: true });
+    const wanted = mods.find((m) => String(m.kit_id).toLowerCase() === String(kitId || "").toLowerCase());
+    if (!wanted) throw new Error(`Mod kit "${kitId}" is not enabled in this Project Room.`);
+    if (wanted.is_dropin_zip && wanted.zip_path && fs.existsSync(wanted.zip_path)) {
+      return { zipPath: wanted.zip_path, kit: wanted };
+    }
+    const safeId = slugifyId(wanted.kit_id);
+    const safeVer = String(wanted.version || "1.0.0").replace(/[^a-zA-Z0-9._-]+/g, "_");
+    const cacheDir = path.join(this.appDataRoot, "staging", "coop-kit-zips");
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const outZipPath = path.join(cacheDir, `${safeId}-${safeVer}.rsdwbuilder.zip`);
+    const manifestPath = path.join(this.appDataRoot, "mods", safeId, "manifest.json");
+    let needsBuild = !fs.existsSync(outZipPath);
+    if (!needsBuild && fs.existsSync(manifestPath)) {
+      try {
+        if (fs.statSync(manifestPath).mtimeMs > fs.statSync(outZipPath).mtimeMs) needsBuild = true;
+      } catch {}
+    }
+    if (needsBuild) {
+      exportKitZip(wanted.kit_id, outZipPath, this.appDataRoot);
+    }
+    return { zipPath: outZipPath, kit: wanted };
+  }
+
+  broadcastKitZipOffer(kitIds = null) {
+    if (!this.allowKitZipSync) return { ok: false, error: "Kit .zip sync is disabled for this room." };
+    const mods = this.getRoomModManifests();
+    const chosen = Array.isArray(kitIds) && kitIds.length
+      ? mods.filter((m) => kitIds.some((id) => String(id).toLowerCase() === String(m.kit_id).toLowerCase()))
+      : mods;
+    if (!chosen.length) return { ok: false, error: "No mod kits enabled in this Project Room to broadcast." };
+    const offer = {
+      type: "kit_zip_broadcast",
+      fromName: this.hostName,
+      roomName: this.roomName,
+      kits: chosen,
+      ts: Date.now(),
+    };
+    this.broadcast(offer);
+    return { ok: true, count: chosen.length, kits: chosen };
+  }
+
+  getRoomSummary() {
+    const roomMods = this.getRoomModManifests();
     return {
       ok: true,
       service: "rsdw-coop",
@@ -661,7 +865,9 @@ class CoopHostServer extends EventEmitter {
       hasPin: Boolean(this.pin),
       defaultRole: this.defaultRole,
       headless: this.headless,
-      moddedKitCount: kitsCount,
+      allowKitZipSync: Boolean(this.allowKitZipSync),
+      roomMods,
+      moddedKitCount: roomMods.length,
       appVersion: this.appVersion,
     };
   }
@@ -670,7 +876,13 @@ class CoopHostServer extends EventEmitter {
     if (!this.appDataRoot) return { kits: [], targets: [], snaps: {} };
     try {
       const merged = loadMergedModCatalog(this.appDataRoot);
-      const enabledKits = (merged?.kits || []).filter((k) => k.enabled !== false && !k.is_dropin_zip);
+      const allowSet = Array.isArray(this.allowedKitIds)
+        ? new Set(this.allowedKitIds.map((x) => String(x).toLowerCase()))
+        : null;
+      const enabledKits = (merged?.kits || []).filter((k) => {
+        if (!k?.kit_id || k.is_dropin_zip) return false;
+        return allowSet ? allowSet.has(String(k.kit_id).toLowerCase()) : k.enabled !== false;
+      });
       const enabledIds = new Set(enabledKits.map((k) => k.kit_id));
       const rewrite = (url) => {
         if (!url || typeof url !== "string") return url;
@@ -785,6 +997,42 @@ class CoopHostServer extends EventEmitter {
 
     const token = parsed.searchParams.get("token") || "";
     const authed = Boolean(token && (this.pendingTokens.has(token) || this.isActiveToken(token)));
+
+    if (req.method === "POST" && pathname === "/coop/kit-zip") {
+      readHttpBodyJson(req)
+        .then((body) => {
+          if (!this.allowKitZipSync) {
+            sendHttpJson(res, 403, { ok: false, error: "Host has disabled building kit .zip sync." });
+            return;
+          }
+          const reqToken = String(body?.token || token || "");
+          const tokenOk = Boolean(reqToken && (this.pendingTokens.has(reqToken) || this.isActiveToken(reqToken)));
+          const pinOk = verifyPinSafe(this.pin, body?.pin || "");
+          if (!tokenOk && !pinOk) {
+            sendHttpJson(res, 403, { ok: false, error: "Incorrect Room PIN for kit sync." });
+            return;
+          }
+          const kitId = String(body?.kitId || "").trim();
+          if (!kitId) {
+            sendHttpJson(res, 400, { ok: false, error: "kitId is required." });
+            return;
+          }
+          const { zipPath, kit } = this.ensureCachedKitZip(kitId);
+          const stat = fs.statSync(zipPath);
+          res.writeHead(200, {
+            "Content-Type": "application/zip",
+            "Content-Length": stat.size,
+            "Content-Disposition": `attachment; filename="${slugifyId(kit.kit_id)}.rsdwbuilder.zip"`,
+            "X-RSDW-Kit-Id": kit.kit_id,
+            "X-RSDW-Kit-Name": encodeURIComponent(kit.kit_name || kit.kit_id),
+          });
+          const rs = fs.createReadStream(zipPath);
+          rs.on("error", () => { if (!res.headersSent) res.writeHead(500); res.end(); });
+          rs.pipe(res);
+        })
+        .catch((err) => sendHttpJson(res, 400, { ok: false, error: err?.message || "Could not prepare kit .zip" }));
+      return;
+    }
 
     if (req.method === "GET" && pathname === "/coop/kits") {
       if (!authed) {
@@ -1200,10 +1448,18 @@ class CoopHostServer extends EventEmitter {
         try { sock.setMulticastTTL(2); } catch {}
         const emitBeacon = () => {
           if (!this.lanSocket) return;
+          const summary = this.getRoomSummary();
+          const compactMods = (summary.roomMods || []).slice(0, 8).map((m) => ({
+            kit_id: m.kit_id,
+            kit_name: m.kit_name,
+            version: m.version,
+            nexus_url: m.nexus_url || "",
+          }));
           const payload = Buffer.from(
             JSON.stringify({
               magic: "RSDW_COOP_V1",
-              ...this.getRoomSummary(),
+              ...summary,
+              roomMods: compactMods,
               hostname: os.hostname(),
               lanIps: getLocalLanAddresses().map((x) => x.address),
               ts: Date.now(),
@@ -1470,6 +1726,13 @@ class CoopLanPresence extends EventEmitter {
               playerCount: Number(hostSummary.playerCount || 1),
               maxPlayers: Number(hostSummary.maxPlayers || 8),
               moddedKitCount: Number(hostSummary.moddedKitCount || 0),
+              allowKitZipSync: Boolean(hostSummary.allowKitZipSync),
+              roomMods: (hostSummary.roomMods || []).slice(0, 8).map((m) => ({
+                kit_id: m.kit_id,
+                kit_name: m.kit_name,
+                version: m.version,
+                nexus_url: m.nexus_url || "",
+              })),
             }
           : null,
         lanIps: getLocalLanAddresses().map((x) => x.address),
@@ -1616,6 +1879,8 @@ class CoopLanPresence extends EventEmitter {
           maxPlayers: Number(peer.room.maxPlayers || 8),
           hasPin: Boolean(peer.room.hasPin),
           moddedKitCount: Number(peer.room.moddedKitCount || 0),
+          allowKitZipSync: Boolean(peer.room.allowKitZipSync),
+          roomMods: Array.isArray(peer.room.roomMods) ? peer.room.roomMods : [],
           host: senderIp,
           port: Number(peer.room.port || DEFAULT_COOP_PORT),
           lastSeen: Date.now(),
@@ -1640,6 +1905,8 @@ class CoopLanPresence extends EventEmitter {
         maxPlayers: Number(data.maxPlayers || 8),
         hasPin: Boolean(data.hasPin),
         moddedKitCount: Number(data.moddedKitCount || 0),
+        allowKitZipSync: Boolean(data.allowKitZipSync),
+        roomMods: Array.isArray(data.roomMods) ? data.roomMods : [],
         host: senderIp,
         port: Number(data.port || DEFAULT_COOP_PORT),
         lastSeen: Date.now(),
@@ -2015,6 +2282,7 @@ module.exports = {
   guessDefaultGateway,
   detectPublicIp,
   testCoopEndpoint,
+  downloadCoopKitZip,
   CoopRoomState,
   CoopHostServer,
   CoopLanScanner,

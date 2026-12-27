@@ -3990,3 +3990,131 @@ test("Region-aware privacy notices (NA/CA/EU/INTL) and installer-prefs Online/LA
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("Project Room per-room mod filtering, Nexus links in /coop/ping, host kit .zip sync & broadcast", async () => {
+  const { CoopHostServer, CoopGuestClient, testCoopEndpoint, downloadCoopKitZip } = require("../src/coop-engine");
+  const { loadDropInZipKits } = require("../src/zip-kits");
+
+  const hostAppData = makeTempDir("rsdw-room-mods-host-");
+  const clientAppData = makeTempDir("rsdw-room-mods-client-");
+
+  const seedKit = (id, name, nexusModId) => {
+    const dir = path.join(hostAppData, "mods", id);
+    fs.mkdirSync(path.join(dir, "models"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "models", "piece.glb"), Buffer.from(`glTF-${id}-mesh`));
+    fs.writeFileSync(
+      path.join(dir, "manifest.json"),
+      JSON.stringify({
+        kit_id: id,
+        kit_name: name,
+        version: "1.4.0",
+        author: "KitAuthor",
+        enabled: true,
+        piece_count: 1,
+        nexus_mod_id: nexusModId,
+        nexus_url: `https://www.nexusmods.com/runescapedragonwilds/mods/${nexusModId}`,
+      })
+    );
+    fs.writeFileSync(
+      path.join(dir, "targets.json"),
+      JSON.stringify([
+        {
+          target_id: `mod:${id}:piece`,
+          display_name: `${name} Wall`,
+          asset_kind: "building_piece",
+          asset_stem: "piece",
+          catalog_path: "Walls",
+          mod_kit_id: id,
+          components: [{ name: "Mesh", type: "static_mesh", gltf_path: "models/piece.glb", mod_model_url: `/mods/${id}/models/piece.glb` }],
+          is_modded: true,
+        },
+      ])
+    );
+    fs.writeFileSync(path.join(dir, "snaps.json"), "{}");
+  };
+
+  seedKit("kit_alpha", "Alpha Castle Kit", 1083);
+  seedKit("kit_beta", "Beta Unused Kit", 9999);
+  fs.writeFileSync(
+    path.join(hostAppData, "mods", "registry.json"),
+    JSON.stringify({
+      kits: [
+        { kit_id: "kit_alpha", kit_name: "Alpha Castle Kit", version: "1.4.0", enabled: true, piece_count: 1, nexus_mod_id: 1083, nexus_url: "https://www.nexusmods.com/runescapedragonwilds/mods/1083" },
+        { kit_id: "kit_beta", kit_name: "Beta Unused Kit", version: "1.4.0", enabled: true, piece_count: 1, nexus_mod_id: 9999, nexus_url: "https://www.nexusmods.com/runescapedragonwilds/mods/9999" },
+      ],
+    })
+  );
+
+  const host = new CoopHostServer({
+    roomName: "Castle Project Room",
+    hostName: "Tat",
+    port: 0,
+    bindHost: "127.0.0.1",
+    pin: "5512",
+    lanBroadcast: false,
+    appDataRoot: hostAppData,
+    allowedKitIds: ["kit_alpha"], // Only kit_alpha enabled for this Project Room!
+    allowKitZipSync: true,
+  });
+  const guest = new CoopGuestClient();
+
+  try {
+    const info = await host.start();
+    const ping = await testCoopEndpoint("127.0.0.1", info.port);
+    assert.equal(ping.ok, true);
+    assert.equal(ping.info.allowKitZipSync, true);
+    assert.equal(ping.info.roomMods.length, 1);
+    assert.equal(ping.info.roomMods[0].kit_id, "kit_alpha");
+    assert.equal(ping.info.roomMods[0].nexus_url, "https://www.nexusmods.com/runescapedragonwilds/mods/1083");
+
+    const clientBuilderMods = path.join(clientAppData, "builder-mods");
+    // Wrong PIN blocked
+    await assert.rejects(
+      () => downloadCoopKitZip({ host: "127.0.0.1", port: info.port, pin: "0000", kitId: "kit_alpha", destDir: clientBuilderMods }),
+      /Incorrect Room PIN/i
+    );
+    // Disabled/non-room kit blocked even with valid PIN
+    await assert.rejects(
+      () => downloadCoopKitZip({ host: "127.0.0.1", port: info.port, pin: "5512", kitId: "kit_beta", destDir: clientBuilderMods }),
+      /not enabled in this Project Room/i
+    );
+
+    // Valid PIN downloads portable .rsdwbuilder.zip straight into client's builder-mods folder
+    let sawProgress = false;
+    const dl = await downloadCoopKitZip({
+      host: "127.0.0.1",
+      port: info.port,
+      pin: "5512",
+      kitId: "kit_alpha",
+      destDir: clientBuilderMods,
+      onProgress: () => { sawProgress = true; },
+    });
+    assert.equal(dl.ok, true);
+    assert.equal(sawProgress, true);
+    assert.ok(fs.existsSync(dl.zipPath) && dl.bytes > 100);
+
+    // Client's drop-in ZIP loader picks up the synced kit immediately with zero extraction!
+    const loaded = loadDropInZipKits({ appDataRoot: clientAppData, includeGameInstall: false });
+    assert.ok(loaded.kits.some((k) => k.kit_id === "kit_alpha"));
+    assert.ok(loaded.targets.some((t) => t.display_name === "Alpha Castle Kit Wall"));
+
+    // Host broadcasts kit .zip offer to connected client over WebSocket
+    await guest.connect({ host: "127.0.0.1", port: info.port, pin: "5512", name: "J4S" });
+    const offerPromise = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("Did not receive kit_zip_broadcast")), 3000);
+      guest.on("event", (ev) => {
+        if (ev.type === "kit_zip_broadcast") { clearTimeout(t); resolve(ev); }
+      });
+    });
+    const bcast = host.broadcastKitZipOffer();
+    assert.equal(bcast.ok, true);
+    assert.equal(bcast.count, 1);
+    const receivedOffer = await offerPromise;
+    assert.equal(receivedOffer.kits[0].kit_id, "kit_alpha");
+  } finally {
+    await guest.disconnect();
+    await host.stop();
+    fs.rmSync(hostAppData, { recursive: true, force: true });
+    fs.rmSync(clientAppData, { recursive: true, force: true });
+  }
+});

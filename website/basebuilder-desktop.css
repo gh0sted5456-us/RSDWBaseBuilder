@@ -10519,6 +10519,64 @@ html.is-desktop[data-theme="light"] .rsdw-coop-preview-card {
   background: rgba(16, 185, 129, 0.1);
 }
 
+/* Per-Project-Room Mod Kit Selector */
+.rsdw-coop-mod-box {
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(180, 164, 140, 0.22);
+  background: rgba(8, 10, 15, 0.45);
+}
+.rsdw-coop-mod-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 112px;
+  overflow-y: auto;
+}
+.rsdw-coop-mod-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(180, 164, 140, 0.28);
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--rsdw-muted, #c9c0b1);
+  cursor: pointer;
+  user-select: none;
+}
+.rsdw-coop-mod-chip input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--rsdw-accent, #f3cf89);
+}
+.rsdw-coop-mod-chip em {
+  font-style: normal;
+  font-size: 0.67rem;
+  opacity: 0.72;
+}
+.rsdw-coop-mod-chip.is-active {
+  border-color: rgba(243, 207, 137, 0.68);
+  background: rgba(224, 200, 150, 0.16);
+  color: var(--rsdw-accent, #f3cf89);
+}
+html.is-desktop[data-theme="light"] .rsdw-coop-mod-box {
+  background: rgba(15, 23, 42, 0.04);
+  border-color: rgba(15, 23, 42, 0.14);
+}
+html.is-desktop[data-theme="light"] .rsdw-coop-mod-chip {
+  color: #334155;
+  border-color: rgba(15, 23, 42, 0.18);
+}
+html.is-desktop[data-theme="light"] .rsdw-coop-mod-chip.is-active {
+  color: #6b4408;
+  border-color: rgba(154, 101, 16, 0.55);
+  background: rgba(154, 101, 16, 0.12);
+}
+
 
 
 
