@@ -680,9 +680,9 @@ export async function initDesktopUi(bridge) {
   const homeHub = initHomeHub({
     api,
     bridge,
-    onOpenBuilder: () => {
-      closeManager();
-      syncNavHighlight();
+    onOpenBuilder: (opts = {}) => {
+      const targetView = opts?.mode === "world" ? "world" : "builder";
+      return activateWorkspaceView(targetView);
     },
     onOpenLiveBridge: () => {
       openManager("live");
@@ -793,8 +793,7 @@ export async function initDesktopUi(bridge) {
           await homeHub?.saveActiveProject?.({ asCopy: true, overrideName: openedName });
         } catch {}
         bridge.focusCamera?.([]);
-        closeManager();
-        homeHub?.closeHome();
+        await activateWorkspaceView("builder");
         bridge.showNotice?.(`Opened project: ${openedName}`);
       } catch (err) {
         bridge.showNotice?.(`Open failed: ${err?.message || err}`);
@@ -1560,6 +1559,11 @@ export async function initDesktopUi(bridge) {
     html.classList.toggle("is-world-edit", view === "world-edit");
     if (view === "builder") {
       html.classList.remove("is-world-palette-open");
+      if (window.__RSDW_ZONE3D__?.isActive?.()) {
+        window.__RSDW_ZONE3D__.hideZone?.();
+      }
+      html.classList.remove("is-zone3d-active", "is-zone3d-placing");
+      document.body.classList.remove("world-map-view");
     }
     requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
   }
@@ -1577,20 +1581,39 @@ export async function initDesktopUi(bridge) {
     propBuilder?.close();
     syncWorldViewClasses(view);
     if (view === "builder") {
-      document.querySelector('[data-workspace-mode="free"]')?.click();
       if (worldSaveUi?.getState?.()?.worldEditMode) {
         worldSaveUi.setWorldEditMode(false);
       }
       if (worldSaveUi?.getState?.()?.showOverlay) {
         worldSaveUi.setShowOverlay(false);
       }
+      if (typeof bridge.setWorkspaceMode === "function") {
+        await bridge.setWorkspaceMode("free").catch(() => {
+          document.querySelector('[data-workspace-mode="free"]')?.click();
+        });
+      } else {
+        document.querySelector('[data-workspace-mode="free"]')?.click();
+      }
+      syncWorldViewClasses("builder");
     } else if (view === "world") {
-      document.querySelector('[data-workspace-mode="world"]')?.click();
+      if (typeof bridge.setWorkspaceMode === "function") {
+        await bridge.setWorkspaceMode("world").catch(() => {
+          document.querySelector('[data-workspace-mode="world"]')?.click();
+        });
+      } else {
+        document.querySelector('[data-workspace-mode="world"]')?.click();
+      }
       if (worldSaveUi?.getState?.()?.worldEditMode) {
         worldSaveUi.setWorldEditMode(false);
       }
     } else if (view === "world-edit") {
-      document.querySelector('[data-workspace-mode="world"]')?.click();
+      if (typeof bridge.setWorkspaceMode === "function") {
+        await bridge.setWorkspaceMode("world").catch(() => {
+          document.querySelector('[data-workspace-mode="world"]')?.click();
+        });
+      } else {
+        document.querySelector('[data-workspace-mode="world"]')?.click();
+      }
       if (worldSaveUi) {
         await worldSaveUi.setShowOverlay(true);
         worldSaveUi.setWorldEditMode(true);
@@ -2121,8 +2144,7 @@ export async function initDesktopUi(bridge) {
             : "";
           bridge.showNotice?.(`Imported ${res.imported} live piece(s) from game${cachedNote}`);
         }
-        closeManager();
-        homeHub?.closeHome();
+        await activateWorkspaceView("builder");
       } catch (err) {
         if (fb) fb.innerHTML = `<div class="rsdw-status-banner rsdw-status-banner--error">${escapeHtml(err?.message || String(err))}</div>`;
       }
@@ -2130,9 +2152,8 @@ export async function initDesktopUi(bridge) {
     managerBody.querySelector("#hub-imp-live-replace")?.addEventListener("click", () => runHubLiveCapture(false));
     managerBody.querySelector("#hub-imp-live-sync")?.addEventListener("click", () => runHubLiveCapture(true));
 
-    managerBody.querySelector("#hub-imp-build-json")?.addEventListener("click", () => {
-      closeManager();
-      homeHub?.closeHome();
+    managerBody.querySelector("#hub-imp-build-json")?.addEventListener("click", async () => {
+      await activateWorkspaceView("builder");
       document.getElementById("file-input")?.click();
     });
     managerBody.querySelector("#hub-imp-open-project")?.addEventListener("click", async () => {
@@ -2145,8 +2166,7 @@ export async function initDesktopUi(bridge) {
             await bridge.openProjectDocument(res.data, { confirm: false });
           }
           bridge.focusCamera?.([]);
-          closeManager();
-          homeHub?.closeHome();
+          await activateWorkspaceView("builder");
           bridge.showNotice?.(`Opened ${res.filePath.split(/[\\/]/).pop()}`);
         }
       } catch (err) {
@@ -2174,9 +2194,8 @@ export async function initDesktopUi(bridge) {
         if (fb) fb.innerHTML = `<div class="rsdw-status-banner rsdw-status-banner--error">${escapeHtml(err?.message || String(err))}</div>`;
       }
     });
-    managerBody.querySelector("#hub-imp-reference")?.addEventListener("click", () => {
-      closeManager();
-      homeHub?.closeHome();
+    managerBody.querySelector("#hub-imp-reference")?.addEventListener("click", async () => {
+      await activateWorkspaceView("builder");
       document.getElementById("reference-file-input")?.click();
     });
   }
@@ -2574,10 +2593,9 @@ export async function initDesktopUi(bridge) {
       });
     }
     for (const btn of managerBody.querySelectorAll("[data-sp-browse]")) {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", async () => {
+        await activateWorkspaceView("builder");
         bridge.selectModCategory?.(btn.dataset.spBrowse);
-        homeHub.closeHome();
-        closeManager();
       });
     }
     for (const btn of managerBody.querySelectorAll("[data-sp-carve]")) {
@@ -2631,19 +2649,17 @@ export async function initDesktopUi(bridge) {
       });
     }
     for (const btn of managerBody.querySelectorAll("[data-kit-browse]")) {
-      btn.addEventListener("click", () => {
-        bridge.selectModCategory(btn.dataset.kitBrowse);
-        homeHub.closeHome();
-        closeManager();
+      btn.addEventListener("click", async () => {
+        await activateWorkspaceView("builder");
+        bridge.selectModCategory?.(btn.dataset.kitBrowse);
       });
     }
     for (const btn of managerBody.querySelectorAll("[data-kit-highlight]")) {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", async () => {
+        await activateWorkspaceView("builder");
         const mode = `kit:${btn.dataset.kitHighlight}`;
         bridge.setSourceHighlight?.(mode);
         refreshHighlightOptions();
-        homeHub.closeHome();
-        closeManager();
       });
     }
     for (const btn of managerBody.querySelectorAll("[data-kit-reveal]")) {
@@ -6670,8 +6686,7 @@ export async function initDesktopUi(bridge) {
           liveUiOpts.lastSyncSummary = summary;
           liveUiOpts.busyMsg = "";
           if (!silent) {
-            homeHub.closeHome();
-            closeManager();
+            await activateWorkspaceView("builder");
           } else if (!managerBackdrop.hidden && activeTab === "live") {
             renderLiveTab();
           }
@@ -6684,8 +6699,7 @@ export async function initDesktopUi(bridge) {
         });
         liveUiOpts.busyMsg = "";
         liveUiOpts.lastSyncSummary = `Imported ${impRes.imported} pieces at ${new Date().toLocaleTimeString()}${impRes.skipped ? ` (${impRes.skipped} unmapped)` : ""}`;
-        homeHub.closeHome();
-        closeManager();
+        await activateWorkspaceView("builder");
         bridge.showNotice?.(
           `Captured ${impRes.imported} live piece(s) from game${impRes.skipped ? ` (${impRes.skipped} unmapped skipped)` : ""}!`
         );
@@ -6788,19 +6802,17 @@ export async function initDesktopUi(bridge) {
     managerBody.querySelector("#live-ws-inspect")?.addEventListener("click", async () => {
       const savPath = managerBody.querySelector("#live-ws-select")?.value || "";
       if (savPath) await worldSaveUi?.loadActiveSave({ savPath, loadIntoScene: false });
+      await activateWorkspaceView("world");
       await worldSaveUi?.setShowOverlay(true);
-      homeHub.closeHome();
-      closeManager();
     });
     managerBody.querySelector("#live-ws-editmode")?.addEventListener("click", async () => {
       const savPath = managerBody.querySelector("#live-ws-select")?.value || "";
       if (savPath) await worldSaveUi?.loadActiveSave({ savPath, loadIntoScene: false });
       const cur = Boolean(worldSaveUi?.getState?.()?.worldEditMode);
-      worldSaveUi?.setWorldEditMode(!cur);
       if (!cur) {
-        homeHub.closeHome();
-        closeManager();
+        await activateWorkspaceView("world-edit");
       } else {
+        worldSaveUi?.setWorldEditMode(false);
         renderLiveTab();
       }
     });
@@ -7101,6 +7113,11 @@ export async function initDesktopUi(bridge) {
   };
 
   window.addEventListener("rsdw-workspace-ready", () => {
+    // Keep normal Free Build Kit Builder as the default workspace — World Placement is a separate explicit view
+    if (activeWorkspaceView === "builder" && bridge.getWorkspaceMode?.() === "world") {
+      bridge.setWorkspaceMode?.("free").catch(() => {});
+      syncWorldViewClasses("builder");
+    }
     if (homeHub.isOpen()) homeHub.refresh();
   });
 

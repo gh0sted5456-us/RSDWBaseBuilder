@@ -1101,10 +1101,10 @@ export function initHomeHub({
       openStartProjectModal();
     });
     for (const btn of homeView.querySelectorAll("[data-home-open-kit]")) {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", async () => {
         const kitName = btn.dataset.homeOpenKit || "";
-        document.querySelector('[data-workspace-mode="free"]')?.click();
         closeHome();
+        await onOpenBuilder?.({ mode: "free" });
         if (kitName) {
           bridge.selectModCategory?.(kitName);
         } else {
@@ -1666,7 +1666,7 @@ export function initHomeHub({
           } catch {}
           closeSaveModal();
           closeHome();
-          onOpenBuilder?.();
+          await onOpenBuilder?.({ mode });
           const cachedNote = impRes?.autoCachedKits?.length
             ? ` • auto-cached ${impRes.autoCachedKits.map((k) => k.kitName || k.kitId).join(", ")}`
             : "";
@@ -1685,7 +1685,7 @@ export function initHomeHub({
         } catch {}
         closeSaveModal();
         closeHome();
-        onOpenBuilder?.();
+        await onOpenBuilder?.({ mode });
         bridge.showNotice?.(`Started project "${name}"`);
       } catch (err) {
         if (errBox) {

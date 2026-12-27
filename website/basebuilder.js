@@ -9801,12 +9801,41 @@ totalEmissiveRadiance += uRsdwVeilColor * (0.28 + rsdwFresnel * 0.95);`
         };
       },
       getModOnlyFilter: () => modOnlyFilter,
+      getWorkspaceMode: () => worldWorkspace?.mode?.() || "free",
+      setWorkspaceMode: async (nextMode = "free") => {
+        if (!worldWorkspace?.setMode) return false;
+        return worldWorkspace.setMode(nextMode);
+      },
       selectModCategory: (kitName = "") => {
-        activeKind = "building_piece";
+        const ref = String(kitName || "").trim();
+        let resolvedName = ref;
+        if (ref) {
+          const refLower = ref.toLowerCase();
+          const matchedKit = (desktopModKits || []).find(
+            (k) =>
+              String(k?.kit_name || "").toLowerCase() === refLower ||
+              String(k?.kit_id || "").toLowerCase() === refLower
+          );
+          if (matchedKit?.kit_name) resolvedName = matchedKit.kit_name;
+        }
+        const targetPath = resolvedName ? `Modded/${resolvedName}` : "Modded";
+        const pathLower = targetPath.toLowerCase();
+        const matchingTargets = (index?.targets || []).filter((t) => {
+          const cp = String(t?.catalog_path || "").toLowerCase();
+          return cp === pathLower || cp.startsWith(`${pathLower}/`);
+        });
+        if (matchingTargets.length && !matchingTargets.some((t) => t.asset_kind === "building_piece")) {
+          activeKind = matchingTargets[0].asset_kind || "building_piece";
+        } else {
+          activeKind = "building_piece";
+        }
         for (const btn of els.kindButtons) {
           btn.classList.toggle("is-active", btn.dataset.kind === activeKind);
         }
-        activeCategoryPath = kitName ? `Modded/${kitName}` : "Modded";
+        if (els.assetSearch && els.assetSearch.value) {
+          els.assetSearch.value = "";
+        }
+        activeCategoryPath = targetPath;
         resetVisibleAssetResults();
         renderCategoryButtons();
         renderAssets();
