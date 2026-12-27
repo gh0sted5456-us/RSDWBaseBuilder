@@ -10577,6 +10577,265 @@ html.is-desktop[data-theme="light"] .rsdw-coop-mod-chip.is-active {
   background: rgba(154, 101, 16, 0.12);
 }
 
+/* =========================================================================
+   THEMED POPUP DIALOGS (Confirm Modal, Collection/Project Dialog, Cmd Palette)
+   Ensures every popup dialog box matches Glass, Dark, Light & Architect Paper
+   ========================================================================= */
+.rsdw-confirm-backdrop {
+  z-index: 3600 !important;
+}
+.rsdw-modal--confirm {
+  width: min(440px, calc(100vw - 32px)) !important;
+  max-height: min(420px, 85vh) !important;
+}
+.rsdw-confirm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px 20px !important;
+}
+.rsdw-confirm-message {
+  margin: 0;
+  font-size: 0.87rem;
+  line-height: 1.5;
+  color: var(--rsdw-muted, #c9c0b1);
+  white-space: pre-line;
+}
+.rsdw-confirm-actions {
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Base Desktop styling for .themed-dialog (#collection-dialog) — Glass default */
+html.is-desktop .themed-dialog {
+  z-index: 3500;
+}
+html.is-desktop .themed-dialog__backdrop {
+  background: rgba(5, 7, 12, 0.62);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+html.is-desktop .themed-dialog__panel {
+  border-radius: 14px;
+  border: 1px solid rgba(243, 207, 137, 0.28);
+  background: rgba(18, 22, 32, 0.86);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  color: var(--rsdw-text, #f5efe6);
+}
+html.is-desktop .themed-dialog__panel::before {
+  height: 2px;
+  opacity: 0.75;
+}
+html.is-desktop .themed-dialog__form {
+  padding: 18px 20px;
+  gap: 14px;
+}
+html.is-desktop .themed-dialog__field input,
+html.is-desktop .themed-dialog__field select {
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(8, 11, 18, 0.65);
+  color: var(--rsdw-text, #f5efe6);
+  padding: 0 11px;
+}
+html.is-desktop .themed-dialog__button {
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--rsdw-text, #f5efe6);
+  padding: 0 14px;
+  cursor: pointer;
+}
+html.is-desktop .themed-dialog__button:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+html.is-desktop .themed-dialog__button--primary {
+  border-color: rgba(243, 207, 137, 0.62);
+  background: rgba(224, 200, 150, 0.2);
+  color: #ffe8b8;
+}
+html.is-desktop .themed-dialog__button--danger {
+  border-color: rgba(248, 113, 113, 0.65);
+  background: rgba(239, 68, 68, 0.18);
+  color: #fecaca;
+}
+
+/* Matte Dark theme — all popup dialogs */
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .themed-dialog__panel,
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .desktop-theme-popover,
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .rsdw-cmd-dialog,
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .rsdw-live-strip {
+  background: var(--dm-s1, #14171f) !important;
+  border-color: var(--dm-border, rgba(255, 255, 255, 0.12)) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  color: var(--rsdw-text, #edf1f8) !important;
+  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.64) !important;
+}
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .themed-dialog__field input,
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .themed-dialog__field select {
+  background: var(--dm-s2, #1c202b) !important;
+  border-color: var(--dm-border, rgba(255, 255, 255, 0.14)) !important;
+  color: var(--rsdw-text, #edf1f8) !important;
+}
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .themed-dialog__button {
+  background: var(--dm-s2, #1c202b) !important;
+  border-color: var(--dm-border, rgba(255, 255, 255, 0.14)) !important;
+  color: var(--rsdw-text, #edf1f8) !important;
+}
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .themed-dialog__button--primary {
+  background: rgba(224, 200, 150, 0.2) !important;
+  border-color: rgba(243, 207, 137, 0.56) !important;
+  color: #ffe8b8 !important;
+}
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .themed-dialog__button--danger {
+  background: rgba(239, 68, 68, 0.2) !important;
+  border-color: rgba(248, 113, 113, 0.62) !important;
+  color: #fecaca !important;
+}
+
+/* Light theme — all popup dialogs */
+html.is-desktop[data-theme="light"]:not([data-theme-family="architect"]) .themed-dialog__backdrop {
+  background: rgba(24, 38, 64, 0.34);
+}
+html.is-desktop[data-theme="light"]:not([data-theme-family="architect"]) .themed-dialog__panel {
+  background: rgba(255, 255, 255, 0.96) !important;
+  border-color: rgba(24, 38, 64, 0.16) !important;
+  box-shadow: 0 20px 54px rgba(20, 34, 62, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.98) !important;
+  color: #161d2b !important;
+}
+html.is-desktop[data-theme="light"]:not([data-theme-family="architect"]) .themed-dialog__eyebrow {
+  color: #9a6510 !important;
+}
+html.is-desktop[data-theme="light"]:not([data-theme-family="architect"]) .themed-dialog__header h2 {
+  color: #141c2c !important;
+}
+html.is-desktop[data-theme="light"]:not([data-theme-family="architect"]) .themed-dialog__message,
+html.is-desktop[data-theme="light"]:not([data-theme-family="architect"]) .themed-dialog__field,
+html.is-desktop[data-theme="light"]:not([data-theme-family="architect"]) .rsdw-confirm-message {
+  color: #475569 !important;
+}
+html.is-desktop[data-theme="light"]:not([data-theme-family="architect"]) .themed-dialog__field input,
+html.is-desktop[data-theme="light"]:not([data-theme-family="architect"]) .themed-dialog__field select {
+  background: #f8fafc !important;
+  border-color: rgba(24, 38, 64, 0.2) !important;
+  color: #141c2c !important;
+}
+html.is-desktop[data-theme="light"]:not([data-theme-family="architect"]) .themed-dialog__button {
+  background: #f1f5f9 !important;
+  border-color: rgba(24, 38, 64, 0.18) !important;
+  color: #1e293b !important;
+}
+html.is-desktop[data-theme="light"]:not([data-theme-family="architect"]) .themed-dialog__button:hover {
+  background: #e2e8f0 !important;
+}
+html.is-desktop[data-theme="light"]:not([data-theme-family="architect"]) .themed-dialog__button--primary {
+  background: #b87c18 !important;
+  border-color: #9a6510 !important;
+  color: #ffffff !important;
+}
+html.is-desktop[data-theme="light"]:not([data-theme-family="architect"]) .themed-dialog__button--danger {
+  background: #dc2626 !important;
+  border-color: #b91c1c !important;
+  color: #ffffff !important;
+}
+
+/* Architect Paper · Light — all popup dialogs */
+html.is-desktop[data-theme-family="architect"][data-theme="light"] .themed-dialog__backdrop,
+html.is-desktop[data-theme-family="architect"][data-theme="light"] .rsdw-modal-backdrop {
+  background: rgba(28, 42, 62, 0.36);
+}
+html.is-desktop[data-theme-family="architect"][data-theme="light"] .themed-dialog__panel {
+  background: var(--arch-card, #f8f1e0) !important;
+  border: 1px solid var(--arch-line-strong) !important;
+  color: var(--arch-ink) !important;
+  box-shadow: 0 18px 48px rgba(34, 52, 76, 0.2) !important;
+}
+html.is-desktop[data-theme-family="architect"][data-theme="light"] .themed-dialog__eyebrow {
+  color: var(--arch-red) !important;
+}
+html.is-desktop[data-theme-family="architect"][data-theme="light"] .themed-dialog__header h2 {
+  color: var(--arch-ink) !important;
+}
+html.is-desktop[data-theme-family="architect"][data-theme="light"] .themed-dialog__message,
+html.is-desktop[data-theme-family="architect"][data-theme="light"] .themed-dialog__field,
+html.is-desktop[data-theme-family="architect"][data-theme="light"] .rsdw-confirm-message {
+  color: var(--arch-ink-muted) !important;
+}
+html.is-desktop[data-theme-family="architect"][data-theme="light"] .themed-dialog__button {
+  background: #efe4cc !important;
+  border-color: var(--arch-line-strong) !important;
+  color: var(--arch-ink) !important;
+}
+html.is-desktop[data-theme-family="architect"][data-theme="light"] .themed-dialog__button--primary {
+  background: var(--arch-accent) !important;
+  border-color: #12407a !important;
+  color: #ffffff !important;
+}
+html.is-desktop[data-theme-family="architect"][data-theme="light"] .themed-dialog__button--danger {
+  background: #b9382c !important;
+  border-color: #8f241a !important;
+  color: #ffffff !important;
+}
+
+/* Architect Paper · Dark — all popup dialogs */
+html.is-desktop[data-theme-family="architect"][data-theme="dark"] .themed-dialog__panel,
+html.is-desktop[data-theme-family="architect"][data-theme="dark"] .desktop-theme-popover,
+html.is-desktop[data-theme-family="architect"][data-theme="dark"] .rsdw-cmd-dialog,
+html.is-desktop[data-theme-family="architect"][data-theme="dark"] .rsdw-live-strip {
+  background: var(--arch-card, #102845) !important;
+  border: 1px solid var(--arch-line-strong) !important;
+  color: var(--arch-ink, #eaf4ff) !important;
+}
+html.is-desktop[data-theme-family="architect"][data-theme="dark"] .themed-dialog__field input,
+html.is-desktop[data-theme-family="architect"][data-theme="dark"] .themed-dialog__field select,
+html.is-desktop[data-theme-family="architect"][data-theme="dark"] .themed-dialog__button {
+  background: rgba(10, 26, 48, 0.8) !important;
+  border-color: var(--arch-line-strong) !important;
+  color: var(--arch-ink, #eaf4ff) !important;
+}
+html.is-desktop[data-theme-family="architect"][data-theme="dark"] .themed-dialog__button--primary {
+  background: rgba(61, 165, 255, 0.28) !important;
+  border-color: #7ccaff !important;
+  color: #ffffff !important;
+}
+html.is-desktop[data-theme-family="architect"][data-theme="dark"] .themed-dialog__button--danger {
+  background: rgba(239, 68, 68, 0.24) !important;
+  border-color: rgba(248, 113, 113, 0.65) !important;
+  color: #fecaca !important;
+}
+
+/* Architect Paper · Glass — all popup dialogs */
+html.is-desktop[data-theme-family="architect"][data-theme="glass"] .themed-dialog__panel,
+html.is-desktop[data-theme-family="architect"][data-theme="glass"] .desktop-theme-popover,
+html.is-desktop[data-theme-family="architect"][data-theme="glass"] .rsdw-cmd-dialog,
+html.is-desktop[data-theme-family="architect"][data-theme="glass"] .rsdw-live-strip {
+  background: rgba(18, 42, 72, 0.84) !important;
+  backdrop-filter: blur(18px) !important;
+  -webkit-backdrop-filter: blur(18px) !important;
+  border: 1px solid var(--arch-line-strong) !important;
+  color: var(--rsdw-text, #eef6ff) !important;
+}
+html.is-desktop[data-theme-family="architect"][data-theme="glass"] .themed-dialog__field input,
+html.is-desktop[data-theme-family="architect"][data-theme="glass"] .themed-dialog__field select,
+html.is-desktop[data-theme-family="architect"][data-theme="glass"] .themed-dialog__button {
+  background: rgba(10, 26, 48, 0.68) !important;
+  border-color: var(--arch-line-strong) !important;
+  color: var(--rsdw-text, #eef6ff) !important;
+}
+html.is-desktop[data-theme-family="architect"][data-theme="glass"] .themed-dialog__button--primary {
+  background: rgba(74, 180, 255, 0.26) !important;
+  border-color: rgba(122, 208, 255, 0.65) !important;
+  color: #ffffff !important;
+}
+html.is-desktop[data-theme-family="architect"][data-theme="glass"] .themed-dialog__button--danger {
+  background: rgba(239, 68, 68, 0.24) !important;
+  border-color: rgba(248, 113, 113, 0.65) !important;
+  color: #fecaca !important;
+}
+
 
 
 

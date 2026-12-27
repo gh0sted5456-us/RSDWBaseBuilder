@@ -84,6 +84,7 @@ export async function catalogIdentity(catalog) {
 export function validateProject(document, catalog, { copy = true } = {}) {
   if (document?.schema === LEGACY_PROJECT_SCHEMA) document = migrateProject(document);
   requireValue(document?.schema === PROJECT_SCHEMA, "Unsupported project format");
+  if (copy) document = structuredClone(document);
   requireValue(typeof document.project_id === "string" && document.project_id.length > 0 && document.project_id.length <= 128, "Invalid project ID");
   requireValue(Number.isSafeInteger(document.revision) && document.revision >= 0, "Invalid project revision");
   requireValue(document.dataset?.game_version === catalog.version, "Project and builder catalog versions do not match");
@@ -99,11 +100,29 @@ export function validateProject(document, catalog, { copy = true } = {}) {
   requireValue(Number.isFinite(workspace.camera.size) && workspace.camera.size > 0, "Invalid camera size");
   requireValue(["local", "world"].includes(workspace.orientation), "Invalid orientation");
   requireValue(["free", "world"].includes(workspace.authoring_mode), "Invalid authoring workspace");
-  const free = workspace.free_build, world = workspace.world_build;
+  const free = workspace.free_build;
+  let world = workspace.world_build;
+  // Normalize disabled/empty world_build stubs (e.g. { world_enabled: false } in external Free Build projects) to null
+  if (
+    world === undefined ||
+    (world !== null &&
+      typeof world === "object" &&
+      !Array.isArray(world) &&
+      workspace.authoring_mode === "free" &&
+      world.world_enabled !== true &&
+      !world.requested_section_id &&
+      !world.camera)
+  ) {
+    world = null;
+    workspace.world_build = null;
+  }
   requireValue(free && Number.isFinite(free.plane_z_cm) && typeof free.grid_visible === "boolean" &&
     (free.remembered_camera === null || validCamera(free.remembered_camera)), "Invalid free workspace");
   requireValue(world === null || (typeof world.world_enabled === "boolean" &&
     typeof world.requested_section_id === "string" && validCamera(world.camera)), "Invalid world context");
+  if (!document.delivery) {
+    document.delivery = { preferred_mode: workspace.authoring_mode === "world" ? "saved_world_location" : "anchor" };
+  }
   requireValue(["anchor", "saved_world_location"].includes(document.delivery?.preferred_mode), "Invalid delivery preference");
   if(world) {
     const n=world.navigation;
@@ -149,5 +168,5 @@ export function validateProject(document, catalog, { copy = true } = {}) {
     requireValue(Number.isSafeInteger(build[key]) && build[key] > maximum, "Invalid " + key);
   }
   requireValue(Array.isArray(build.selected_ids) && new Set(build.selected_ids).size === build.selected_ids.length && build.selected_ids.every(id => ids.has(id)), "Invalid saved selection");
-  return copy ? structuredClone(document) : document;
+  return document;
 }

@@ -1,7 +1,7 @@
 const path = require("node:path");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeTheme } = require("electron");
 const {
   ensureAppDataDirs,
   getActiveBuilderModsDir,
@@ -540,7 +540,13 @@ function registerIpcHandlers(envPaths) {
   });
 
   ipcMain.handle("rsdw:save-config", (_evt, patch) => {
-    return saveConfig(patch || {});
+    const saved = saveConfig(patch || {});
+    try {
+      if (saved?.theme) {
+        nativeTheme.themeSource = saved.theme === "light" ? "light" : "dark";
+      }
+    } catch {}
+    return saved;
   });
 
   ipcMain.handle("rsdw:open-appdata", () => {
@@ -2360,6 +2366,12 @@ async function createSplashWindow() {
 async function createMainWindow() {
   const envPaths = resolvePaths();
   const appDataPaths = ensureAppDataDirs();
+
+  // Sync Electron nativeTheme with saved studio theme so OS file pickers match Dark/Light
+  try {
+    const bootCfg = loadConfig();
+    nativeTheme.themeSource = bootCfg?.theme === "light" ? "light" : "dark";
+  } catch {}
 
   // Remove native system menu bar so the custom themed header acts as the unified window frame
   Menu.setApplicationMenu(null);

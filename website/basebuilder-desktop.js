@@ -91,8 +91,114 @@ const TAB_META = {
 };
 
 export async function initDesktopUi(bridge) {
-  const api = window.rsdwDesktop;
-  if (!api?.isDesktop || !bridge) return;
+  const rawApi = window.rsdwDesktop;
+  if (!rawApi?.isDesktop || !bridge) return;
+
+  // Theme-matched in-app confirmation modal (replaces Electron's native OS white dialog box)
+  let confirmDialogEl = null;
+  let activeConfirmResolve = null;
+
+  function ensureConfirmDialogEl() {
+    if (confirmDialogEl && document.body.contains(confirmDialogEl)) return confirmDialogEl;
+    confirmDialogEl = document.createElement("div");
+    confirmDialogEl.id = "rsdw-confirm-dialog";
+    confirmDialogEl.className = "rsdw-modal-backdrop rsdw-modal-backdrop--full rsdw-confirm-backdrop";
+    confirmDialogEl.hidden = true;
+    confirmDialogEl.innerHTML = `
+      <section class="rsdw-modal rsdw-modal--confirm" role="alertdialog" aria-modal="true" aria-labelledby="rsdw-confirm-title" aria-describedby="rsdw-confirm-message">
+        <header class="rsdw-modal__header">
+          <div>
+            <p id="rsdw-confirm-eyebrow" class="rsdw-modal__eyebrow">Confirmation</p>
+            <h2 id="rsdw-confirm-title" class="rsdw-modal__title">Confirm</h2>
+          </div>
+          <button id="rsdw-confirm-close" class="rsdw-modal__close" type="button" aria-label="Cancel">&times;</button>
+        </header>
+        <div class="rsdw-modal__body rsdw-confirm-body">
+          <p id="rsdw-confirm-message" class="rsdw-confirm-message"></p>
+          <div class="rsdw-btn-row rsdw-confirm-actions">
+            <button id="rsdw-confirm-cancel" type="button" class="rsdw-btn">Cancel</button>
+            <button id="rsdw-confirm-ok" type="button" class="rsdw-btn rsdw-btn--primary">Confirm</button>
+          </div>
+        </div>
+      </section>
+    `;
+    document.body.appendChild(confirmDialogEl);
+
+    const finish = (accepted) => {
+      if (!confirmDialogEl || confirmDialogEl.hidden) return;
+      confirmDialogEl.hidden = true;
+      const res = activeConfirmResolve;
+      activeConfirmResolve = null;
+      res?.(Boolean(accepted));
+    };
+
+    let backdropDown = false;
+    confirmDialogEl.addEventListener("pointerdown", (e) => {
+      backdropDown = e.target === confirmDialogEl;
+    });
+    confirmDialogEl.addEventListener("click", (e) => {
+      if (backdropDown && e.target === confirmDialogEl) finish(false);
+      backdropDown = false;
+    });
+    confirmDialogEl.querySelector("#rsdw-confirm-close")?.addEventListener("click", () => finish(false));
+    confirmDialogEl.querySelector("#rsdw-confirm-cancel")?.addEventListener("click", () => finish(false));
+    confirmDialogEl.querySelector("#rsdw-confirm-ok")?.addEventListener("click", () => finish(true));
+    confirmDialogEl.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(false);
+      } else if (e.key === "Enter" && document.activeElement?.id !== "rsdw-confirm-cancel" && document.activeElement?.id !== "rsdw-confirm-close") {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(true);
+      }
+    });
+    return confirmDialogEl;
+  }
+
+  function showThemedConfirmDialog({
+    eyebrow = "Confirmation",
+    title = "Confirm",
+    message = "Are you sure?",
+    confirmLabel = "Confirm",
+    cancelLabel = "Cancel",
+    danger = null,
+  } = {}) {
+    if (activeConfirmResolve) {
+      try { activeConfirmResolve(false); } catch {}
+      activeConfirmResolve = null;
+    }
+    const el = ensureConfirmDialogEl();
+    const isDanger =
+      danger !== null
+        ? Boolean(danger)
+        : /\b(delete|remove|clear|purge|replace|destroy|wipe|reset)\b/i.test(`${title} ${confirmLabel}`);
+    const eyebrowEl = el.querySelector("#rsdw-confirm-eyebrow");
+    const titleEl = el.querySelector("#rsdw-confirm-title");
+    const msgEl = el.querySelector("#rsdw-confirm-message");
+    const cancelBtn = el.querySelector("#rsdw-confirm-cancel");
+    const okBtn = el.querySelector("#rsdw-confirm-ok");
+    if (eyebrowEl) eyebrowEl.textContent = String(eyebrow || (isDanger ? "Confirm Action" : "Confirmation"));
+    if (titleEl) titleEl.textContent = String(title || "Confirm");
+    if (msgEl) msgEl.textContent = String(message || "Are you sure?");
+    if (cancelBtn) cancelBtn.textContent = String(cancelLabel || "Cancel");
+    if (okBtn) {
+      okBtn.textContent = String(confirmLabel || "Confirm");
+      okBtn.classList.toggle("rsdw-btn--danger", isDanger);
+      okBtn.classList.toggle("rsdw-btn--primary", !isDanger);
+    }
+    el.hidden = false;
+    requestAnimationFrame(() => {
+      (isDanger ? cancelBtn : okBtn)?.focus();
+    });
+    return new Promise((resolve) => {
+      activeConfirmResolve = resolve;
+    });
+  }
+
+  window.__RSDW_CONFIRM_DIALOG__ = showThemedConfirmDialog;
+  const api = Object.assign({}, rawApi, { confirmDialog: showThemedConfirmDialog });
 
   document.documentElement.classList.add("is-desktop");
 
@@ -1683,7 +1789,9 @@ export async function initDesktopUi(bridge) {
       return;
     }
     if (e.key === "Escape") {
-      if (cmdPaletteBackdrop && !cmdPaletteBackdrop.hidden) closeCommandPalette();
+      if (confirmDialogEl && !confirmDialogEl.hidden) {
+        confirmDialogEl.querySelector("#rsdw-confirm-cancel")?.click();
+      } else if (cmdPaletteBackdrop && !cmdPaletteBackdrop.hidden) closeCommandPalette();
       else if (!pieceBackdrop.hidden) pieceBackdrop.hidden = true;
       else if (!managerBackdrop.hidden) closeManager();
     }
