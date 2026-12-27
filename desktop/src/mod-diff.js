@@ -27,11 +27,9 @@ function invalidateMergedCatalogCache(appDataRoot = "") {
     mergedCatalogCache.clear();
     return;
   }
-  try {
-    const paths = ensureAppDataDirs(appDataRoot);
-    mergedCatalogCache.delete(path.resolve(paths.modsDir));
-  } catch {
-    mergedCatalogCache.clear();
+  const resolvedRoot = path.resolve(appDataRoot);
+  for (const key of Array.from(mergedCatalogCache.keys())) {
+    if (key.includes(resolvedRoot)) mergedCatalogCache.delete(key);
   }
 }
 
@@ -546,20 +544,55 @@ function summarizeDiffForUi(diff) {
   };
 }
 
-function listInstalledKits(appDataRoot = "") {
-  const paths = ensureAppDataDirs(appDataRoot);
-  const registry = readJsonSafe(paths.modsRegistryFile, { kits: [] });
-  const nexusLinks = readJsonSafe(path.join(paths.root, "nexus-links.json"), {}) || {};
+function readKitsFromModsDir(modsDir, registryFile, nexusLinks, { scope = "main", readOnlyInherited = false } = {}) {
+  const registry = readJsonSafe(registryFile, { kits: [] });
   const kits = [];
   for (const row of registry.kits || []) {
-    const kitDir = kitDirFor(paths, row.kit_id);
+    const kitDir = safeJoinInside(modsDir, slugifyId(row.kit_id));
     const manifest = readJsonSafe(path.join(kitDir, "manifest.json"), null);
     if (manifest) {
       const nx = nexusLinks[String(manifest.kit_id || "").toLowerCase()] || null;
-      kits.push(nx ? { ...manifest, nexus: nx } : manifest);
+      kits.push({
+        ...manifest,
+        ...(nx ? { nexus: nx } : {}),
+        profile_scope: scope,
+        read_only_inherited: Boolean(readOnlyInherited),
+        _kit_dir: kitDir,
+      });
     }
   }
   return kits;
+}
+
+function listInstalledKits(appDataRoot = "", { includeInherited = true, explicitProfileId = "" } = {}) {
+  const paths = ensureAppDataDirs(appDataRoot, explicitProfileId);
+  const nexusLinks = readJsonSafe(path.join(paths.root, "nexus-links.json"), {}) || {};
+  const ownScope = paths.isSandbox ? "sandbox" : "main";
+  const ownKits = readKitsFromModsDir(paths.modsDir, paths.modsRegistryFile, nexusLinks, {
+    scope: ownScope,
+    readOnlyInherited: false,
+  });
+
+  if (!paths.isSandbox || !paths.inheritMainKits || !includeInherited) {
+    return ownKits.map(({ _kit_dir, ...rest }) => rest);
+  }
+
+  const mainKits = readKitsFromModsDir(paths.mainModsDir, paths.mainModsRegistryFile, nexusLinks, {
+    scope: "main_inherited",
+    readOnlyInherited: true,
+  });
+  const ownIds = new Set(ownKits.map((k) => String(k.kit_id || "").toLowerCase()));
+  const mainIds = new Set(mainKits.map((k) => String(k.kit_id || "").toLowerCase()));
+
+  const taggedOwn = ownKits.map(({ _kit_dir, ...rest }) => ({
+    ...rest,
+    overrides_main_kit: mainIds.has(String(rest.kit_id || "").toLowerCase()),
+  }));
+  const inheritedOnly = mainKits
+    .filter((k) => !ownIds.has(String(k.kit_id || "").toLowerCase()))
+    .map(({ _kit_dir, ...rest }) => rest);
+
+  return [...taggedOwn, ...inheritedOnly];
 }
 
 function setKitEnabled(kitId, enabled, appDataRoot = "") {
@@ -691,13 +724,19 @@ function updatePieceMetadata(kitId, targetId, patch, appDataRoot = "") {
   return target;
 }
 
-function loadMergedModCatalog(appDataRoot = "") {
-  const paths = ensureAppDataDirs(appDataRoot);
-  const cacheKey = path.resolve(paths.modsDir);
+function loadMergedModCatalog(appDataRoot = "", { explicitProfileId = "" } = {}) {
+  const paths = ensureAppDataDirs(appDataRoot, explicitProfileId);
+  const cacheKey = `${path.resolve(paths.root)}|${paths.profileId}|${paths.inheritMainKits ? "1" : "0"}|${path.resolve(paths.modsDir)}`;
   const registryStamp = fileStatStamp(paths.modsRegistryFile);
+  const mainRegistryStamp = paths.isSandbox && paths.inheritMainKits ? fileStatStamp(paths.mainModsRegistryFile) : "";
   const nexusStamp = fileStatStamp(path.join(paths.root, "nexus-links.json"));
   const existingCache = mergedCatalogCache.get(cacheKey);
-  if (existingCache && existingCache.registryStamp === registryStamp && existingCache.nexusStamp === nexusStamp) {
+  if (
+    existingCache &&
+    existingCache.registryStamp === registryStamp &&
+    existingCache.mainRegistryStamp === mainRegistryStamp &&
+    existingCache.nexusStamp === nexusStamp
+  ) {
     let allFresh = true;
     for (const [fPath, prevStamp] of existingCache.kitStamps) {
       if (fileStatStamp(fPath) !== prevStamp) {
@@ -708,13 +747,33 @@ function loadMergedModCatalog(appDataRoot = "") {
     if (allFresh) return existingCache.result;
   }
 
-  const kits = listInstalledKits(appDataRoot);
-  const targets = [];
+  const nexusLinks = readJsonSafe(path.join(paths.root, "nexus-links.json"), {}) || {};
+  const ownKits = readKitsFromModsDir(paths.modsDir, paths.modsRegistryFile, nexusLinks, {
+    scope: paths.isSandbox ? "sandbox" : "main",
+    readOnlyInherited: false,
+  });
+  const inheritedKits =
+    paths.isSandbox && paths.inheritMainKits
+      ? readKitsFromModsDir(paths.mainModsDir, paths.mainModsRegistryFile, nexusLinks, {
+          scope: "main_inherited",
+          readOnlyInherited: true,
+        })
+      : [];
+
+  const ownIdSet = new Set(ownKits.map((k) => String(k.kit_id || "").toLowerCase()));
+  const mainIdSet = new Set(inheritedKits.map((k) => String(k.kit_id || "").toLowerCase()));
+  // Load inherited Main kits first as read-only baseline, then overlay Sandbox kits so test changes win cleanly
+  const orderedKits = [
+    ...inheritedKits.filter((k) => !ownIdSet.has(String(k.kit_id || "").toLowerCase())),
+    ...ownKits.map((k) => ({ ...k, overrides_main_kit: mainIdSet.has(String(k.kit_id || "").toLowerCase()) })),
+  ];
+
+  const targetsById = new Map();
   const snaps = {};
   const kitStamps = [];
 
-  for (const kit of kits) {
-    const kitDir = kitDirFor(paths, kit.kit_id);
+  for (const kit of orderedKits) {
+    const kitDir = kit._kit_dir;
     const manifestPath = path.join(kitDir, "manifest.json");
     kitStamps.push([manifestPath, fileStatStamp(manifestPath)]);
     if (!kit.enabled) continue;
@@ -726,33 +785,265 @@ function loadMergedModCatalog(appDataRoot = "") {
     const kitSnaps = readJsonSafe(snapsPath, {});
     const nx = kit.nexus || null;
     for (const target of kitTargets) {
-      if (nx) {
-        targets.push({
-          ...target,
-          mod_nexus_id: nx.modId || null,
-          mod_nexus_url: nx.url || "",
-          mod_nexus_name: nx.name || "",
-          mod_nexus_picture_url: nx.pictureUrl || "",
-        });
-      } else {
-        targets.push(target);
-      }
+      const prev = targetsById.get(target.target_id);
+      const enriched = {
+        ...target,
+        ...(nx
+          ? {
+              mod_nexus_id: nx.modId || null,
+              mod_nexus_url: nx.url || "",
+              mod_nexus_name: nx.name || "",
+              mod_nexus_picture_url: nx.pictureUrl || "",
+            }
+          : {}),
+        profile_scope: kit.profile_scope,
+        ...(prev && kit.profile_scope === "sandbox" ? { sandbox_overrides_kit: prev.mod_kit_id || prev.mod_kit_name || "main" } : {}),
+      };
+      targetsById.set(target.target_id, enriched);
     }
     Object.assign(snaps, kitSnaps);
   }
 
+  const kits = [
+    ...ownKits.map(({ _kit_dir, ...rest }) => ({
+      ...rest,
+      overrides_main_kit: mainIdSet.has(String(rest.kit_id || "").toLowerCase()),
+    })),
+    ...inheritedKits
+      .filter((k) => !ownIdSet.has(String(k.kit_id || "").toLowerCase()))
+      .map(({ _kit_dir, ...rest }) => rest),
+  ];
+
   const result = {
     kits,
-    targets,
+    targets: Array.from(targetsById.values()),
     snaps,
   };
   mergedCatalogCache.set(cacheKey, {
     registryStamp,
+    mainRegistryStamp,
     nexusStamp,
     kitStamps,
     result,
   });
   return result;
+}
+
+function analyzeProfileImpact(profileId = "", appDataRoot = "") {
+  const { extractUeModRoot } = require("./game-bridge");
+  const sandboxPaths = ensureAppDataDirs(appDataRoot, profileId);
+  const mainPaths = ensureAppDataDirs(appDataRoot, "main");
+  const nexusLinks = readJsonSafe(path.join(sandboxPaths.root, "nexus-links.json"), {}) || {};
+
+  const mainKits = readKitsFromModsDir(mainPaths.modsDir, mainPaths.modsRegistryFile, nexusLinks, { scope: "main" });
+  const sandboxKits = sandboxPaths.isSandbox
+    ? readKitsFromModsDir(sandboxPaths.modsDir, sandboxPaths.modsRegistryFile, nexusLinks, { scope: "sandbox" })
+    : [];
+
+  const mainTargetMap = new Map();
+  const mainPdnMap = new Map();
+  const mainClassMap = new Map();
+  const mainMountMap = new Map();
+  const mainKitById = new Map(mainKits.map((k) => [String(k.kit_id || "").toLowerCase(), k]));
+
+  for (const mk of mainKits) {
+    if (!mk.enabled) continue;
+    const tList = readJsonSafe(path.join(mk._kit_dir, "targets.json"), []);
+    for (const t of tList || []) {
+      mainTargetMap.set(t.target_id, { kit: mk, target: t });
+      const pdn = String(t.export?.piece_data_name || t.export?.item_asset_path || "").trim().toLowerCase();
+      if (pdn) mainPdnMap.set(pdn, { kit: mk, target: t });
+      const cls = String(t.export?.class_name || t.export?.actor_class || "").trim().toLowerCase();
+      if (cls && !/\/game\/gameplay\/basebuilding/i.test(cls)) {
+        mainClassMap.set(cls, { kit: mk, target: t });
+      }
+      const root = extractUeModRoot(t.export?.piece_data_name || t.export?.class_name || "");
+      if (root) {
+        const key = root.toLowerCase();
+        if (!mainMountMap.has(key)) mainMountMap.set(key, mk);
+      }
+    }
+  }
+
+  const collisions = [];
+  const kitReports = [];
+  let addedPieces = 0;
+  let overriddenTargetIds = 0;
+  let pieceDataCollisions = 0;
+  let classCollisions = 0;
+  let mountRootOverlaps = 0;
+  let missingSnapCount = 0;
+  const seenMountPairs = new Set();
+
+  for (const sk of sandboxKits) {
+    const tList = readJsonSafe(path.join(sk._kit_dir, "targets.json"), []);
+    const sMap = readJsonSafe(path.join(sk._kit_dir, "snaps.json"), {}) || {};
+    const mainMatch = mainKitById.get(String(sk.kit_id || "").toLowerCase()) || null;
+    let kitAdded = 0;
+    let kitCollisions = 0;
+
+    for (const t of tList || []) {
+      if (t.asset_kind === "building_piece") {
+        const sp = t.snap_class ? sMap[t.snap_class] : null;
+        if (!sp || !Array.isArray(sp.plugs) || !sp.plugs.length) missingSnapCount += 1;
+      }
+      const tidHit = mainTargetMap.get(t.target_id);
+      if (tidHit) {
+        overriddenTargetIds += 1;
+        kitCollisions += 1;
+        collisions.push({
+          kind: "target_id",
+          severity: tidHit.kit.kit_id === sk.kit_id ? "override" : "conflict",
+          sandboxKitId: sk.kit_id,
+          sandboxKitName: sk.kit_name,
+          sandboxPiece: t.display_name || t.target_id,
+          mainKitId: tidHit.kit.kit_id,
+          mainKitName: tidHit.kit.kit_name,
+          mainPiece: tidHit.target.display_name || tidHit.target.target_id,
+          value: t.target_id,
+        });
+      } else {
+        addedPieces += 1;
+        kitAdded += 1;
+      }
+
+      const pdn = String(t.export?.piece_data_name || t.export?.item_asset_path || "").trim().toLowerCase();
+      if (pdn) {
+        const pdnHit = mainPdnMap.get(pdn);
+        if (pdnHit && pdnHit.kit.kit_id !== sk.kit_id) {
+          pieceDataCollisions += 1;
+          kitCollisions += 1;
+          collisions.push({
+            kind: "piece_data_name",
+            severity: "conflict",
+            sandboxKitId: sk.kit_id,
+            sandboxKitName: sk.kit_name,
+            sandboxPiece: t.display_name || t.target_id,
+            mainKitId: pdnHit.kit.kit_id,
+            mainKitName: pdnHit.kit.kit_name,
+            mainPiece: pdnHit.target.display_name || pdnHit.target.target_id,
+            value: t.export?.piece_data_name || t.export?.item_asset_path,
+          });
+        }
+      }
+
+      const cls = String(t.export?.class_name || t.export?.actor_class || "").trim().toLowerCase();
+      if (cls && !/\/game\/gameplay\/basebuilding/i.test(cls)) {
+        const clsHit = mainClassMap.get(cls);
+        if (clsHit && clsHit.kit.kit_id !== sk.kit_id) {
+          classCollisions += 1;
+          kitCollisions += 1;
+          collisions.push({
+            kind: "class_name",
+            severity: "conflict",
+            sandboxKitId: sk.kit_id,
+            sandboxKitName: sk.kit_name,
+            sandboxPiece: t.display_name || t.target_id,
+            mainKitId: clsHit.kit.kit_id,
+            mainKitName: clsHit.kit.kit_name,
+            mainPiece: clsHit.target.display_name || clsHit.target.target_id,
+            value: t.export?.class_name || t.export?.actor_class,
+          });
+        }
+      }
+
+      const root = extractUeModRoot(t.export?.piece_data_name || t.export?.class_name || "");
+      if (root) {
+        const mk = mainMountMap.get(root.toLowerCase());
+        const pairKey = `${sk.kit_id}::${mk?.kit_id}::${root.toLowerCase()}`;
+        if (mk && mk.kit_id !== sk.kit_id && !seenMountPairs.has(pairKey)) {
+          seenMountPairs.add(pairKey);
+          mountRootOverlaps += 1;
+          collisions.push({
+            kind: "mount_root",
+            severity: "warning",
+            sandboxKitId: sk.kit_id,
+            sandboxKitName: sk.kit_name,
+            sandboxPiece: sk.kit_name,
+            mainKitId: mk.kit_id,
+            mainKitName: mk.kit_name,
+            mainPiece: mk.kit_name,
+            value: root,
+          });
+        }
+      }
+    }
+
+    kitReports.push({
+      kit_id: sk.kit_id,
+      kit_name: sk.kit_name,
+      version: sk.version || "1.0.0",
+      enabled: Boolean(sk.enabled),
+      piece_count: (tList || []).length,
+      replacesMainKit: Boolean(mainMatch),
+      previousMainVersion: mainMatch?.version || "",
+      addedCount: kitAdded,
+      collisionCount: kitCollisions,
+    });
+  }
+
+  const hasHardConflict = pieceDataCollisions > 0 || classCollisions > 0 || collisions.some((c) => c.severity === "conflict");
+  const status = hasHardConflict ? "conflict" : overriddenTargetIds > 0 || mountRootOverlaps > 0 ? "override" : "clean";
+
+  return {
+    profile: {
+      id: sandboxPaths.profileId,
+      name: sandboxPaths.profileName,
+      isSandbox: sandboxPaths.isSandbox,
+      inheritMainKits: sandboxPaths.inheritMainKits,
+    },
+    summary: {
+      status,
+      sandboxKitCount: sandboxKits.length,
+      mainKitCount: mainKits.length,
+      addedPieces,
+      overriddenTargetIds,
+      pieceDataCollisions,
+      classCollisions,
+      mountRootOverlaps,
+      missingSnapCount,
+    },
+    kits: kitReports,
+    collisions: collisions.slice(0, 120),
+    totalCollisions: collisions.length,
+  };
+}
+
+function promoteKitToMain(kitId, { fromProfileId = "", appDataRoot = "" } = {}) {
+  const srcPaths = ensureAppDataDirs(appDataRoot, fromProfileId);
+  if (!srcPaths.isSandbox) {
+    throw new Error("Active profile is already Main Workspace.");
+  }
+  const mainPaths = ensureAppDataDirs(appDataRoot, "main");
+  const safeId = slugifyId(kitId);
+  const srcKitDir = safeJoinInside(srcPaths.modsDir, safeId);
+  const manifest = readJsonSafe(path.join(srcKitDir, "manifest.json"), null);
+  if (!manifest) throw new Error(`Sandbox kit not found: ${safeId}`);
+
+  const dstKitDir = safeJoinInside(mainPaths.modsDir, safeId);
+  if (fs.existsSync(dstKitDir)) {
+    fs.rmSync(dstKitDir, { recursive: true, force: true });
+  }
+  fs.cpSync(srcKitDir, dstKitDir, { recursive: true });
+
+  const mainReg = readJsonSafe(mainPaths.modsRegistryFile, {
+    schema: "RSDWBaseBuilder.ModRegistry.v1",
+    kits: [],
+  });
+  const now = new Date().toISOString();
+  const nextRow = {
+    kit_id: manifest.kit_id,
+    kit_name: manifest.kit_name,
+    version: manifest.version || "1.0.0",
+    enabled: true,
+    piece_count: Number(manifest.piece_count || 0),
+    updated_at_utc: now,
+  };
+  mainReg.kits = [...(mainReg.kits || []).filter((k) => k.kit_id !== safeId), nextRow];
+  mainReg.updated_at_utc = now;
+  writeJsonAtomic(mainPaths.modsRegistryFile, mainReg);
+  invalidateMergedCatalogCache(appDataRoot);
+  return { ok: true, kit: manifest, promotedFrom: srcPaths.profileId };
 }
 
 function exportKitZip(kitId, outputZipPath, appDataRoot = "") {
@@ -999,6 +1290,8 @@ module.exports = {
   getKitUeMountHints,
   loadMergedModCatalog,
   invalidateMergedCatalogCache,
+  analyzeProfileImpact,
+  promoteKitToMain,
   exportKitZip,
   buildTargetRecord,
   safeJoinInside,

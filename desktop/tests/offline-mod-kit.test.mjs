@@ -538,10 +538,12 @@ test("stdio MCP server speaks JSON-RPC 2.0 and calls live HTTP MCP bridge", asyn
     assert.equal(initRes.result.serverInfo.name, "rsdw-base-builder");
 
     const listRes = await rpc({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
-    assert.ok(listRes.result.tools.length >= 12);
+    assert.ok(listRes.result.tools.length >= 17);
     assert.ok(listRes.result.tools.some((t) => t.name === "rsdw_place_pieces"));
     assert.ok(listRes.result.tools.some((t) => t.name === "rsdw_run_script"));
     assert.ok(listRes.result.tools.some((t) => t.name === "rsdw_capture_viewport"));
+    assert.ok(listRes.result.tools.some((t) => t.name === "rsdw_switch_profile"));
+    assert.ok(listRes.result.tools.some((t) => t.name === "rsdw_profile_impact_report"));
 
     const statusRes = await rpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "rsdw_status", arguments: {} } });
     const parsedStatus = JSON.parse(statusRes.result.content[0].text);
@@ -556,7 +558,8 @@ test("stdio MCP server speaks JSON-RPC 2.0 and calls live HTTP MCP bridge", asyn
     });
     const parsedPlace = JSON.parse(placeRes.result.content[0].text);
     assert.equal(parsedPlace.count, 1);
-    assert.equal(receivedCalls.length, 2);
+    assert.ok(receivedCalls.some((c) => c.method === "get_scene"));
+    assert.ok(receivedCalls.some((c) => c.method === "place_pieces"));
   } finally {
     child.kill();
     await srv.stop();
@@ -4189,5 +4192,146 @@ test("Co-Op presence persists across lock/chat updates and live player sphere co
   } finally {
     await guest.disconnect();
     await host.stop();
+  }
+});
+
+test("Workspace Profiles isolate test kits/projects from Main, overlay Main read-only, detect collisions, promote, and reset cleanly", () => {
+  const {
+    createWorkspaceProfile,
+    setActiveWorkspaceProfile,
+    updateWorkspaceProfile,
+    resetWorkspaceProfile,
+    deleteWorkspaceProfile,
+    listWorkspaceProfiles,
+    ensureAppDataDirs,
+  } = require("../src/appdata.js");
+  const {
+    listInstalledKits,
+    loadMergedModCatalog,
+    analyzeProfileImpact,
+    promoteKitToMain,
+  } = require("../src/mod-diff.js");
+  const { saveProject, listProjects } = require("../src/projects.js");
+
+  const appData = makeTempDir("rsdw-profiles-test-");
+  try {
+    // 1. Seed Main Workspace with 1 installed kit + 1 Main project
+    const mainPaths = ensureAppDataDirs(appData, "main");
+    const mainKitDir = path.join(mainPaths.modsDir, "castle_main");
+    fs.mkdirSync(mainKitDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(mainKitDir, "manifest.json"),
+      JSON.stringify({ kit_id: "castle_main", kit_name: "Castle Main", version: "1.0.0", enabled: true, piece_count: 1 })
+    );
+    fs.writeFileSync(
+      path.join(mainKitDir, "targets.json"),
+      JSON.stringify([
+        {
+          target_id: "mod:castle_main:wall_stone",
+          display_name: "Castle Stone Wall",
+          asset_kind: "building_piece",
+          mod_kit_id: "castle_main",
+          mod_kit_name: "Castle Main",
+          export: {
+            piece_data_name: "BuildingPieceData /Game/Mods/CastleMain/DA_Wall_Stone.DA_Wall_Stone",
+            class_name: "BlueprintGeneratedClass /Game/Mods/CastleMain/BP_Wall_Stone.BP_Wall_Stone_C",
+          },
+        },
+      ])
+    );
+    fs.writeFileSync(path.join(mainKitDir, "snaps.json"), "{}");
+    fs.writeFileSync(
+      mainPaths.modsRegistryFile,
+      JSON.stringify({ kits: [{ kit_id: "castle_main", kit_name: "Castle Main", version: "1.0.0", enabled: true, piece_count: 1 }] })
+    );
+    saveProject({ name: "Main Cathedral", buildJson: { schema: "rsdwtools.buildings.v1", pieces: [] } }, { appDataRoot: appData });
+    assert.equal(listProjects({ appDataRoot: appData }).length, 1);
+
+    // 2. Create & activate a Testing Sandbox with inheritMainKits=true
+    const created = createWorkspaceProfile(
+      { name: "Agent Kit Test", kind: "agent", inheritMainKits: true, activate: true },
+      appData
+    );
+    assert.equal(created.activeProfile.id, "agent-kit-test");
+    assert.equal(listProjects({ appDataRoot: appData }).length, 0, "Sandbox must NOT show or touch Main projects!");
+
+    // Save a test project inside Sandbox and verify Main still has only 1 project
+    saveProject({ name: "Sandbox Stress Test", buildJson: { schema: "rsdwtools.buildings.v1", pieces: [] } }, { appDataRoot: appData });
+    assert.equal(listProjects({ appDataRoot: appData }).length, 1);
+
+    // 3. Seed a test kit inside Sandbox that adds 1 new piece AND collides on piece_data_name with Main
+    const sbPaths = ensureAppDataDirs(appData);
+    assert.equal(sbPaths.isSandbox, true);
+    const testKitDir = path.join(sbPaths.modsDir, "castle_experimental");
+    fs.mkdirSync(testKitDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(testKitDir, "manifest.json"),
+      JSON.stringify({ kit_id: "castle_experimental", kit_name: "Castle Experimental", version: "0.2.0", enabled: true, piece_count: 2 })
+    );
+    fs.writeFileSync(
+      path.join(testKitDir, "targets.json"),
+      JSON.stringify([
+        {
+          target_id: "mod:castle_experimental:arch_new",
+          display_name: "Experimental Arch",
+          asset_kind: "building_piece",
+          mod_kit_id: "castle_experimental",
+          mod_kit_name: "Castle Experimental",
+          export: {
+            piece_data_name: "BuildingPieceData /Game/Mods/CastleExp/DA_Arch_New.DA_Arch_New",
+            class_name: "BlueprintGeneratedClass /Game/Mods/CastleExp/BP_Arch_New.BP_Arch_New_C",
+          },
+        },
+        {
+          target_id: "mod:castle_experimental:wall_clash",
+          display_name: "Clashing Wall",
+          asset_kind: "building_piece",
+          mod_kit_id: "castle_experimental",
+          mod_kit_name: "Castle Experimental",
+          export: {
+            piece_data_name: "BuildingPieceData /Game/Mods/CastleMain/DA_Wall_Stone.DA_Wall_Stone",
+            class_name: "BlueprintGeneratedClass /Game/Mods/CastleExp/BP_Wall_Clash.BP_Wall_Clash_C",
+          },
+        },
+      ])
+    );
+    fs.writeFileSync(path.join(testKitDir, "snaps.json"), "{}");
+    fs.writeFileSync(
+      sbPaths.modsRegistryFile,
+      JSON.stringify({ kits: [{ kit_id: "castle_experimental", kit_name: "Castle Experimental", version: "0.2.0", enabled: true, piece_count: 2 }] })
+    );
+
+    // Inherited Main kit + Sandbox kit both appear in Sandbox catalog (with Main marked read_only_inherited)
+    const sbKits = listInstalledKits(appData);
+    assert.equal(sbKits.length, 2);
+    assert.equal(sbKits.find((k) => k.kit_id === "castle_main")?.read_only_inherited, true);
+    assert.equal(sbKits.find((k) => k.kit_id === "castle_experimental")?.profile_scope, "sandbox");
+    const sbCatalog = loadMergedModCatalog(appData);
+    assert.equal(sbCatalog.targets.length, 3);
+
+    // 4. Impact report detects the exact piece_data_name collision against Main!
+    const impact = analyzeProfileImpact("agent-kit-test", appData);
+    assert.equal(impact.summary.status, "conflict");
+    assert.equal(impact.summary.pieceDataCollisions, 1);
+    assert.equal(impact.summary.addedPieces, 2);
+    assert.ok(impact.collisions.some((c) => c.kind === "piece_data_name" && c.mainKitId === "castle_main"));
+
+    // 5. Toggling inheritMainKits=false isolates Sandbox purely to its own kits
+    updateWorkspaceProfile("agent-kit-test", { inheritMainKits: false }, appData);
+    const isolatedCat = loadMergedModCatalog(appData);
+    assert.equal(isolatedCat.targets.length, 2);
+
+    // 6. Promote validated test kit to Main, then reset & delete Sandbox — Main stays intact!
+    const promoted = promoteKitToMain("castle_experimental", { fromProfileId: "agent-kit-test", appDataRoot: appData });
+    assert.equal(promoted.ok, true);
+    resetWorkspaceProfile("agent-kit-test", appData);
+    assert.equal(listProjects({ appDataRoot: appData }).length, 0);
+    deleteWorkspaceProfile("agent-kit-test", appData);
+    assert.equal(listWorkspaceProfiles(appData).find((p) => p.active)?.id, "main");
+    assert.equal(listProjects({ appDataRoot: appData }).length, 1, "Main project preserved cleanly!");
+    assert.equal(listInstalledKits(appData).length, 2, "Main now has Castle Main + promoted Castle Experimental!");
+    assert.throws(() => resetWorkspaceProfile("main", appData), /Main Workspace cannot be wiped/i);
+  } finally {
+    fs.rmSync(appData, { recursive: true, force: true });
   }
 });

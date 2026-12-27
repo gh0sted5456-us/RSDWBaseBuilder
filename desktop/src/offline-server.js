@@ -122,7 +122,8 @@ function createOfflineServer({
   bridgeUrl = undefined,
 }) {
   let boundBaseUrl = "";
-  const paths = ensureAppDataDirs(appDataRoot);
+  const getLivePaths = () => ensureAppDataDirs(appDataRoot);
+  const initialPaths = getLivePaths();
   const catalogIndexMeta = readJsonSafe(path.join(websiteDir, "basebuilder-index.json"), { version: "1.1.0.1" });
   const catalogVersion = String(catalogIndexMeta?.version || "1.1.0.1");
   const dataConfig = readJsonSafe(path.join(websiteDir, "data.config.json"), {
@@ -213,6 +214,7 @@ function createOfflineServer({
 
   const server = http.createServer(async (req, res) => {
     try {
+      const paths = getLivePaths();
       const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
       const pathname = decodeURIComponent(reqUrl.pathname);
 
@@ -223,6 +225,13 @@ function createOfflineServer({
           const rs = fs.statSync(paths.modsRegistryFile);
           regStamp = `${rs.size}:${rs.mtimeMs}`;
         } catch {}
+        let mainRegStamp = "0";
+        if (paths.isSandbox && paths.inheritMainKits) {
+          try {
+            const mrs = fs.statSync(paths.mainModsRegistryFile);
+            mainRegStamp = `${mrs.size}:${mrs.mtimeMs}`;
+          } catch {}
+        }
         let cfgStamp = "0";
         try {
           const cs = fs.statSync(paths.configFile);
@@ -233,7 +242,7 @@ function createOfflineServer({
           const ds = fs.statSync(path.join(paths.modsDir, "dropin-state.json"));
           dropStamp = `${ds.size}:${ds.mtimeMs}`;
         } catch {}
-        const catSig = `${regStamp}|${cfgStamp}|${dropStamp}`;
+        const catSig = `${paths.profileId}|${paths.inheritMainKits ? "1" : "0"}|${regStamp}|${mainRegStamp}|${cfgStamp}|${dropStamp}`;
         if (!cachedCatalog.bodyBuf || cachedCatalog.sig !== catSig) {
           const extracted = loadMergedModCatalog(appDataRoot);
           const existingIds = new Set((extracted.kits || []).map((k) => k.kit_id));
@@ -619,7 +628,7 @@ function createOfflineServer({
         return;
       }
 
-      // Serve modded kit files from AppData: /mods/<kitId>/<relPath>
+      // Serve modded kit files from AppData (active profile first, fallback to Main if sandbox inherits Main kits): /mods/<kitId>/<relPath>
       if (pathname.startsWith("/mods/")) {
         const rest = pathname.slice("/mods/".length);
         const slashIdx = rest.indexOf("/");
@@ -630,7 +639,10 @@ function createOfflineServer({
         }
         const kitId = rest.slice(0, slashIdx);
         const rel = rest.slice(slashIdx + 1);
-        const kitFile = safeJoinInside(path.join(paths.modsDir, kitId), rel);
+        let kitFile = safeJoinInside(path.join(paths.modsDir, kitId), rel);
+        if ((!fs.existsSync(kitFile) || !fs.statSync(kitFile).isFile()) && paths.isSandbox && paths.inheritMainKits) {
+          kitFile = safeJoinInside(path.join(paths.mainModsDir, kitId), rel);
+        }
         if (!fs.existsSync(kitFile) || !fs.statSync(kitFile).isFile()) {
           res.writeHead(404);
           res.end("Mod asset not found");
@@ -721,6 +733,7 @@ function createOfflineServer({
    * Bulk-sync vanilla building pieces (or all targets) into AppData cache for 100% offline use.
    */
   async function syncVanillaOffline({ scope = "building_piece", concurrency = 12, signal = null, onProgress = null } = {}) {
+    const paths = getLivePaths();
     const indexPath = path.join(websiteDir, "basebuilder-index.json");
     const indexData = readJsonSafe(indexPath, null);
     if (!indexData || !Array.isArray(indexData.targets)) {

@@ -252,14 +252,82 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: "rsdw_list_profiles",
+    description: "List all Workspace Profiles (Main Workspace + isolated Testing Sandboxes) and check which profile is currently active.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "rsdw_switch_profile",
+    description: "Switch to (or create and activate) an isolated Testing Sandbox profile so building kits, projects, and tests never pollute Main Workspace files. Pass profile_id='main' to return to Main.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        profile_id: { type: "string", description: "Target profile slug (e.g. 'main', 'kit-testing', 'agent-sandbox')." },
+        name: { type: "string", description: "Display name when creating a new profile." },
+        create_if_missing: { type: "boolean", default: true, description: "Auto-create the testing profile if it does not exist yet." },
+        inherit_main_kits: { type: "boolean", default: true, description: "When true, includes Main installed kits as read-only baseline so you can test how new pieces affect installed ones. When false, starts completely isolated." },
+      },
+      required: ["profile_id"],
+    },
+  },
+  {
+    name: "rsdw_profile_impact_report",
+    description: "Analyze how building kits inside a Testing Sandbox profile affect Main installed kits: reports added pieces, overridden target_ids, piece_data_name/class_name collisions, UE mount root overlaps, and missing snap plugs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        profile_id: { type: "string", description: "Optional testing profile ID (defaults to currently active profile)." },
+      },
+    },
+  },
+  {
+    name: "rsdw_reset_profile",
+    description: "Cleanly wipe all test kits, test projects, and test presets inside a Testing Sandbox profile without touching Main Workspace.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        profile_id: { type: "string", description: "Sandbox profile ID to reset (cannot be 'main')." },
+      },
+    },
+  },
+  {
+    name: "rsdw_promote_kit_to_main",
+    description: "Promote a validated building kit from the active Testing Sandbox profile into Main Workspace.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kit_id: { type: "string", description: "The kit_id inside the testing sandbox to promote to Main." },
+        profile_id: { type: "string", description: "Optional source sandbox profile ID." },
+      },
+      required: ["kit_id"],
+    },
+  },
 ];
 
 async function handleToolCall(name, args = {}) {
   switch (name) {
     case "rsdw_status": {
-      const scene = await callBridgeRpc("get_scene", { limit: 1 });
+      const [scene, prof] = await Promise.all([
+        callBridgeRpc("get_scene", { limit: 1 }),
+        callBridgeRpc("list_profiles", {}).catch(() => null),
+      ]);
       return {
-        content: [{ type: "text", text: JSON.stringify({ connected: true, bridgeUrl: getBridgeUrl(), ...scene.stats }, null, 2) }],
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify(
+              {
+                connected: true,
+                bridgeUrl: getBridgeUrl(),
+                activeProfile: prof?.activeProfile || null,
+                ...scene.stats,
+              },
+              null,
+              2
+            ),
+          },
+        ],
       };
     }
     case "rsdw_list_mod_kits": {
@@ -348,6 +416,26 @@ async function handleToolCall(name, args = {}) {
     }
     case "rsdw_spawn_in_game": {
       const res = await callBridgeRpc("spawn_in_game", args);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+    case "rsdw_list_profiles": {
+      const res = await callBridgeRpc("list_profiles", {});
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+    case "rsdw_switch_profile": {
+      const res = await callBridgeRpc("switch_profile", args);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+    case "rsdw_profile_impact_report": {
+      const res = await callBridgeRpc("profile_impact_report", args);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+    case "rsdw_reset_profile": {
+      const res = await callBridgeRpc("reset_profile", args);
+      return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
+    }
+    case "rsdw_promote_kit_to_main": {
+      const res = await callBridgeRpc("promote_kit_to_main", args);
       return { content: [{ type: "text", text: JSON.stringify(res, null, 2) }] };
     }
     default:

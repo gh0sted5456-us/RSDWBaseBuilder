@@ -5,6 +5,13 @@ const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeTheme } = requir
 const {
   ensureAppDataDirs,
   getActiveBuilderModsDir,
+  getActiveWorkspaceProfile,
+  listWorkspaceProfiles,
+  createWorkspaceProfile,
+  setActiveWorkspaceProfile,
+  updateWorkspaceProfile,
+  resetWorkspaceProfile,
+  deleteWorkspaceProfile,
   loadConfig,
   saveConfig,
   getStorageStats,
@@ -20,6 +27,9 @@ const {
   applyKitNexusMetadata,
   applyKitCurseForgeMetadata,
   getKitUeMountHints,
+  invalidateMergedCatalogCache,
+  analyzeProfileImpact,
+  promoteKitToMain,
   exportKitZip,
 } = require("./mod-diff");
 const { loadDropInZipKits, setDropInZipEnabled } = require("./zip-kits");
@@ -494,6 +504,8 @@ function registerIpcHandlers(envPaths) {
       privacyNotices: PRIVACY_NOTICES,
       activePrivacyNotice: getPrivacyNotice(cfg.privacyRegion),
       storage: getStorageStats(),
+      activeProfile: listWorkspaceProfiles().find((p) => p.active) || getActiveWorkspaceProfile(),
+      workspaceProfiles: listWorkspaceProfiles(),
       extractorAvailable: Boolean(extractorExe),
       extractorPath: extractorExe,
       usmapPath,
@@ -557,6 +569,72 @@ function registerIpcHandlers(envPaths) {
   ipcMain.handle("rsdw:open-mods-folder", () => {
     const p = ensureAppDataDirs();
     return shell.openPath(p.modsDir);
+  });
+
+  ipcMain.handle("rsdw:list-profiles", () => {
+    const profiles = listWorkspaceProfiles();
+    return {
+      activeProfile: profiles.find((p) => p.active) || getActiveWorkspaceProfile(),
+      profiles,
+    };
+  });
+
+  ipcMain.handle("rsdw:create-profile", (_evt, opts = {}) => {
+    const res = createWorkspaceProfile(opts || {});
+    invalidateMergedCatalogCache();
+    offlineServer?.invalidateCatalogCache?.();
+    if (opts?.activate) {
+      sendToRenderer("rsdw:mods-changed", { reason: "profile-switched", profileId: res.activeProfile?.id });
+    }
+    return res;
+  });
+
+  ipcMain.handle("rsdw:switch-profile", (_evt, { profileId = "main" } = {}) => {
+    const res = setActiveWorkspaceProfile(profileId);
+    invalidateMergedCatalogCache();
+    offlineServer?.invalidateCatalogCache?.();
+    sendToRenderer("rsdw:mods-changed", { reason: "profile-switched", profileId: res.activeProfile?.id });
+    return res;
+  });
+
+  ipcMain.handle("rsdw:update-profile", (_evt, { profileId = "", patch = {} } = {}) => {
+    const res = updateWorkspaceProfile(profileId, patch || {});
+    invalidateMergedCatalogCache();
+    offlineServer?.invalidateCatalogCache?.();
+    sendToRenderer("rsdw:mods-changed", { reason: "profile-updated", profileId });
+    return res;
+  });
+
+  ipcMain.handle("rsdw:reset-profile", (_evt, { profileId = "" } = {}) => {
+    const res = resetWorkspaceProfile(profileId);
+    invalidateMergedCatalogCache();
+    offlineServer?.invalidateCatalogCache?.();
+    sendToRenderer("rsdw:mods-changed", { reason: "profile-reset", profileId });
+    return res;
+  });
+
+  ipcMain.handle("rsdw:delete-profile", (_evt, { profileId = "" } = {}) => {
+    const res = deleteWorkspaceProfile(profileId);
+    invalidateMergedCatalogCache();
+    offlineServer?.invalidateCatalogCache?.();
+    sendToRenderer("rsdw:mods-changed", { reason: "profile-deleted", profileId, activeProfileId: res.activeProfile?.id });
+    return res;
+  });
+
+  ipcMain.handle("rsdw:get-profile-impact", (_evt, { profileId = "" } = {}) => {
+    return analyzeProfileImpact(profileId || "");
+  });
+
+  ipcMain.handle("rsdw:promote-kit-to-main", (_evt, { kitId = "", fromProfileId = "" } = {}) => {
+    const res = promoteKitToMain(kitId, { fromProfileId });
+    offlineServer?.invalidateCatalogCache?.();
+    sendToRenderer("rsdw:mods-changed", { reason: "kit-promoted", kitId });
+    return res;
+  });
+
+  ipcMain.handle("rsdw:open-profile-folder", (_evt, { profileId = "" } = {}) => {
+    const p = ensureAppDataDirs("", profileId || "");
+    return shell.openPath(p.profileRoot);
   });
 
   ipcMain.handle("rsdw:save-export-file", async (_evt, { defaultName = "build.json", data }) => {
@@ -2432,6 +2510,53 @@ async function createMainWindow() {
       }
       if (method === "get_live_player") {
         return readLiveBridgeStateAsync();
+      }
+      if (method === "list_profiles") {
+        const profiles = listWorkspaceProfiles();
+        return {
+          activeProfile: profiles.find((p) => p.active) || getActiveWorkspaceProfile(),
+          profiles,
+        };
+      }
+      if (method === "switch_profile") {
+        const targetId = String(params?.profile_id || params?.profileId || "").trim().toLowerCase();
+        const existing = listWorkspaceProfiles().find((p) => p.id === targetId);
+        let result;
+        if (!existing && params?.create_if_missing !== false && (targetId || params?.name)) {
+          result = createWorkspaceProfile({
+            id: targetId,
+            name: params?.name || targetId || "AI Agent Testing Sandbox",
+            kind: params?.kind || "agent",
+            description: params?.description || "Isolated profile for testing building kits safely.",
+            inheritMainKits: params?.inherit_main_kits !== false,
+            activate: true,
+          });
+        } else {
+          result = setActiveWorkspaceProfile(targetId || "main");
+        }
+        invalidateMergedCatalogCache();
+        offlineServer?.invalidateCatalogCache?.();
+        sendToRenderer("rsdw:mods-changed", { reason: "profile-switched", profileId: result.activeProfile?.id });
+        return result;
+      }
+      if (method === "profile_impact_report") {
+        return analyzeProfileImpact(String(params?.profile_id || params?.profileId || ""));
+      }
+      if (method === "reset_profile") {
+        const targetId = String(params?.profile_id || params?.profileId || getActiveWorkspaceProfile().id || "");
+        const res = resetWorkspaceProfile(targetId);
+        invalidateMergedCatalogCache();
+        offlineServer?.invalidateCatalogCache?.();
+        sendToRenderer("rsdw:mods-changed", { reason: "profile-reset", profileId: targetId });
+        return res;
+      }
+      if (method === "promote_kit_to_main") {
+        const res = promoteKitToMain(String(params?.kit_id || params?.kitId || ""), {
+          fromProfileId: String(params?.profile_id || params?.fromProfileId || ""),
+        });
+        offlineServer?.invalidateCatalogCache?.();
+        sendToRenderer("rsdw:mods-changed", { reason: "kit-promoted", kitId: res.kit?.kit_id });
+        return res;
       }
       if (method === "export_3d") {
         const result = await invokeRendererBridgeRpc("export_3d", params || {}, 90000);

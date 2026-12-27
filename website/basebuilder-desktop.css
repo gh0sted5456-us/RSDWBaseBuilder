@@ -11003,6 +11003,298 @@ html.is-desktop[data-theme-family="architect"][data-theme="glass"] .rsdw-coop-fo
   color: #ffffff;
 }
 
+/* =========================================================================
+   WORKSPACE PROFILE / TESTING SANDBOX SWITCHER PILL & POPOVER
+   ========================================================================= */
+.desktop-profile-pill__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #34d399;
+  flex-shrink: 0;
+}
+.desktop-profile-pill.is-sandbox {
+  border-color: rgba(251, 191, 36, 0.72) !important;
+  background: rgba(245, 158, 11, 0.18) !important;
+  color: #fde68a !important;
+}
+.desktop-profile-pill.is-sandbox .desktop-profile-pill__dot {
+  background: #fbbf24;
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.8);
+}
+html.is-desktop[data-theme="light"] .desktop-profile-pill.is-sandbox {
+  border-color: rgba(180, 110, 12, 0.55) !important;
+  background: rgba(245, 158, 11, 0.15) !important;
+  color: #78350f !important;
+}
+.desktop-profile-popover {
+  min-width: 248px;
+}
+.desktop-profile-popover__list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.desktop-profile-popover__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--rsdw-text, #f5efe6);
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+.desktop-profile-popover__item:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.desktop-profile-popover__item.is-active {
+  border-color: rgba(243, 207, 137, 0.45);
+  background: rgba(224, 200, 150, 0.14);
+}
+.desktop-profile-popover__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #34d399;
+  flex-shrink: 0;
+}
+.desktop-profile-popover__dot.is-sandbox {
+  background: #fbbf24;
+}
+.desktop-profile-popover__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.desktop-profile-popover__meta {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--rsdw-muted, #c9c0b1);
+  flex-shrink: 0;
+}
+html.is-desktop[data-theme="light"] .desktop-profile-popover__item {
+  color: #161d2b;
+}
+html.is-desktop[data-theme="light"] .desktop-profile-popover__item:hover {
+  background: rgba(24, 38, 64, 0.06);
+}
+
+/* =========================================================================
+   UNIFIED BUTTON ALIGNMENT & UNIFORM SIZING SYSTEM (ALL VIEWS & THEMES)
+   Guarantees consistent heights, vertical centering, and clean row rhythm
+   ========================================================================= */
+html.is-desktop .rsdw-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 6px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 13px;
+  line-height: 1;
+  white-space: nowrap;
+  box-sizing: border-box;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+html.is-desktop .rsdw-btn--sm {
+  height: 30px !important;
+  min-height: 30px !important;
+  padding: 0 11px !important;
+  font-size: 0.76rem;
+  gap: 5px;
+}
+html.is-desktop .rsdw-btn--xs {
+  height: 25px !important;
+  min-height: 25px !important;
+  padding: 0 8px !important;
+  font-size: 0.71rem !important;
+  border-radius: 6px !important;
+  gap: 4px;
+}
+
+/* Uniform square icon-only remove/close buttons inside rows & cards */
+html.is-desktop .rsdw-btn--sm.rsdw-btn--danger[data-proj-delete],
+html.is-desktop .rsdw-btn--sm.rsdw-btn--danger[data-preset-delete],
+html.is-desktop .rsdw-btn--sm.rsdw-btn--danger[data-kit-remove],
+html.is-desktop .rsdw-btn--sm.rsdw-btn--danger[data-prof-delete] {
+  width: 30px;
+  min-width: 30px;
+  padding: 0 !important;
+}
+html.is-desktop .rsdw-btn--xs.rsdw-btn--danger[data-hud-kick] {
+  width: 25px;
+  min-width: 25px;
+  padding: 0 !important;
+}
+
+/* Unified Titlebar Pills — all exact 28px height & baseline aligned */
+html.is-desktop .rsdw-actions {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 6px;
+}
+html.is-desktop .desktop-cmd-btn,
+html.is-desktop .desktop-theme-pill,
+html.is-desktop .desktop-profile-pill,
+html.is-desktop .desktop-health-pill,
+html.is-desktop .desktop-update-pill {
+  height: 28px !important;
+  min-height: 28px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 6px;
+  padding: 0 10px !important;
+  line-height: 1;
+  white-space: nowrap;
+  box-sizing: border-box;
+  vertical-align: middle;
+}
+
+/* Uniform Filter Chips, Segmented Controls & Studio Sub-Tabs (exact 30px height) */
+html.is-desktop .rsdw-chip,
+html.is-desktop .rsdw-studio-subnav button,
+html.is-desktop .rsdw-view-seg button,
+html.is-desktop .rsdw-home-stat {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 5px;
+  height: 30px !important;
+  min-height: 30px !important;
+  line-height: 1;
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+html.is-desktop .rsdw-view-seg {
+  display: inline-flex;
+  align-items: center;
+}
+html.is-desktop .rsdw-home-controls select,
+html.is-desktop .rsdw-home-controls .rsdw-scanner-search {
+  height: 30px !important;
+  min-height: 30px !important;
+  box-sizing: border-box;
+}
+
+/* Uniform Project & Preset Card Footers */
+html.is-desktop .rsdw-preset-card__actions {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 6px !important;
+  min-height: 50px;
+}
+html.is-desktop .rsdw-preset-card__actions .rsdw-btn {
+  height: 30px !important;
+  min-height: 30px !important;
+  font-size: 0.76rem;
+}
+html.is-desktop .rsdw-preset-card__actions-left .rsdw-btn {
+  min-width: 60px;
+}
+
+/* Uniform Mod Kit Placard & Horizontal Row Actions */
+html.is-desktop .rsdw-kit-placard__actions {
+  display: flex !important;
+  flex-wrap: wrap;
+  align-items: center !important;
+  gap: 6px !important;
+}
+html.is-desktop .rsdw-kit-placard__actions .rsdw-btn {
+  height: 28px !important;
+  min-height: 28px !important;
+  flex: 1 1 auto;
+  min-width: 56px;
+}
+html.is-desktop .rsdw-kit-placard__actions .rsdw-btn--danger[data-kit-remove] {
+  flex: 0 0 28px !important;
+  width: 28px !important;
+  min-width: 28px !important;
+  padding: 0 !important;
+}
+html.is-desktop .rsdw-kit-row__actions {
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  flex-wrap: wrap;
+}
+html.is-desktop .rsdw-kit-row__actions .rsdw-btn {
+  height: 28px !important;
+  min-height: 28px !important;
+}
+
+/* Uniform Inline Button + Input Rows (Co-Op Paste, Dialogs, Check Rows) */
+html.is-desktop .rsdw-btn-row {
+  display: flex;
+  align-items: center !important;
+}
+html.is-desktop .rsdw-card__row,
+html.is-desktop .rsdw-check-row {
+  align-items: center !important;
+}
+html.is-desktop .rsdw-coop-paste-row {
+  display: flex;
+  align-items: center !important;
+  gap: 6px;
+}
+html.is-desktop .rsdw-coop-paste-row input,
+html.is-desktop .rsdw-coop-paste-row .rsdw-btn {
+  height: 34px !important;
+  min-height: 34px !important;
+  box-sizing: border-box;
+}
+html.is-desktop .rsdw-confirm-actions .rsdw-btn,
+html.is-desktop .themed-dialog__actions .themed-dialog__button {
+  height: 34px !important;
+  min-height: 34px !important;
+  min-width: 92px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+html.is-desktop .rsdw-guide-card .rsdw-btn-row {
+  width: 100%;
+  justify-content: center;
+}
+html.is-desktop .rsdw-guide-card .rsdw-btn-row .rsdw-btn {
+  flex: 1 1 0;
+  min-width: 120px;
+}
+html.is-desktop .rsdw-coop-hud__bar,
+html.is-desktop .rsdw-coop-hud__actions,
+html.is-desktop .rsdw-coop-peer-row {
+  display: flex;
+  align-items: center !important;
+}
+html.is-desktop .rsdw-coop-hud__form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+html.is-desktop .rsdw-coop-hud__form input {
+  height: 28px;
+  min-height: 28px;
+  box-sizing: border-box;
+}
+html.is-desktop .rsdw-coop-hud__form .rsdw-btn {
+  height: 28px !important;
+  min-height: 28px !important;
+}
+
 
 
 

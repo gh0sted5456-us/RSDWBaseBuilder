@@ -143,38 +143,120 @@ function getAppDataRoot(overrideRoot = "") {
   return path.join(base, "RSDWBaseBuilder");
 }
 
-function getPaths(overrideRoot = "") {
-  const root = getAppDataRoot(overrideRoot);
-  return {
-    root,
-    configFile: path.join(root, "config.json"),
-    vanillaModelsDir: path.join(root, "vanilla-cache", "models"),
-    vanillaArchiveDir: path.join(root, "vanilla-cache", "archive"),
-    usmapDir: path.join(root, "usmap"),
-    modsDir: path.join(root, "mods"),
-    builderModsDir: path.join(root, "builder-mods"),
-    modsRegistryFile: path.join(root, "mods", "registry.json"),
-    presetsDir: path.join(root, "presets"),
-    projectsDir: path.join(root, "projects"),
-    stagingDir: path.join(root, "staging"),
-  };
-}
-
+const MAIN_PROFILE_ID = "main";
 const ensuredRoots = new Set();
 const configCache = new Map(); // configFile -> { mtimeMs, value }
 const storageStatsCache = new Map(); // root -> { ts, value }
 const STORAGE_STATS_TTL_MS = 45000;
 
-function ensureAppDataDirs(overrideRoot = "") {
-  const p = getPaths(overrideRoot);
-  if (ensuredRoots.has(p.root) && fs.existsSync(p.configFile) && fs.existsSync(p.modsRegistryFile) && fs.existsSync(p.projectsDir)) {
+function getProfilesFilePath(overrideRoot = "") {
+  return path.join(getAppDataRoot(overrideRoot), "profiles.json");
+}
+
+function readProfilesRegistry(overrideRoot = "") {
+  const root = getAppDataRoot(overrideRoot);
+  const filePath = path.join(root, "profiles.json");
+  const raw = readJsonSafe(filePath, null);
+  const mainDefault = {
+    id: MAIN_PROFILE_ID,
+    name: "Main Workspace",
+    kind: "main",
+    description: "Your primary projects, presets, and installed building kits.",
+    inheritMainKits: false,
+    created_at_utc: "2026-01-01T00:00:00.000Z",
+    updated_at_utc: "2026-01-01T00:00:00.000Z",
+  };
+  const custom = Array.isArray(raw?.profiles)
+    ? raw.profiles
+        .filter((p) => p && typeof p === "object" && p.id && p.id !== MAIN_PROFILE_ID)
+        .map((p) => ({
+          id: slugifyId(p.id, "sandbox"),
+          name: String(p.name || p.id).trim().slice(0, 64) || "Testing Sandbox",
+          kind: p.kind === "agent" ? "agent" : "sandbox",
+          description: String(p.description || "").trim().slice(0, 240),
+          inheritMainKits: p.inheritMainKits !== false,
+          created_at_utc: p.created_at_utc || new Date().toISOString(),
+          updated_at_utc: p.updated_at_utc || new Date().toISOString(),
+        }))
+    : [];
+  const profiles = [mainDefault, ...custom];
+  const envProfile = String(process.env.RSDW_PROFILE || "").trim().toLowerCase();
+  let activeId = envProfile || String(raw?.activeProfileId || MAIN_PROFILE_ID).trim().toLowerCase();
+  if (!profiles.some((p) => p.id === activeId)) activeId = MAIN_PROFILE_ID;
+  return {
+    schema: "RSDWBaseBuilder.WorkspaceProfiles.v1",
+    activeProfileId: activeId,
+    profiles,
+  };
+}
+
+function writeProfilesRegistry(reg, overrideRoot = "") {
+  const root = getAppDataRoot(overrideRoot);
+  fs.mkdirSync(root, { recursive: true });
+  writeJsonAtomic(path.join(root, "profiles.json"), {
+    schema: "RSDWBaseBuilder.WorkspaceProfiles.v1",
+    activeProfileId: reg.activeProfileId || MAIN_PROFILE_ID,
+    updated_at_utc: new Date().toISOString(),
+    profiles: (reg.profiles || []).filter((p) => p.id !== MAIN_PROFILE_ID),
+  });
+}
+
+function getActiveWorkspaceProfile(overrideRoot = "") {
+  const reg = readProfilesRegistry(overrideRoot);
+  return reg.profiles.find((p) => p.id === reg.activeProfileId) || reg.profiles[0];
+}
+
+function getPaths(overrideRoot = "", explicitProfileId = "") {
+  const root = getAppDataRoot(overrideRoot);
+  const reg = readProfilesRegistry(overrideRoot);
+  const targetId = explicitProfileId ? String(explicitProfileId).trim().toLowerCase() : reg.activeProfileId;
+  const prof = reg.profiles.find((p) => p.id === targetId) || reg.profiles[0];
+  const isSandbox = prof.id !== MAIN_PROFILE_ID;
+  const profileRoot = isSandbox ? path.join(root, "profiles", prof.id) : root;
+  return {
+    root,
+    profileRoot,
+    profileId: prof.id,
+    profileName: prof.name,
+    profileKind: prof.kind,
+    isSandbox,
+    inheritMainKits: isSandbox ? Boolean(prof.inheritMainKits) : false,
+    configFile: path.join(root, "config.json"),
+    profilesFile: path.join(root, "profiles.json"),
+    profilesDir: path.join(root, "profiles"),
+    vanillaModelsDir: path.join(root, "vanilla-cache", "models"),
+    vanillaArchiveDir: path.join(root, "vanilla-cache", "archive"),
+    usmapDir: path.join(root, "usmap"),
+    mainModsDir: path.join(root, "mods"),
+    mainBuilderModsDir: path.join(root, "builder-mods"),
+    mainModsRegistryFile: path.join(root, "mods", "registry.json"),
+    mainProjectsDir: path.join(root, "projects"),
+    mainPresetsDir: path.join(root, "presets"),
+    modsDir: path.join(profileRoot, "mods"),
+    builderModsDir: path.join(profileRoot, "builder-mods"),
+    modsRegistryFile: path.join(profileRoot, "mods", "registry.json"),
+    presetsDir: path.join(profileRoot, "presets"),
+    projectsDir: path.join(profileRoot, "projects"),
+    stagingDir: path.join(profileRoot, "staging"),
+  };
+}
+
+function ensureAppDataDirs(overrideRoot = "", explicitProfileId = "") {
+  const p = getPaths(overrideRoot, explicitProfileId);
+  const cacheKey = `${p.root}::${p.profileId}`;
+  if (ensuredRoots.has(cacheKey) && fs.existsSync(p.configFile) && fs.existsSync(p.modsRegistryFile) && fs.existsSync(p.projectsDir)) {
     return p;
   }
   for (const dir of [
     p.root,
+    p.profileRoot,
     p.vanillaModelsDir,
     p.vanillaArchiveDir,
     p.usmapDir,
+    p.mainModsDir,
+    p.mainBuilderModsDir,
+    p.mainProjectsDir,
+    p.mainPresetsDir,
     p.modsDir,
     p.builderModsDir,
     p.presetsDir,
@@ -189,10 +271,16 @@ function ensureAppDataDirs(overrideRoot = "") {
       fs.writeFileSync(
         builderReadme,
         [
-          "RSDW Base Builder — Standalone Builder Mods Folder",
+          p.isSandbox
+            ? `RSDW Base Builder — Testing Profile "${p.profileName}" (${p.profileId})`
+            : "RSDW Base Builder — Standalone Builder Mods Folder",
           "==================================================",
-          "Drop any RuneScape: Dragonwilds building mod here to use it directly inside",
-          "RSDW Base Builder WITHOUT needing to install it in your live game directory:",
+          p.isSandbox
+            ? "Drop experimental building mods or .rsdwbuilder.zip kits here to test them completely isolated from your Main workspace."
+            : "Drop any RuneScape: Dragonwilds building mod here to use it directly inside",
+          p.isSandbox
+            ? "Your Main projects, presets, and installed kits remain untouched."
+            : "RSDW Base Builder WITHOUT needing to install it in your live game directory:",
           "",
           "  - .pak / .utoc / .ucas mod trios (loose or inside a subfolder)",
           "  - RuneSchema mod folders (folder with mod.json + paks/ + buildings/)",
@@ -207,6 +295,13 @@ function ensureAppDataDirs(overrideRoot = "") {
   if (!fs.existsSync(p.configFile)) {
     writeJsonAtomic(p.configFile, DEFAULT_CONFIG);
   }
+  if (!fs.existsSync(p.mainModsRegistryFile)) {
+    writeJsonAtomic(p.mainModsRegistryFile, {
+      schema: "RSDWBaseBuilder.ModRegistry.v1",
+      updated_at_utc: new Date().toISOString(),
+      kits: [],
+    });
+  }
   if (!fs.existsSync(p.modsRegistryFile)) {
     writeJsonAtomic(p.modsRegistryFile, {
       schema: "RSDWBaseBuilder.ModRegistry.v1",
@@ -214,8 +309,168 @@ function ensureAppDataDirs(overrideRoot = "") {
       kits: [],
     });
   }
-  ensuredRoots.add(p.root);
+  ensuredRoots.add(cacheKey);
   return p;
+}
+
+function listWorkspaceProfiles(overrideRoot = "") {
+  const reg = readProfilesRegistry(overrideRoot);
+  return reg.profiles.map((prof) => {
+    const p = getPaths(overrideRoot, prof.id);
+    const modReg = readJsonSafe(p.modsRegistryFile, { kits: [] });
+    const kitCount = Array.isArray(modReg?.kits) ? modReg.kits.length : 0;
+    let projectCount = 0;
+    try {
+      if (fs.existsSync(p.projectsDir)) {
+        projectCount = fs.readdirSync(p.projectsDir).filter((n) => !n.startsWith(".")).length;
+      }
+    } catch {}
+    let presetCount = 0;
+    try {
+      if (fs.existsSync(p.presetsDir)) {
+        presetCount = fs.readdirSync(p.presetsDir).filter((n) => !n.startsWith(".")).length;
+      }
+    } catch {}
+    return {
+      ...prof,
+      active: prof.id === reg.activeProfileId,
+      isSandbox: prof.id !== MAIN_PROFILE_ID,
+      profileRoot: p.profileRoot,
+      kitCount,
+      projectCount,
+      presetCount,
+    };
+  });
+}
+
+function createWorkspaceProfile(
+  { name = "Kit Testing Sandbox", id = "", kind = "sandbox", description = "", inheritMainKits = true, activate = false } = {},
+  overrideRoot = ""
+) {
+  const reg = readProfilesRegistry(overrideRoot);
+  const cleanName = String(name || "Kit Testing Sandbox").trim().slice(0, 64) || "Kit Testing Sandbox";
+  let baseId = slugifyId(id || cleanName, "sandbox");
+  if (baseId === MAIN_PROFILE_ID) baseId = "sandbox-main";
+  let uniqueId = baseId;
+  let suffix = 2;
+  while (reg.profiles.some((p) => p.id === uniqueId)) {
+    uniqueId = `${baseId}-${suffix++}`;
+  }
+  const now = new Date().toISOString();
+  const created = {
+    id: uniqueId,
+    name: cleanName,
+    kind: kind === "agent" ? "agent" : "sandbox",
+    description: String(description || "").trim().slice(0, 240),
+    inheritMainKits: inheritMainKits !== false,
+    created_at_utc: now,
+    updated_at_utc: now,
+  };
+  reg.profiles.push(created);
+  if (activate) reg.activeProfileId = uniqueId;
+  writeProfilesRegistry(reg, overrideRoot);
+  ensureAppDataDirs(overrideRoot, uniqueId);
+  invalidateStorageStatsCache(overrideRoot);
+  return {
+    profile: listWorkspaceProfiles(overrideRoot).find((p) => p.id === uniqueId) || created,
+    activeProfile: getActiveWorkspaceProfile(overrideRoot),
+    profiles: listWorkspaceProfiles(overrideRoot),
+  };
+}
+
+function setActiveWorkspaceProfile(profileId, overrideRoot = "") {
+  const reg = readProfilesRegistry(overrideRoot);
+  const target = String(profileId || MAIN_PROFILE_ID).trim().toLowerCase();
+  const hit = reg.profiles.find((p) => p.id === target);
+  if (!hit) throw new Error(`Workspace profile not found: ${profileId}`);
+  reg.activeProfileId = hit.id;
+  writeProfilesRegistry(reg, overrideRoot);
+  ensureAppDataDirs(overrideRoot, hit.id);
+  invalidateStorageStatsCache(overrideRoot);
+  return {
+    activeProfile: listWorkspaceProfiles(overrideRoot).find((p) => p.id === hit.id) || hit,
+    profiles: listWorkspaceProfiles(overrideRoot),
+  };
+}
+
+function updateWorkspaceProfile(profileId, patch = {}, overrideRoot = "") {
+  const reg = readProfilesRegistry(overrideRoot);
+  const target = String(profileId || "").trim().toLowerCase();
+  const hit = reg.profiles.find((p) => p.id === target);
+  if (!hit) throw new Error(`Workspace profile not found: ${profileId}`);
+  if (hit.id === MAIN_PROFILE_ID) {
+    throw new Error("Main Workspace cannot be converted into a sandbox profile.");
+  }
+  if (typeof patch.name === "string" && patch.name.trim()) {
+    hit.name = patch.name.trim().slice(0, 64);
+  }
+  if (typeof patch.description === "string") {
+    hit.description = patch.description.trim().slice(0, 240);
+  }
+  if (typeof patch.inheritMainKits === "boolean") {
+    hit.inheritMainKits = patch.inheritMainKits;
+  }
+  if (patch.kind === "agent" || patch.kind === "sandbox") {
+    hit.kind = patch.kind;
+  }
+  hit.updated_at_utc = new Date().toISOString();
+  writeProfilesRegistry(reg, overrideRoot);
+  invalidateStorageStatsCache(overrideRoot);
+  return {
+    profile: listWorkspaceProfiles(overrideRoot).find((p) => p.id === hit.id) || hit,
+    activeProfile: getActiveWorkspaceProfile(overrideRoot),
+    profiles: listWorkspaceProfiles(overrideRoot),
+  };
+}
+
+function resetWorkspaceProfile(profileId, overrideRoot = "") {
+  const reg = readProfilesRegistry(overrideRoot);
+  const target = String(profileId || "").trim().toLowerCase();
+  if (!target || target === MAIN_PROFILE_ID) {
+    throw new Error("Main Workspace cannot be wiped with Reset Sandbox.");
+  }
+  const hit = reg.profiles.find((p) => p.id === target);
+  if (!hit) throw new Error(`Workspace profile not found: ${profileId}`);
+  const p = getPaths(overrideRoot, hit.id);
+  if (fs.existsSync(p.profileRoot)) {
+    fs.rmSync(p.profileRoot, { recursive: true, force: true });
+  }
+  ensuredRoots.delete(`${p.root}::${hit.id}`);
+  ensureAppDataDirs(overrideRoot, hit.id);
+  hit.updated_at_utc = new Date().toISOString();
+  writeProfilesRegistry(reg, overrideRoot);
+  invalidateStorageStatsCache(overrideRoot);
+  return {
+    reset: hit.id,
+    activeProfile: getActiveWorkspaceProfile(overrideRoot),
+    profiles: listWorkspaceProfiles(overrideRoot),
+  };
+}
+
+function deleteWorkspaceProfile(profileId, overrideRoot = "") {
+  const reg = readProfilesRegistry(overrideRoot);
+  const target = String(profileId || "").trim().toLowerCase();
+  if (!target || target === MAIN_PROFILE_ID) {
+    throw new Error("Main Workspace cannot be deleted.");
+  }
+  const hit = reg.profiles.find((p) => p.id === target);
+  if (!hit) throw new Error(`Workspace profile not found: ${profileId}`);
+  const p = getPaths(overrideRoot, hit.id);
+  if (fs.existsSync(p.profileRoot)) {
+    fs.rmSync(p.profileRoot, { recursive: true, force: true });
+  }
+  ensuredRoots.delete(`${p.root}::${hit.id}`);
+  reg.profiles = reg.profiles.filter((x) => x.id !== hit.id);
+  if (reg.activeProfileId === hit.id) {
+    reg.activeProfileId = MAIN_PROFILE_ID;
+  }
+  writeProfilesRegistry(reg, overrideRoot);
+  invalidateStorageStatsCache(overrideRoot);
+  return {
+    deleted: hit.id,
+    activeProfile: listWorkspaceProfiles(overrideRoot).find((x) => x.id === reg.activeProfileId) || reg.profiles[0],
+    profiles: listWorkspaceProfiles(overrideRoot),
+  };
 }
 
 function writeJsonAtomic(filePath, data, { compact = false } = {}) {
@@ -398,6 +653,7 @@ function getStorageStats(overrideRoot = "", { force = false } = {}) {
 
 function getActiveBuilderModsDir(overrideRoot = "") {
   const p = ensureAppDataDirs(overrideRoot);
+  if (p.isSandbox) return p.builderModsDir;
   try {
     const cfg = loadConfig(overrideRoot);
     if (cfg.builderModsDir && fs.existsSync(cfg.builderModsDir) && fs.statSync(cfg.builderModsDir).isDirectory()) {
@@ -418,8 +674,17 @@ function slugifyId(input, fallback = "custom-kit") {
 
 module.exports = {
   DEFAULT_CONFIG,
+  MAIN_PROFILE_ID,
   getAppDataRoot,
   getPaths,
+  getProfilesFilePath,
+  getActiveWorkspaceProfile,
+  listWorkspaceProfiles,
+  createWorkspaceProfile,
+  setActiveWorkspaceProfile,
+  updateWorkspaceProfile,
+  resetWorkspaceProfile,
+  deleteWorkspaceProfile,
   getActiveBuilderModsDir,
   ensureAppDataDirs,
   writeJsonAtomic,

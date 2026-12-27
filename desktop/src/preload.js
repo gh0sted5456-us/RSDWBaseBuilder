@@ -28,6 +28,19 @@ contextBridge.exposeInMainWorld("rsdwDesktop", {
   saveConfig: (patch) => ipcRenderer.invoke("rsdw:save-config", patch),
   openAppDataFolder: () => ipcRenderer.invoke("rsdw:open-appdata"),
   openModsFolder: () => ipcRenderer.invoke("rsdw:open-mods-folder"),
+
+  // Workspace Profiles & Kit Testing Sandbox
+  profiles: {
+    list: () => ipcRenderer.invoke("rsdw:list-profiles"),
+    create: (opts) => ipcRenderer.invoke("rsdw:create-profile", opts || {}),
+    switch: (profileId) => ipcRenderer.invoke("rsdw:switch-profile", { profileId }),
+    update: (profileId, patch) => ipcRenderer.invoke("rsdw:update-profile", { profileId, patch }),
+    reset: (profileId) => ipcRenderer.invoke("rsdw:reset-profile", { profileId }),
+    delete: (profileId) => ipcRenderer.invoke("rsdw:delete-profile", { profileId }),
+    getImpact: (profileId = "") => ipcRenderer.invoke("rsdw:get-profile-impact", { profileId }),
+    promoteKitToMain: (kitId, fromProfileId = "") => ipcRenderer.invoke("rsdw:promote-kit-to-main", { kitId, fromProfileId }),
+    openFolder: (profileId = "") => ipcRenderer.invoke("rsdw:open-profile-folder", { profileId }),
+  },
   saveExportFile: (defaultName, data) => ipcRenderer.invoke("rsdw:save-export-file", { defaultName, data }),
   saveBinaryFile: (opts) => ipcRenderer.invoke("rsdw:save-binary-file", opts),
   save3dPackage: (opts) => ipcRenderer.invoke("rsdw:save-3d-package", opts),

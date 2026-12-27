@@ -87,20 +87,27 @@ function discoverDropInZipPaths({ appDataRoot = "", extraScanDirs = [], includeG
   const out = [];
   const seen = new Set();
 
-  // 1. AppData drop-in folder (%APPDATA%/RSDWBaseBuilder/mods/*.rsdwbuilder.zip)
-  scanDirForDropInZips(paths.modsDir, { maxDepth: 2, locationLabel: "AppData Mods", out, seen });
+  // 1. Active profile AppData drop-in folder (mods/*.rsdwbuilder.zip + builder-mods)
+  scanDirForDropInZips(paths.modsDir, { maxDepth: 2, locationLabel: paths.isSandbox ? `Sandbox (${paths.profileName})` : "AppData Mods", out, seen });
+  if (paths.builderModsDir && fs.existsSync(paths.builderModsDir)) {
+    scanDirForDropInZips(paths.builderModsDir, { maxDepth: 3, locationLabel: paths.isSandbox ? `Sandbox Builder Mods` : "Builder Mods", out, seen });
+  }
 
-  // 1b. Standalone Builder Mods directory (%APPDATA%/RSDWBaseBuilder/builder-mods + custom configured folder)
-  try {
-    const cfg = loadConfig(appDataRoot);
-    const customBuilderDir = cfg.builderModsDir && fs.existsSync(cfg.builderModsDir) ? path.resolve(cfg.builderModsDir) : "";
-    if (paths.builderModsDir && fs.existsSync(paths.builderModsDir)) {
-      scanDirForDropInZips(paths.builderModsDir, { maxDepth: 3, locationLabel: "Builder Mods", out, seen });
+  // 1b. If in a clean isolated sandbox (inheritMainKits === false), skip Main & Game drop-ins completely!
+  const allowMainSources = !paths.isSandbox || paths.inheritMainKits;
+  if (allowMainSources) {
+    if (paths.isSandbox) {
+      scanDirForDropInZips(paths.mainModsDir, { maxDepth: 2, locationLabel: "Main Mods (Inherited)", out, seen });
+      scanDirForDropInZips(paths.mainBuilderModsDir, { maxDepth: 3, locationLabel: "Main Builder Mods (Inherited)", out, seen });
     }
-    if (customBuilderDir && customBuilderDir.toLowerCase() !== path.resolve(paths.builderModsDir).toLowerCase()) {
-      scanDirForDropInZips(customBuilderDir, { maxDepth: 3, locationLabel: "Builder Mods (Custom)", out, seen });
-    }
-  } catch {}
+    try {
+      const cfg = loadConfig(appDataRoot);
+      const customBuilderDir = cfg.builderModsDir && fs.existsSync(cfg.builderModsDir) ? path.resolve(cfg.builderModsDir) : "";
+      if (customBuilderDir && customBuilderDir.toLowerCase() !== path.resolve(paths.builderModsDir).toLowerCase()) {
+        scanDirForDropInZips(customBuilderDir, { maxDepth: 3, locationLabel: "Builder Mods (Custom)", out, seen });
+      }
+    } catch {}
+  }
 
   // 2. Caller-provided scan dirs (tests, custom drop-in folders)
   for (const dir of extraScanDirs || []) {
@@ -110,7 +117,7 @@ function discoverDropInZipPaths({ appDataRoot = "", extraScanDirs = [], includeG
   }
 
   // 3. Installed RuneScape: Dragonwilds game directories (RuneSchema mods, ~mods, LogicMods, UE4SS Mods)
-  if (includeGameInstall) {
+  if (includeGameInstall && allowMainSources) {
     try {
       const cfg = loadConfig(appDataRoot);
       if (cfg.gameInstallPath && fs.existsSync(cfg.gameInstallPath)) {

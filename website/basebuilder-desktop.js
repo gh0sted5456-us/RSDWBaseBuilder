@@ -545,6 +545,13 @@ export async function initDesktopUi(bridge) {
   let themeMenuEl = null;
   let themePillBtn = null;
   let themePillText = null;
+  let profileMenuEl = null;
+  let profilePillBtn = null;
+  let profilePillLabel = null;
+  let profilePopoverBody = null;
+  let profileImpactReport = null;
+  let profileNotice = "";
+  let profileError = "";
   let cmdPaletteBtn = null;
 
   function syncThemeMenuUi(sub, fam) {
@@ -659,6 +666,23 @@ export async function initDesktopUi(bridge) {
       openManager("offline");
     });
     actionsBar.prepend(themeMenuEl);
+
+    // Compact Workspace Profile / Testing Sandbox Switcher Pill
+    profileMenuEl = document.createElement("details");
+    profileMenuEl.id = "desktop-profile-menu";
+    profileMenuEl.className = "desktop-theme-menu desktop-profile-menu";
+    profileMenuEl.innerHTML = `
+      <summary id="desktop-profile-pill" class="desktop-theme-pill desktop-profile-pill" title="Switch Workspace Profile or Kit Testing Sandbox (keeps test kits & projects separate from Main)">
+        <span class="desktop-profile-pill__dot"></span>
+        <span id="desktop-profile-pill-label">Main</span>
+        <span class="desktop-theme-pill__caret" aria-hidden="true">&#9662;</span>
+      </summary>
+      <div id="desktop-profile-popover" class="desktop-theme-popover desktop-profile-popover" role="menu"></div>
+    `;
+    profilePillBtn = profileMenuEl.querySelector("#desktop-profile-pill");
+    profilePillLabel = profileMenuEl.querySelector("#desktop-profile-pill-label");
+    profilePopoverBody = profileMenuEl.querySelector("#desktop-profile-popover");
+    actionsBar.prepend(profileMenuEl);
 
     // Compact Ctrl+K Quick-Jump Command Palette trigger
     cmdPaletteBtn = document.createElement("button");
@@ -821,7 +845,7 @@ export async function initDesktopUi(bridge) {
 
     // Close open toolbar/home/titlebar dropdown menus cleanly on outside click
     document.addEventListener("click", (e) => {
-      for (const det of document.querySelectorAll("details.project-menu[open], details.rsdw-home-more[open], details.desktop-theme-menu[open]")) {
+      for (const det of document.querySelectorAll("details.project-menu[open], details.rsdw-home-more[open], details.desktop-theme-menu[open], details.desktop-profile-menu[open]")) {
         if (!det.contains(e.target)) det.open = false;
       }
     });
@@ -1530,7 +1554,107 @@ export async function initDesktopUi(bridge) {
         updateBtn.hidden = true;
       }
     }
+    syncProfileMenuUi();
     syncNavHighlight();
+  }
+
+  async function switchWorkspaceProfileUi(profileId) {
+    if (!api.profiles?.switch) return;
+    try {
+      const res = await api.profiles.switch(profileId);
+      profileImpactReport = null;
+      await refreshState({ reloadCatalog: true, force: true });
+      await homeHub?.refresh?.();
+      const ap = res?.activeProfile || appInfo?.activeProfile;
+      bridge.showNotice?.(
+        ap?.isSandbox
+          ? `Switched to Testing Sandbox "${ap.name}" (Main projects & kits are isolated)`
+          : "Switched back to Main Workspace"
+      );
+      if (profileMenuEl) profileMenuEl.open = false;
+    } catch (err) {
+      bridge.showNotice?.(`Could not switch profile: ${err?.message || err}`);
+    }
+  }
+
+  async function quickCreateSandboxUi({ name = "", inheritMainKits = true } = {}) {
+    if (!api.profiles?.create) return;
+    const profName = String(name || "").trim() || `Kit Sandbox ${(appInfo?.workspaceProfiles?.length || 1)}`;
+    try {
+      const res = await api.profiles.create({
+        name: profName,
+        kind: "sandbox",
+        inheritMainKits: Boolean(inheritMainKits),
+        activate: true,
+      });
+      profileImpactReport = null;
+      await refreshState({ reloadCatalog: true, force: true });
+      await homeHub?.refresh?.();
+      bridge.showNotice?.(`Created & switched to Testing Sandbox "${res?.profile?.name || profName}"`);
+      if (profileMenuEl) profileMenuEl.open = false;
+    } catch (err) {
+      bridge.showNotice?.(`Could not create sandbox: ${err?.message || err}`);
+    }
+  }
+
+  function syncProfileMenuUi() {
+    const activeProf = appInfo?.activeProfile || { id: "main", name: "Main Workspace", isSandbox: false, inheritMainKits: false };
+    const profiles = Array.isArray(appInfo?.workspaceProfiles) && appInfo.workspaceProfiles.length
+      ? appInfo.workspaceProfiles
+      : [activeProf];
+    const isSandbox = Boolean(activeProf.isSandbox || (activeProf.id && activeProf.id !== "main"));
+    document.documentElement.classList.toggle("is-sandbox-profile", isSandbox);
+    if (profilePillBtn) {
+      profilePillBtn.classList.toggle("is-sandbox", isSandbox);
+    }
+    if (profilePillLabel) {
+      profilePillLabel.textContent = isSandbox ? `Sandbox · ${activeProf.name}` : "Main";
+    }
+    if (!profilePopoverBody) return;
+    const rowsHtml = profiles
+      .map((p) => {
+        const act = p.id === activeProf.id;
+        return `
+          <button type="button" class="desktop-profile-popover__item ${act ? "is-active" : ""}" data-quick-profile="${escapeHtml(p.id)}">
+            <span class="desktop-profile-popover__dot ${p.isSandbox ? "is-sandbox" : ""}"></span>
+            <span class="desktop-profile-popover__name">${escapeHtml(p.name)}</span>
+            <span class="desktop-profile-popover__meta">${Number(p.kitCount || 0)}k · ${Number(p.projectCount || 0)}p</span>
+          </button>`;
+      })
+      .join("");
+    profilePopoverBody.innerHTML = `
+      <div class="desktop-menu-section">Workspace Profiles</div>
+      <div class="desktop-profile-popover__list">${rowsHtml}</div>
+      <div class="desktop-menu-divider"></div>
+      <button type="button" id="desktop-quick-new-sandbox" class="desktop-theme-popover__link">+ New Testing Sandbox</button>
+      ${
+        isSandbox
+          ? `<button type="button" id="desktop-quick-impact" class="desktop-theme-popover__link">View Kit Impact Report…</button>
+             <button type="button" id="desktop-quick-return-main" class="desktop-theme-popover__link">Return to Main Workspace</button>`
+          : ""
+      }
+      <button type="button" id="desktop-quick-manage-profiles" class="desktop-theme-popover__link">Manage Profiles &amp; Sandboxes…</button>
+    `;
+    for (const btn of profilePopoverBody.querySelectorAll("[data-quick-profile]")) {
+      btn.addEventListener("click", () => switchWorkspaceProfileUi(btn.dataset.quickProfile));
+    }
+    profilePopoverBody.querySelector("#desktop-quick-new-sandbox")?.addEventListener("click", () => {
+      quickCreateSandboxUi({ inheritMainKits: true });
+    });
+    profilePopoverBody.querySelector("#desktop-quick-impact")?.addEventListener("click", async () => {
+      if (profileMenuEl) profileMenuEl.open = false;
+      settingsSubTab = "profiles";
+      profileImpactReport = await api.profiles?.getImpact?.(activeProf.id).catch(() => null);
+      openManager("offline");
+    });
+    profilePopoverBody.querySelector("#desktop-quick-return-main")?.addEventListener("click", () => {
+      switchWorkspaceProfileUi("main");
+    });
+    profilePopoverBody.querySelector("#desktop-quick-manage-profiles")?.addEventListener("click", () => {
+      if (profileMenuEl) profileMenuEl.open = false;
+      settingsSubTab = "profiles";
+      openManager("offline");
+    });
   }
 
   let builderModsInfo = null;
@@ -1837,6 +1961,7 @@ export async function initDesktopUi(bridge) {
       { title: "Submit Build / Prefab to RSDWBuilds.com", group: "Share", keys: "submit share rsdwbuilds", run: () => openManager("submitBuild") },
       { title: "Toggle Script Console / MCP", group: "Tools", keys: "console script mcp terminal", run: () => { closeManager(); homeHub?.closeHome(); consoleCtrl?.toggle(); } },
       { title: "Settings: Setup, Directories & Storage", group: "Settings", keys: "settings directories gamepass steam storage offline", run: () => { settingsSubTab = "setup"; openManager("offline"); } },
+      { title: "Workspace Profiles & Kit Testing Sandboxes", group: "Settings", keys: "profile sandbox testing buildkit isolated agent impact collision", run: () => { settingsSubTab = "profiles"; openManager("offline"); } },
       { title: "Settings: Themes & Appearance", group: "Settings", keys: "themes glass dark light architect paper", run: () => { settingsSubTab = "appearance"; openManager("offline"); } },
       { title: "Settings: RAM & Renderer Performance", group: "Settings", keys: "performance ram gpu fps vulkan d3d11", run: () => { settingsSubTab = "performance"; openManager("offline"); } },
       { title: "Settings: Builder Profile & Discord RPC", group: "Settings", keys: "profile discord author nexus", run: () => openManager("profile") },
@@ -2085,6 +2210,7 @@ export async function initDesktopUi(bridge) {
     } else if (["offline", "profile", "about"].includes(activeTab)) {
       tabs = [
         { id: "offline:setup", label: "Setup & Storage", active: activeTab === "offline" && (settingsSubTab === "setup" || settingsSubTab === "integrations") },
+        { id: "offline:profiles", label: "Sandboxes", active: activeTab === "offline" && settingsSubTab === "profiles" },
         { id: "offline:appearance", label: "Themes", active: activeTab === "offline" && settingsSubTab === "appearance" },
         { id: "offline:performance", label: "Performance", active: activeTab === "offline" && settingsSubTab === "performance" },
         { id: "profile", label: "Profile", active: activeTab === "profile" },
@@ -2397,6 +2523,13 @@ export async function initDesktopUi(bridge) {
              <span>${cf.projectId ? `#${cf.projectId}` : cf.slug || "CurseForge"} &#8599;</span>
            </button>`
         : "";
+      const isInheritedMain = Boolean(kit.read_only_inherited || kit.profile_scope === "main_inherited");
+      const isSandboxKit = kit.profile_scope === "sandbox";
+      const scopeBadgeHtml = isInheritedMain
+        ? `<span class="rsdw-source-tag rsdw-source-tag--base" title="Inherited read-only from Main Workspace for compatibility testing">Main (RO)</span>`
+        : isSandboxKit
+          ? `<span class="rsdw-source-tag rsdw-source-tag--paks" title="${kit.overrides_main_kit ? "Sandbox test kit overriding Main kit of same ID" : "Isolated inside active Testing Sandbox"}">${kit.overrides_main_kit ? "Overrides Main" : "Sandbox"}</span>`
+          : "";
       const dropInBadgeHtml = isDropIn
         ? `<span class="rsdw-source-tag rsdw-source-tag--runeschema" title="Loaded directly from ${escapeHtml(kit.zip_path || "")}">Drop-In</span>`
         : "";
@@ -2413,12 +2546,17 @@ export async function initDesktopUi(bridge) {
               <div class="rsdw-kit-placard__art-top">
                 <div class="rsdw-btn-row" style="gap:4px;">
                   <span class="rsdw-kit-placard__pill">v${escapeHtml(kit.version || "1.0.0")}</span>
+                  ${scopeBadgeHtml}
                   ${dropInBadgeHtml}
                 </div>
-                <label class="rsdw-kit-placard__toggle" title="Enable or disable this kit in Builder">
-                  <input type="checkbox" data-kit-toggle="${escapeHtml(kit.kit_id)}" ${kit.enabled ? "checked" : ""} />
-                  <span>${kit.enabled ? "On" : "Off"}</span>
-                </label>
+                ${
+                  isInheritedMain
+                    ? `<span class="rsdw-kit-placard__pill">Read-Only</span>`
+                    : `<label class="rsdw-kit-placard__toggle" title="Enable or disable this kit in Builder">
+                         <input type="checkbox" data-kit-toggle="${escapeHtml(kit.kit_id)}" ${kit.enabled ? "checked" : ""} />
+                         <span>${kit.enabled ? "On" : "Off"}</span>
+                       </label>`
+                }
               </div>
               <div class="rsdw-kit-placard__art-bot">
                 <span class="rsdw-kit-placard__count">${Number(kit.piece_count || 0).toLocaleString()} pieces</span>
@@ -2434,14 +2572,16 @@ export async function initDesktopUi(bridge) {
                 <button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--primary" data-kit-browse="${escapeHtml(kit.kit_name)}">Catalog</button>
                 <button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-highlight="${escapeHtml(kit.kit_id)}" title="Highlight this kit's pieces in 3D">3D</button>
                 ${
-                  isDropIn
-                    ? `<button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-reveal="${escapeHtml(kit.zip_path || "")}">ZIP</button>`
-                    : `<button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--emerald" data-kit-sync="${escapeHtml(kit.kit_id)}" title="Sync from game PakTrio">Sync</button>
-                       <button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-update="${escapeHtml(kit.kit_id)}">Update</button>
-                       <button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-export="${escapeHtml(kit.kit_id)}" title="Export .rsdwbuilder.zip">Export</button>`
+                  isInheritedMain
+                    ? ""
+                    : isDropIn
+                      ? `<button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-reveal="${escapeHtml(kit.zip_path || "")}">ZIP</button>`
+                      : `${isSandboxKit ? `<button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--success" data-kit-promote="${escapeHtml(kit.kit_id)}" title="Promote this validated sandbox kit to Main Workspace">Promote</button>` : `<button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--emerald" data-kit-sync="${escapeHtml(kit.kit_id)}" title="Sync from game PakTrio">Sync</button>`}
+                         <button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-update="${escapeHtml(kit.kit_id)}">Update</button>
+                         <button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-export="${escapeHtml(kit.kit_id)}" title="Export .rsdwbuilder.zip">Export</button>`
                 }
-                <button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-link-nexus="${escapeHtml(kit.kit_id)}" title="Link Nexus Mods / CurseForge">${nx?.url || cf?.url ? "Links" : "Link"}</button>
-                <button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--danger" data-kit-remove="${escapeHtml(kit.kit_id)}" title="Remove kit">&times;</button>
+                ${!isInheritedMain ? `<button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-link-nexus="${escapeHtml(kit.kit_id)}" title="Link Nexus Mods / CurseForge">${nx?.url || cf?.url ? "Links" : "Link"}</button>` : ""}
+                ${!isInheritedMain ? `<button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--danger" data-kit-remove="${escapeHtml(kit.kit_id)}" title="Remove kit">&times;</button>` : ""}
               </div>
             </div>
           </article>
@@ -2772,6 +2912,25 @@ export async function initDesktopUi(bridge) {
     }
     for (const btn of managerBody.querySelectorAll("[data-kit-reveal]")) {
       btn.addEventListener("click", () => api.revealInExplorer?.(btn.dataset.kitReveal));
+    }
+    for (const btn of managerBody.querySelectorAll("[data-kit-promote]")) {
+      btn.addEventListener("click", async () => {
+        const kitId = btn.dataset.kitPromote;
+        const ok = await api.confirmDialog({
+          title: "Promote Kit to Main Workspace",
+          message: `Copy tested kit "${kitId}" from this Testing Sandbox into your Main Workspace installed kits?`,
+          confirmLabel: "Promote to Main",
+          danger: false,
+        });
+        if (!ok) return;
+        try {
+          await api.profiles?.promoteKitToMain?.(kitId);
+          await refreshState({ reloadCatalog: true, force: true });
+          bridge.showNotice?.(`Promoted "${kitId}" to Main Workspace!`);
+        } catch (err) {
+          bridge.showNotice?.(`Promote failed: ${err?.message || err}`);
+        }
+      });
     }
     for (const btn of managerBody.querySelectorAll("[data-kit-open-url]")) {
       btn.addEventListener("click", () => api.openExternalUrl?.(btn.dataset.kitOpenUrl));
@@ -4449,6 +4608,145 @@ export async function initDesktopUi(bridge) {
         ${companionUpdateState.status === "installed" && companionUpdateState.message ? `<div class="rsdw-status-banner rsdw-status-banner--ok">${escapeHtml(companionUpdateState.message)}</div>` : ""}
       </div>`;
 
+    const activeProf = appInfo?.activeProfile || { id: "main", name: "Main Workspace", isSandbox: false, inheritMainKits: false };
+    const allProfiles = Array.isArray(appInfo?.workspaceProfiles) ? appInfo.workspaceProfiles : [activeProf];
+    const profilesCardHtml = `
+      <div class="rsdw-card">
+        <div class="rsdw-card__row" style="gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+          <div>
+            <h3>Workspace Profiles &amp; Kit Testing Sandboxes</h3>
+            <div class="rsdw-muted">Keep experimental building kits, test projects, and AI-agent tests completely separate from your Main workspace. Shared vanilla models &amp; mappings are reused with zero duplication.</div>
+          </div>
+          <span class="rsdw-source-tag ${activeProf.isSandbox ? "rsdw-source-tag--paks" : "rsdw-source-tag--runeschema"}">
+            Active: ${escapeHtml(activeProf.name)}
+          </span>
+        </div>
+        ${profileNotice ? `<div class="rsdw-status-banner rsdw-status-banner--ok" style="margin-bottom:8px;">${escapeHtml(profileNotice)}</div>` : ""}
+        ${profileError ? `<div class="rsdw-status-banner rsdw-status-banner--error" style="margin-bottom:8px;">${escapeHtml(profileError)}</div>` : ""}
+
+        <div class="rsdw-form-grid" style="margin-bottom:10px;">
+          <label class="rsdw-field">
+            <span>New Testing Profile Name</span>
+            <input id="prof-new-name" type="text" maxlength="64" placeholder="e.g. Castle Kit v2 Test" />
+          </label>
+          <label class="rsdw-field">
+            <span>Isolation Mode</span>
+            <select id="prof-new-inherit">
+              <option value="1" selected>Test Alongside Main Kits (Read-Only Main Overlay + Collision Report)</option>
+              <option value="0">Clean Isolated Sandbox (Vanilla + Only This Profile's Kits)</option>
+            </select>
+          </label>
+        </div>
+        <div class="rsdw-btn-row" style="margin-bottom:12px;">
+          <button type="button" id="prof-create-btn" class="rsdw-btn rsdw-btn--primary">+ Create &amp; Switch to Testing Profile</button>
+          ${activeProf.isSandbox ? `<button type="button" id="prof-run-impact-active" class="rsdw-btn rsdw-btn--info">Run Impact Report (${escapeHtml(activeProf.name)})</button>` : ""}
+        </div>
+
+        <div class="rsdw-checklist">
+          ${allProfiles
+            .map((p) => {
+              const isAct = p.id === activeProf.id;
+              return `
+                <div class="rsdw-check-row ${isAct ? "is-done" : ""}" style="flex-wrap:wrap;gap:8px;">
+                  <div class="rsdw-check-copy">
+                    <div class="rsdw-btn-row" style="gap:6px;">
+                      <strong>${escapeHtml(p.name)}</strong>
+                      <span class="rsdw-source-tag ${p.isSandbox ? "rsdw-source-tag--paks" : "rsdw-source-tag--runeschema"}">${p.isSandbox ? (p.kind === "agent" ? "AI Sandbox" : "Testing Sandbox") : "Main"}</span>
+                      ${isAct ? `<span class="rsdw-source-tag rsdw-source-tag--ue4ss">Active</span>` : ""}
+                    </div>
+                    <div class="rsdw-muted" style="font-size:0.74rem;margin-top:2px;">
+                      ${Number(p.kitCount || 0)} kit(s) &bull; ${Number(p.projectCount || 0)} project(s) &bull; ${Number(p.presetCount || 0)} preset(s)
+                      ${p.isSandbox ? ` &bull; ${p.inheritMainKits ? "Main kits overlaid read-only" : "100% isolated from Main kits"}` : ""}
+                    </div>
+                  </div>
+                  <div class="rsdw-btn-row" style="gap:6px;">
+                    ${
+                      p.isSandbox
+                        ? `<label class="mod-filter-toggle" style="font-size:0.73rem;" title="Include Main installed kits read-only so you can check compatibility &amp; overrides">
+                             <input type="checkbox" data-prof-inherit="${escapeHtml(p.id)}" ${p.inheritMainKits ? "checked" : ""} />
+                             <span>Main Kits</span>
+                           </label>`
+                        : ""
+                    }
+                    ${!isAct ? `<button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--primary" data-prof-switch="${escapeHtml(p.id)}">Switch</button>` : ""}
+                    ${p.isSandbox ? `<button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--info" data-prof-impact="${escapeHtml(p.id)}">Impact</button>` : ""}
+                    <button type="button" class="rsdw-btn rsdw-btn--sm" data-prof-folder="${escapeHtml(p.id)}">Folder</button>
+                    ${p.isSandbox ? `<button type="button" class="rsdw-btn rsdw-btn--sm" data-prof-reset="${escapeHtml(p.id)}">Reset</button>` : ""}
+                    ${p.isSandbox ? `<button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--danger" data-prof-delete="${escapeHtml(p.id)}">&times;</button>` : ""}
+                  </div>
+                </div>`;
+            })
+            .join("")}
+        </div>
+      </div>
+
+      ${
+        profileImpactReport
+          ? `<div class="rsdw-card">
+               <div class="rsdw-card__row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                 <div>
+                   <h3>Kit Impact &amp; Compatibility Report — ${escapeHtml(profileImpactReport.profile?.name || "")}</h3>
+                   <div class="rsdw-muted">Compares kits in this Testing Profile against your Main Workspace installed kits without modifying Main.</div>
+                 </div>
+                 <span class="rsdw-source-tag ${
+                   profileImpactReport.summary?.status === "conflict"
+                     ? "rsdw-source-tag--danger"
+                     : profileImpactReport.summary?.status === "override"
+                       ? "rsdw-source-tag--paks"
+                       : "rsdw-source-tag--runeschema"
+                 }">${String(profileImpactReport.summary?.status || "clean").toUpperCase()}</span>
+               </div>
+               <div class="rsdw-health-grid" style="margin-bottom:10px;">
+                 <div class="rsdw-health-tile"><span class="rsdw-health-tile__label">Test Kits</span><strong class="rsdw-health-tile__value">${profileImpactReport.summary?.sandboxKitCount || 0}</strong></div>
+                 <div class="rsdw-health-tile"><span class="rsdw-health-tile__label">New Pieces</span><strong class="rsdw-health-tile__value">+${profileImpactReport.summary?.addedPieces || 0}</strong></div>
+                 <div class="rsdw-health-tile"><span class="rsdw-health-tile__label">Overrides</span><strong class="rsdw-health-tile__value">${profileImpactReport.summary?.overriddenTargetIds || 0}</strong></div>
+                 <div class="rsdw-health-tile"><span class="rsdw-health-tile__label">Collisions</span><strong class="rsdw-health-tile__value">${(profileImpactReport.summary?.pieceDataCollisions || 0) + (profileImpactReport.summary?.classCollisions || 0)}</strong></div>
+                 <div class="rsdw-health-tile"><span class="rsdw-health-tile__label">Missing Snaps</span><strong class="rsdw-health-tile__value">${profileImpactReport.summary?.missingSnapCount || 0}</strong></div>
+               </div>
+               ${
+                 (profileImpactReport.kits || []).length
+                   ? `<div class="rsdw-checklist" style="margin-bottom:10px;">
+                        ${profileImpactReport.kits
+                          .map(
+                            (k) => `<div class="rsdw-check-row is-done">
+                              <div class="rsdw-check-copy">
+                                <strong>${escapeHtml(k.kit_name)} <span class="rsdw-muted">v${escapeHtml(k.version)}</span></strong>
+                                <div class="rsdw-muted" style="font-size:0.74rem;">${k.piece_count} pcs &bull; +${k.addedCount} new &bull; ${k.collisionCount} overlap(s)${k.replacesMainKit ? ` &bull; updates Main v${escapeHtml(k.previousMainVersion)}` : ""}</div>
+                              </div>
+                              <button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--success" data-impact-promote="${escapeHtml(k.kit_id)}" data-impact-prof="${escapeHtml(profileImpactReport.profile?.id || "")}">Promote to Main</button>
+                            </div>`
+                          )
+                          .join("")}
+                      </div>`
+                   : `<div class="rsdw-muted" style="font-size:0.78rem;margin-bottom:8px;">No test kits imported into this sandbox yet. Switch to this profile and import a kit to test its impact!</div>`
+               }
+               ${
+                 (profileImpactReport.collisions || []).length
+                   ? `<div class="rsdw-diff-list">
+                        ${profileImpactReport.collisions
+                          .map(
+                            (c) => `<div class="rsdw-diff-item ${c.severity === "conflict" ? "rsdw-diff-item--rem" : "rsdw-diff-item--mod"}">
+                              <span><strong>${escapeHtml(c.kind)}</strong>: ${escapeHtml(c.sandboxKitName)} / ${escapeHtml(c.sandboxPiece)} &harr; Main ${escapeHtml(c.mainKitName)} / ${escapeHtml(c.mainPiece)}</span>
+                              <span class="rsdw-mono">${escapeHtml(c.value || "")}</span>
+                            </div>`
+                          )
+                          .join("")}
+                      </div>`
+                   : `<div class="rsdw-status-banner rsdw-status-banner--ok">Zero collisions with Main installed kits.</div>`
+               }
+             </div>`
+          : ""
+      }
+
+      <div class="rsdw-card">
+        <h3>AI Agent &amp; MCP Automation</h3>
+        <div class="rsdw-muted" style="font-size:0.78rem;line-height:1.5;">
+          Connected AI agents (Antigravity, Claude, Cursor, Codex) can isolate kit testing automatically via MCP tools:
+          <code>rsdw_list_profiles</code>, <code>rsdw_switch_profile</code>, <code>rsdw_profile_impact_report</code>, <code>rsdw_reset_profile</code>, and <code>rsdw_promote_kit_to_main</code>.
+          You can also launch directly into a profile with environment variable <code>RSDW_PROFILE=&lt;profile-id&gt;</code>.
+        </div>
+      </div>`;
+
     managerBody.innerHTML =
       settingsSubTab === "performance"
         ? performanceCardHtml
@@ -4456,7 +4754,106 @@ export async function initDesktopUi(bridge) {
           ? appearanceCardHtml
           : settingsSubTab === "updates"
             ? updatesCardHtml
-            : `${setupCardHtml}${integrationsCardHtml}`;
+            : settingsSubTab === "profiles"
+              ? profilesCardHtml
+              : `${setupCardHtml}${integrationsCardHtml}`;
+
+    managerBody.querySelector("#prof-create-btn")?.addEventListener("click", async () => {
+      profileNotice = "";
+      profileError = "";
+      const name = managerBody.querySelector("#prof-new-name")?.value || "";
+      const inheritMainKits = managerBody.querySelector("#prof-new-inherit")?.value !== "0";
+      try {
+        await quickCreateSandboxUi({ name, inheritMainKits });
+        profileNotice = `Created & switched to testing profile "${name || "Kit Sandbox"}".`;
+        renderOfflineTab();
+      } catch (err) {
+        profileError = err?.message || String(err);
+        renderOfflineTab();
+      }
+    });
+    managerBody.querySelector("#prof-run-impact-active")?.addEventListener("click", async () => {
+      profileImpactReport = await api.profiles?.getImpact?.(activeProf.id).catch(() => null);
+      renderOfflineTab();
+    });
+    for (const btn of managerBody.querySelectorAll("[data-prof-switch]")) {
+      btn.addEventListener("click", async () => {
+        profileNotice = "";
+        profileError = "";
+        await switchWorkspaceProfileUi(btn.dataset.profSwitch);
+        renderOfflineTab();
+      });
+    }
+    for (const cb of managerBody.querySelectorAll("[data-prof-inherit]")) {
+      cb.addEventListener("change", async () => {
+        await api.profiles?.update?.(cb.dataset.profInherit, { inheritMainKits: cb.checked });
+        await refreshState({ reloadCatalog: true, force: true });
+        renderOfflineTab();
+      });
+    }
+    for (const btn of managerBody.querySelectorAll("[data-prof-impact]")) {
+      btn.addEventListener("click", async () => {
+        profileImpactReport = await api.profiles?.getImpact?.(btn.dataset.profImpact).catch(() => null);
+        renderOfflineTab();
+      });
+    }
+    for (const btn of managerBody.querySelectorAll("[data-prof-folder]")) {
+      btn.addEventListener("click", () => api.profiles?.openFolder?.(btn.dataset.profFolder));
+    }
+    for (const btn of managerBody.querySelectorAll("[data-prof-reset]")) {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.profReset;
+        const ok = await api.confirmDialog({
+          title: "Reset Testing Sandbox",
+          message: `Wipe all test kits, test projects, and test presets inside sandbox "${id}"? Your Main Workspace will NOT be touched.`,
+          confirmLabel: "Reset Sandbox",
+          danger: true,
+        });
+        if (!ok) return;
+        await api.profiles?.reset?.(id);
+        profileImpactReport = null;
+        profileNotice = `Reset sandbox "${id}" cleanly.`;
+        await refreshState({ reloadCatalog: true, force: true });
+        await homeHub?.refresh?.();
+        renderOfflineTab();
+      });
+    }
+    for (const btn of managerBody.querySelectorAll("[data-prof-delete]")) {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.profDelete;
+        const ok = await api.confirmDialog({
+          title: "Delete Testing Profile",
+          message: `Permanently delete testing profile "${id}" and all of its isolated test files? Your Main Workspace will NOT be touched.`,
+          confirmLabel: "Delete Profile",
+          danger: true,
+        });
+        if (!ok) return;
+        await api.profiles?.delete?.(id);
+        profileImpactReport = null;
+        profileNotice = `Deleted testing profile "${id}".`;
+        await refreshState({ reloadCatalog: true, force: true });
+        await homeHub?.refresh?.();
+        renderOfflineTab();
+      });
+    }
+    for (const btn of managerBody.querySelectorAll("[data-impact-promote]")) {
+      btn.addEventListener("click", async () => {
+        const kitId = btn.dataset.impactPromote;
+        const fromId = btn.dataset.impactProf || "";
+        const ok = await api.confirmDialog({
+          title: "Promote Kit to Main Workspace",
+          message: `Promote validated kit "${kitId}" into your Main Workspace installed kits?`,
+          confirmLabel: "Promote to Main",
+          danger: false,
+        });
+        if (!ok) return;
+        await api.profiles?.promoteKitToMain?.(kitId, fromId);
+        profileImpactReport = await api.profiles?.getImpact?.(fromId).catch(() => null);
+        profileNotice = `Promoted "${kitId}" into Main Workspace!`;
+        await refreshState({ reloadCatalog: true, force: true });
+        renderOfflineTab();
+      });
+    }
 
     for (const btn of managerBody.querySelectorAll("[data-select-theme-family]")) {
       btn.addEventListener("click", () => {
