@@ -117,6 +117,7 @@ function createOfflineServer({
   onBridgeRpc = null,
   onCompanionSyncPaks = null,
   onCompanionLibraryChanged = null,
+  onCoopRemoteAsset = null,
   appVersion = "1.0.0",
   bridgeUrl = undefined,
 }) {
@@ -603,6 +604,18 @@ function createOfflineServer({
           "Cache-Control": "public, max-age=60, must-revalidate",
         });
         res.end(buf);
+        return;
+      }
+
+      // Stream host's extracted modded kit assets for Co-Op guests: /coop-remote/<kitId>/<relPath>
+      if (pathname.startsWith("/coop-remote/")) {
+        if (typeof onCoopRemoteAsset === "function") {
+          const rel = pathname.slice("/coop-remote/".length);
+          await onCoopRemoteAsset(rel, res);
+          return;
+        }
+        res.writeHead(404);
+        res.end("Co-Op asset proxy inactive");
         return;
       }
 

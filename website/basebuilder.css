@@ -1885,3 +1885,147 @@ button:focus-visible {
   .world-editor .inspector { grid-column: 1; grid-row: 3; }
   .world-editor .world-location-menu .project-menu-actions { left: auto; right: 0; }
 }
+
+
+/* ============================================================================
+ * LAN & Public-IP Co-Op In-Viewport HUD & Roster Styling
+ * ========================================================================== */
+.rsdw-coop-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 6px currentColor;
+}
+
+.rsdw-coop-hud {
+  position: fixed;
+  top: 94px;
+  right: 332px;
+  z-index: 48;
+  width: 320px;
+  max-width: calc(100vw - 40px);
+  border-radius: 10px;
+  background: rgba(16, 20, 29, 0.9);
+  border: 1px solid rgba(52, 211, 153, 0.4);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(12px);
+  color: #eef2f8;
+  font-size: 12px;
+  overflow: hidden;
+}
+
+.rsdw-coop-hud__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.rsdw-coop-hud__live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rsdw-coop-hud__live i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.9);
+  flex-shrink: 0;
+}
+
+.rsdw-coop-hud__actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.rsdw-coop-hud__drawer {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rsdw-coop-hud__peers {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 115px;
+  overflow-y: auto;
+}
+
+.rsdw-coop-peer-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.rsdw-coop-peer-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.rsdw-coop-hud__chat {
+  max-height: 135px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rsdw-coop-chat-line {
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.rsdw-coop-chat-line.is-sys {
+  color: #94a3b8;
+  font-style: italic;
+  font-size: 11px;
+}
+
+.rsdw-coop-hud__form {
+  display: flex;
+  gap: 6px;
+}
+
+.rsdw-coop-hud__form input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(0, 0, 0, 0.35);
+  color: #f8fafc;
+  font-size: 12px;
+}
+
+.rsdw-btn--xs {
+  padding: 2px 7px;
+  font-size: 11px;
+  border-radius: 5px;
+}

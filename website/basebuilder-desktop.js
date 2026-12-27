@@ -9,6 +9,7 @@ import { initHomeHub } from "./basebuilder-home.js";
 import { initWorldSaveUi } from "./basebuilder-world-save-ui.js";
 import { initArchitectTools } from "./basebuilder-architect.js";
 import { initPropBuilder } from "./basebuilder-prop-builder.js";
+import { initCoopUi } from "./basebuilder-coop.js";
 
 function formatBytes(bytes) {
   const n = Number(bytes || 0);
@@ -70,7 +71,12 @@ const TAB_META = {
   live: {
     eyebrow: "Live Game",
     title: "Live Game & Companion",
-    subtitle: "Push builds, capture bases, edit .sav files, and manage the Companion mod.",
+    subtitle: "Push builds, capture bases, purge areas, edit .sav files, and manage the Companion mod.",
+  },
+  coop: {
+    eyebrow: "Multiplayer Studio",
+    title: "Co-Op Collaborative Building",
+    subtitle: "Host or join live LAN & Public-IP build sessions with real-time 3D sync, cursors, chat, and modded kit streaming.",
   },
   about: {
     eyebrow: "About",
@@ -130,8 +136,10 @@ export async function initDesktopUi(bridge) {
   let detectedInstalls = [];
   let selectedInstallIndex = 0;
   let activeTab = "kits";
+  let liveSubTab = "push"; // push | purge | saves | bridge
+  let exportSubTab = "game"; // game | 3d | runeschema
   let aboutViewMode = "split"; // split | fork | main
-  let settingsSubTab = "setup"; // setup | appearance | integrations | updates
+  let settingsSubTab = "setup"; // setup | performance | appearance | updates
   let nexusBuildingsState = {
     loading: false,
     sort: "endorsements",
@@ -287,6 +295,26 @@ export async function initDesktopUi(bridge) {
   }
 
   const consoleCtrl = initBuilderConsole(bridge);
+  const coopCtrl = initCoopUi({
+    api,
+    bridge,
+    getProfile: () => appInfo?.config?.profile || {},
+    onStatusChange: (st) => {
+      const dot = document.getElementById("desktop-coop-dot");
+      if (dot) dot.classList.toggle("is-online", Boolean(st?.connected));
+      if (coopPillBtn && coopPillText) {
+        coopPillBtn.classList.toggle("is-ok", Boolean(st?.connected));
+        coopPillBtn.classList.toggle("is-muted", !st?.connected);
+        coopPillText.textContent = st?.connected ? `Co-Op · ${st.playerCount || 1}` : "Co-Op";
+      }
+    },
+    onOpenBuilder: () => {
+      closeManager();
+      homeHub?.closeHome?.();
+      propBuilder?.close?.();
+      activateWorkspaceView("builder");
+    },
+  });
 
   // Slim 44px Titlebar breadcrumb & rail toggle
   const headerEl = document.querySelector(".rsdw-header");
@@ -313,7 +341,7 @@ export async function initDesktopUi(bridge) {
     brandLink.insertAdjacentElement("afterend", navBreadcrumb);
   }
 
-  // Clean Collapsible Left Navigation Rail (replaces crowded top nav strip)
+  // Streamlined Collapsible Left Navigation Rail (6 clean primary workspaces + Settings)
   const desktopNav = document.createElement("aside");
   desktopNav.id = "desktop-left-rail";
   desktopNav.className = "desktop-left-rail";
@@ -321,62 +349,42 @@ export async function initDesktopUi(bridge) {
   desktopNav.innerHTML = `
     <nav class="desktop-rail__group">
       <div class="desktop-rail__section">Workspace</div>
-      <button id="desktop-nav-home" type="button" class="desktop-rail__btn is-active" data-nav="home" title="Projects & Building Kits Hub">
+      <button id="desktop-nav-home" type="button" class="desktop-rail__btn is-active" data-nav="home" title="Projects, Presets &amp; Community Builds">
         <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1.5 1.5 0 0 1-1.5 1.5H15v-6h-6v6H4.5A1.5 1.5 0 0 1 3 20z"/></svg>
         <span class="desktop-rail__label">Projects</span>
       </button>
-      <button id="desktop-nav-builder" type="button" class="desktop-rail__btn" data-nav="builder" title="3D Kit Builder — Create & Edit Buildings">
+      <button id="desktop-nav-builder" type="button" class="desktop-rail__btn" data-nav="builder" title="3D Kit Builder (plus Prop Builder inside More / Tools)">
         <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 3.5 7v10L12 21.5l8.5-4.5V7L12 2.5z"/><path d="M12 12 3.5 7M12 12l8.5-5M12 12v9.5"/></svg>
         <span class="desktop-rail__label">Builder</span>
       </button>
-      <button id="desktop-nav-prop-builder" type="button" class="desktop-rail__btn" data-nav="prop-builder" title="Prop Builder — Import 3D Meshes, Scale Compare, PBR Paint, Warp & Export RuneSchema Mods">
-        <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
-        <span class="desktop-rail__label">Prop Builder</span>
-      </button>
-      <button id="desktop-nav-world" type="button" class="desktop-rail__btn" data-nav="world" title="World View — 3D Heightmap Realms & Placement">
+      <button id="desktop-nav-world" type="button" class="desktop-rail__btn" data-nav="world" title="3D World View &amp; World Save (.sav) Editor">
         <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></svg>
-        <span class="desktop-rail__label">World View</span>
-      </button>
-      <button id="desktop-nav-world-edit" type="button" class="desktop-rail__btn" data-nav="world-edit" title="World Edit — Inspect, Export & Remove Buildings in .sav World Saves">
-        <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-        <span class="desktop-rail__label">World Edit</span>
+        <span class="desktop-rail__label">World</span>
       </button>
       <div class="desktop-rail__divider"></div>
-      <div class="desktop-rail__section">Studio</div>
-      <button id="desktop-mod-kits-btn" type="button" class="desktop-rail__btn" data-nav="kits" title="Mods Studio — Installed Kits, Game & Paks, Nexus Building Mods">
+      <div class="desktop-rail__section">Connect</div>
+      <button id="desktop-mod-kits-btn" type="button" class="desktop-rail__btn" data-nav="kits" title="Mods Studio — Installed Kits, Game &amp; Paks, Nexus Mods, Import">
         <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1.8"/><rect x="13" y="3" width="8" height="8" rx="1.8"/><rect x="3" y="13" width="8" height="8" rx="1.8"/><path d="M17 13v8M13 17h8"/></svg>
-        <span class="desktop-rail__label">Mods Studio</span>
+        <span class="desktop-rail__label">Mods</span>
         <span id="desktop-mod-kits-count" class="desktop-badge">0</span>
       </button>
-      <button id="desktop-nav-live" type="button" class="desktop-rail__btn" data-nav="live" title="Live Game Bridge — Push, Capture & Live Sync">
+      <button id="desktop-nav-coop" type="button" class="desktop-rail__btn" data-nav="coop" title="LAN &amp; Public-IP Co-Op — Build projects together in real time">
+        <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 19.5a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9.5" r="2.5"/><path d="M16.5 14.5a5 5 0 0 1 5 5"/></svg>
+        <span class="desktop-rail__label">Co-Op</span>
+        <span id="desktop-coop-dot" class="desktop-status-dot"></span>
+      </button>
+      <button id="desktop-nav-live" type="button" class="desktop-rail__btn" data-nav="live" title="Live Game Bridge — Push, Capture, Purge &amp; Companion Mod">
         <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 10-12h-7l0-8z"/></svg>
         <span class="desktop-rail__label">Live Game</span>
         <span id="desktop-live-dot" class="desktop-status-dot desktop-status-dot--live"></span>
       </button>
-      <button id="desktop-nav-submit-build" type="button" class="desktop-rail__btn" data-nav="submitBuild" title="Share, Submit to RSDWBuilds.com & Export 3D / RuneSchema">
-        <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 16v2.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V16"/></svg>
-        <span class="desktop-rail__label">Share &amp; Submit</span>
-      </button>
-      <button id="desktop-nav-console" type="button" class="desktop-rail__btn" data-nav="console" title="Script Console & MCP Bridge">
-        <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>
-        <span class="desktop-rail__label">Console / MCP</span>
-      </button>
     </nav>
     <div class="desktop-rail__spacer"></div>
     <nav class="desktop-rail__group desktop-rail__group--bottom">
-      <button id="desktop-nav-profile" type="button" class="desktop-rail__btn" data-nav="profile" title="Builder Profile & Discord Rich Presence">
-        <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>
-        <span class="desktop-rail__label">Profile</span>
-        <span id="desktop-discord-dot" class="desktop-status-dot"></span>
-      </button>
-      <button id="desktop-offline-btn" type="button" class="desktop-rail__btn" data-nav="offline" title="Settings, Offline Mode & Updates">
+      <button id="desktop-offline-btn" type="button" class="desktop-rail__btn" data-nav="offline" title="Settings, Profile, Themes, Performance, Updates &amp; About">
         <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span id="desktop-offline-label" class="desktop-rail__label">Settings</span>
         <span id="desktop-offline-dot" class="desktop-status-dot"></span>
-      </button>
-      <button id="desktop-nav-about" type="button" class="desktop-rail__btn" data-nav="about" title="About, Attributions & Community Links">
-        <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="11"/><circle cx="12" cy="7.5" r="0.7" fill="currentColor"/></svg>
-        <span class="desktop-rail__label">About</span>
       </button>
       <button id="desktop-rail-collapse" type="button" class="desktop-rail__btn desktop-rail__btn--collapse" title="Collapse or expand navigation">
         <svg class="desktop-rail__icon desktop-rail__chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg>
@@ -412,9 +420,27 @@ export async function initDesktopUi(bridge) {
   let healthPillBtn = null;
   let healthPillDot = null;
   let healthPillText = null;
+  let coopPillBtn = null;
+  let coopPillText = null;
+  let themeMenuEl = null;
   let themePillBtn = null;
   let themePillText = null;
-  let paperPillBtn = null;
+  let cmdPaletteBtn = null;
+
+  function syncThemeMenuUi(sub, fam) {
+    if (themePillText) {
+      const subLbl = THEME_LABELS[sub] || "Glass";
+      themePillText.textContent = fam === "architect" ? `Paper · ${subLbl}` : subLbl;
+    }
+    if (themeMenuEl) {
+      for (const b of themeMenuEl.querySelectorAll("[data-quick-theme]")) {
+        b.classList.toggle("is-active", b.dataset.quickTheme === sub);
+      }
+      const paperChk = themeMenuEl.querySelector("#desktop-quick-paper-toggle");
+      if (paperChk) paperChk.checked = fam === "architect";
+      themePillBtn?.classList.toggle("is-paper", fam === "architect");
+    }
+  }
 
   function applyTheme(nextTheme, { family = null, persist = true } = {}) {
     if (nextTheme === "architect") {
@@ -434,11 +460,7 @@ export async function initDesktopUi(bridge) {
       localStorage.setItem(THEME_STORAGE_KEY, resolvedSub);
       localStorage.setItem(THEME_FAMILY_STORAGE_KEY, resolvedFam);
     } catch {}
-    if (themePillText) themePillText.textContent = THEME_LABELS[resolvedSub] || "Glass";
-    if (paperPillBtn) {
-      paperPillBtn.classList.toggle("is-active", resolvedFam === "architect");
-      paperPillBtn.setAttribute("aria-pressed", String(resolvedFam === "architect"));
-    }
+    syncThemeMenuUi(resolvedSub, resolvedFam);
     bridge.setViewportTheme?.(resolvedSub, resolvedFam);
     architectTools?.syncPaperToggle?.(resolvedFam === "architect");
     propBuilder?.syncTheme?.();
@@ -455,41 +477,78 @@ export async function initDesktopUi(bridge) {
     healthPillBtn.id = "desktop-health-pill";
     healthPillBtn.type = "button";
     healthPillBtn.className = "desktop-health-pill is-muted";
-    healthPillBtn.title = "Live Game & UE4SS Bridge Health — Click for diagnostics and 1-click bridge installer";
-    healthPillBtn.innerHTML = `<span class="desktop-health-pill__dot"></span><span class="desktop-health-pill__label">Checking Bridge...</span>`;
+    healthPillBtn.title = "Live Game & UE4SS Bridge Health — Click for push, purge & diagnostics";
+    healthPillBtn.innerHTML = `<span class="desktop-health-pill__dot"></span><span class="desktop-health-pill__label">Bridge</span>`;
     healthPillDot = healthPillBtn.querySelector(".desktop-health-pill__dot");
     healthPillText = healthPillBtn.querySelector(".desktop-health-pill__label");
     healthPillBtn.addEventListener("click", () => openManager("live"));
     actionsBar.prepend(healthPillBtn);
 
-    themePillBtn = document.createElement("button");
-    themePillBtn.id = "desktop-theme-pill";
-    themePillBtn.type = "button";
-    themePillBtn.className = "desktop-theme-pill";
-    themePillBtn.title = "Switch Sub-Theme Surface (Glass / Dark / Light)";
-    themePillBtn.innerHTML = `<span class="desktop-theme-pill__swatch"></span><span id="desktop-theme-pill-label">${THEME_LABELS[activeTheme] || "Glass"}</span>`;
-    themePillText = themePillBtn.querySelector("#desktop-theme-pill-label");
-    themePillBtn.addEventListener("click", () => {
-      const idx = VALID_THEMES.indexOf(activeTheme);
-      const next = VALID_THEMES[(idx + 1) % VALID_THEMES.length];
-      applyTheme(next);
-      bridge.showNotice?.(`Theme: ${FAMILY_LABELS[activeThemeFamily]} · ${THEME_LABELS[next]}`);
-    });
-    actionsBar.prepend(themePillBtn);
+    coopPillBtn = document.createElement("button");
+    coopPillBtn.id = "desktop-coop-pill";
+    coopPillBtn.type = "button";
+    coopPillBtn.className = "desktop-health-pill is-muted";
+    coopPillBtn.title = "LAN & Public-IP Co-Op Collaborative Building";
+    coopPillBtn.innerHTML = `<span class="desktop-health-pill__dot"></span><span class="desktop-health-pill__label">Co-Op</span>`;
+    coopPillText = coopPillBtn.querySelector(".desktop-health-pill__label");
+    coopPillBtn.addEventListener("click", () => openManager("coop"));
+    actionsBar.prepend(coopPillBtn);
 
-    paperPillBtn = document.createElement("button");
-    paperPillBtn.id = "desktop-paper-pill";
-    paperPillBtn.type = "button";
-    paperPillBtn.className = `desktop-theme-pill desktop-paper-pill${activeThemeFamily === "architect" ? " is-active" : ""}`;
-    paperPillBtn.setAttribute("aria-pressed", String(activeThemeFamily === "architect"));
-    paperPillBtn.title = "Toggle Architect Paper Theme (Construction Paper Drafting & Contoured World Relief)";
-    paperPillBtn.innerHTML = `<span class="desktop-paper-pill__icon">📐</span><span>Architect Paper</span>`;
-    paperPillBtn.addEventListener("click", () => {
-      const nextFam = activeThemeFamily === "architect" ? "standard" : "architect";
+    // Unified compact Theme Popover (replaces separate Architect Paper + Surface pills)
+    themeMenuEl = document.createElement("details");
+    themeMenuEl.id = "desktop-theme-menu";
+    themeMenuEl.className = "desktop-theme-menu";
+    themeMenuEl.innerHTML = `
+      <summary id="desktop-theme-pill" class="desktop-theme-pill" title="Switch Theme Surface or Architect Paper Mode">
+        <span class="desktop-theme-pill__swatch"></span>
+        <span id="desktop-theme-pill-label">${activeThemeFamily === "architect" ? `Paper · ${THEME_LABELS[activeTheme] || "Glass"}` : THEME_LABELS[activeTheme] || "Glass"}</span>
+        <span class="desktop-theme-pill__caret" aria-hidden="true">&#9662;</span>
+      </summary>
+      <div class="desktop-theme-popover" role="menu">
+        <div class="desktop-menu-section">Surface</div>
+        <div class="desktop-theme-popover__row">
+          <button type="button" data-quick-theme="glass" class="${activeTheme === "glass" ? "is-active" : ""}">Glass</button>
+          <button type="button" data-quick-theme="dark" class="${activeTheme === "dark" ? "is-active" : ""}">Dark</button>
+          <button type="button" data-quick-theme="light" class="${activeTheme === "light" ? "is-active" : ""}">Light</button>
+        </div>
+        <label class="desktop-theme-popover__toggle">
+          <input id="desktop-quick-paper-toggle" type="checkbox" ${activeThemeFamily === "architect" ? "checked" : ""} />
+          <span>Architect Paper Mode</span>
+        </label>
+        <div class="desktop-menu-divider"></div>
+        <button type="button" id="desktop-quick-theme-settings" class="desktop-theme-popover__link">Appearance Settings…</button>
+      </div>
+    `;
+    themePillBtn = themeMenuEl.querySelector("#desktop-theme-pill");
+    themePillText = themeMenuEl.querySelector("#desktop-theme-pill-label");
+    for (const btn of themeMenuEl.querySelectorAll("[data-quick-theme]")) {
+      btn.addEventListener("click", () => {
+        const next = btn.dataset.quickTheme;
+        applyTheme(next);
+        bridge.showNotice?.(`Theme: ${FAMILY_LABELS[activeThemeFamily]} · ${THEME_LABELS[next]}`);
+      });
+    }
+    themeMenuEl.querySelector("#desktop-quick-paper-toggle")?.addEventListener("change", (e) => {
+      const nextFam = e.target.checked ? "architect" : "standard";
       applyTheme(activeTheme, { family: nextFam });
       bridge.showNotice?.(`Theme: ${FAMILY_LABELS[nextFam]} · ${THEME_LABELS[activeTheme]}`);
     });
-    actionsBar.prepend(paperPillBtn);
+    themeMenuEl.querySelector("#desktop-quick-theme-settings")?.addEventListener("click", () => {
+      themeMenuEl.open = false;
+      settingsSubTab = "appearance";
+      openManager("offline");
+    });
+    actionsBar.prepend(themeMenuEl);
+
+    // Compact Ctrl+K Quick-Jump Command Palette trigger
+    cmdPaletteBtn = document.createElement("button");
+    cmdPaletteBtn.id = "desktop-cmd-palette-btn";
+    cmdPaletteBtn.type = "button";
+    cmdPaletteBtn.className = "desktop-cmd-btn";
+    cmdPaletteBtn.title = "Quick Jump & Command Palette (Ctrl+K)";
+    cmdPaletteBtn.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6"/><line x1="10.4" y1="10.4" x2="14" y2="14"/></svg><span>Jump</span><kbd>Ctrl+K</kbd>`;
+    cmdPaletteBtn.addEventListener("click", () => openCommandPalette());
+    actionsBar.prepend(cmdPaletteBtn);
 
     updateBtn = document.createElement("button");
     updateBtn.id = "desktop-update-btn";
@@ -640,9 +699,9 @@ export async function initDesktopUi(bridge) {
       leftGroup.insertBefore(projectMenu, importBtn);
     }
 
-    // Close open toolbar/home dropdown menus cleanly on outside click
+    // Close open toolbar/home/titlebar dropdown menus cleanly on outside click
     document.addEventListener("click", (e) => {
-      for (const det of document.querySelectorAll("details.project-menu[open], details.rsdw-home-more[open]")) {
+      for (const det of document.querySelectorAll("details.project-menu[open], details.rsdw-home-more[open], details.desktop-theme-menu[open]")) {
         if (!det.contains(e.target)) det.open = false;
       }
     });
@@ -843,13 +902,27 @@ export async function initDesktopUi(bridge) {
       true
     );
 
-    // Tuck secondary buttons (Import Reference, Set Anchor, Clear Anchor, Clear) into clean "More ▾" menu
+    // Tuck secondary buttons into clean, sectioned "More ▾" menu
     if (toolbarEl && !document.getElementById("toolbar-build-menu")) {
       const moreMenu = document.createElement("details");
       moreMenu.id = "toolbar-build-menu";
       moreMenu.className = "project-menu desktop-more-menu";
       moreMenu.innerHTML = `<summary>More</summary><div class="project-menu-actions"></div>`;
       const menuBody = moreMenu.querySelector(".project-menu-actions");
+
+      const addSectionHeader = (title) => {
+        const hdr = document.createElement("div");
+        hdr.className = "desktop-menu-section";
+        hdr.textContent = title;
+        menuBody.appendChild(hdr);
+      };
+      const addDivider = () => {
+        const div = document.createElement("div");
+        div.className = "desktop-menu-divider";
+        menuBody.appendChild(div);
+      };
+
+      addSectionHeader("Canvas & Anchor");
       for (const id of ["import-reference", "set-anchor", "clear-anchor", "clear-build"]) {
         const el = document.getElementById(id);
         if (el) {
@@ -859,7 +932,43 @@ export async function initDesktopUi(bridge) {
           });
         }
       }
+      addDivider();
+      addSectionHeader("Studios & Tools");
+      const extraMore = [
+        { label: "Prop Builder (3D Meshes)", fn: () => { closeManager(); homeHub?.closeHome(); propBuilder?.open(); } },
+        { label: "World Edit (.sav Implanter)", fn: () => activateWorkspaceView("world-edit") },
+        { label: "Script Console / MCP", fn: () => { closeManager(); homeHub?.closeHome(); consoleCtrl?.toggle(); } },
+        { divider: true },
+        { header: "Share" },
+        { label: "Submit Build to RSDWBuilds", fn: () => openManager("submitBuild") },
+        { label: "Quick Jump Palette (Ctrl+K)", fn: () => openCommandPalette() },
+      ];
+      for (const item of extraMore) {
+        if (item.divider) { addDivider(); continue; }
+        if (item.header) { addSectionHeader(item.header); continue; }
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = item.label;
+        b.addEventListener("click", () => {
+          moreMenu.open = false;
+          item.fn();
+        });
+        menuBody.appendChild(b);
+      }
       leftGroup.appendChild(moreMenu);
+
+      // Tidy World View toolbar: tuck the multi-control .sav overlay bar into a clean "World Saves ▾" popover
+      const worldWs = document.getElementById("world-workspace");
+      const wsGroup = worldWs?.querySelector(".ws-toolbar-group");
+      if (worldWs && wsGroup && !document.getElementById("world-saves-menu")) {
+        const savesMenu = document.createElement("details");
+        savesMenu.id = "world-saves-menu";
+        savesMenu.className = "project-menu world-saves-menu";
+        savesMenu.innerHTML = `<summary>Saves (.sav)</summary><div class="project-menu-actions world-saves-menu__body"></div>`;
+        const savesBody = savesMenu.querySelector(".world-saves-menu__body");
+        wsGroup.parentNode.insertBefore(savesMenu, wsGroup);
+        savesBody.appendChild(wsGroup);
+      }
 
       // Right-aligned output & commit group (status + Export + Push to Game)
       const rightGroup = document.createElement("div");
@@ -1139,9 +1248,13 @@ export async function initDesktopUi(bridge) {
     const railKey =
       activeKey === "game" || activeKey === "nexusBuildings" || activeKey === "import"
         ? "kits"
-        : activeKey === "export"
-          ? "submitBuild"
-          : activeKey;
+        : activeKey === "prop-builder"
+          ? "builder"
+          : activeKey === "world-edit"
+            ? "world"
+            : activeKey === "profile" || activeKey === "about" || activeKey === "export" || activeKey === "submitBuild"
+              ? "offline"
+              : activeKey;
     for (const btn of desktopNav.querySelectorAll("[data-nav]")) {
       if (btn.dataset.nav === "console") {
         btn.classList.toggle("is-active", Boolean(consoleCtrl?.isOpen()));
@@ -1163,6 +1276,7 @@ export async function initDesktopUi(bridge) {
       import: "Import Mod Source",
       importHub: "Guided Import",
       live: "Live Game Bridge",
+      coop: "Co-Op Collaborative Building",
       export: "Export Build & 3D Asset",
       offline: "Settings & Setup",
       about: "About",
@@ -1418,6 +1532,7 @@ export async function initDesktopUi(bridge) {
   }
 
   function closeManager() {
+    if (activeTab === "coop") coopCtrl?.closeTab?.();
     managerBackdrop.hidden = true;
     document.documentElement.classList.remove("is-manager-open");
     bridge.markRenderActive?.(600);
@@ -1524,9 +1639,138 @@ export async function initDesktopUi(bridge) {
     pieceBackdropPointerDown = false;
   });
   window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (cmdPaletteBackdrop && !cmdPaletteBackdrop.hidden) closeCommandPalette();
+      else openCommandPalette();
+      return;
+    }
     if (e.key === "Escape") {
-      if (!pieceBackdrop.hidden) pieceBackdrop.hidden = true;
+      if (cmdPaletteBackdrop && !cmdPaletteBackdrop.hidden) closeCommandPalette();
+      else if (!pieceBackdrop.hidden) pieceBackdrop.hidden = true;
       else if (!managerBackdrop.hidden) closeManager();
+    }
+  });
+
+  // Ctrl+K Quick-Jump Command Palette
+  const cmdPaletteBackdrop = document.createElement("div");
+  cmdPaletteBackdrop.id = "rsdw-cmd-backdrop";
+  cmdPaletteBackdrop.className = "rsdw-cmd-backdrop";
+  cmdPaletteBackdrop.hidden = true;
+  cmdPaletteBackdrop.innerHTML = `
+    <section class="rsdw-cmd-dialog" role="dialog" aria-modal="true" aria-label="Quick Jump Command Palette">
+      <div class="rsdw-cmd-input-row">
+        <input id="rsdw-cmd-input" type="search" placeholder="Jump to workspace, studio, tool, or theme..." autocomplete="off" />
+        <kbd>Esc</kbd>
+      </div>
+      <div id="rsdw-cmd-list" class="rsdw-cmd-list" role="listbox"></div>
+    </section>
+  `;
+  document.body.appendChild(cmdPaletteBackdrop);
+  let cmdSelectedIdx = 0;
+  let cmdFilteredItems = [];
+
+  function getCommandPaletteItems() {
+    return [
+      { title: "Projects & Community Hub", group: "Workspace", keys: "home projects presets builds prefabs", run: () => { closeManager(); propBuilder?.close(); homeHub?.openHome(); } },
+      { title: "3D Kit Builder", group: "Workspace", keys: "builder 3d editor free build", run: () => activateWorkspaceView("builder") },
+      { title: "Prop Builder (3D Mesh Sculpting)", group: "Workspace", keys: "prop builder mesh custom", run: () => { closeManager(); homeHub?.closeHome(); propBuilder?.open(); } },
+      { title: "3D World View", group: "Workspace", keys: "world map terrain zone", run: () => activateWorkspaceView("world") },
+      { title: "World Edit Mode (.sav)", group: "Workspace", keys: "world edit sav remove buildings", run: () => activateWorkspaceView("world-edit") },
+      { title: "Co-Op Collaborative Building (LAN / Public IP)", group: "Connect", keys: "coop multiplayer lan server host join", run: () => openManager("coop") },
+      { title: "Live Game: Push & Capture Build", group: "Live Game", keys: "live push spawn capture sync bridge", run: () => { liveSubTab = "push"; openManager("live"); } },
+      { title: "Live Game: Purge Area & Phantom Props", group: "Live Game", keys: "purge clear delete props ghost radius", run: () => { liveSubTab = "purge"; openManager("live"); } },
+      { title: "Live Game: World Saves (.sav) Implanter", group: "Live Game", keys: "sav save implant backup", run: () => { liveSubTab = "saves"; openManager("live"); } },
+      { title: "Live Game: Bridge Health & Companion Mod", group: "Live Game", keys: "ue4ss bridge health f6 companion install", run: () => { liveSubTab = "bridge"; openManager("live"); } },
+      { title: "Mods Studio: Installed Mod Kits", group: "Mods", keys: "mods kits enable disable", run: () => openManager("kits") },
+      { title: "Mods Studio: Scan Game & Paks", group: "Mods", keys: "scan game paks runeschema ue4ss", run: () => openManager("game") },
+      { title: "Mods Studio: Browse Nexus Building Mods", group: "Mods", keys: "nexus mods buildings browse", run: () => openManager("nexusBuildings") },
+      { title: "Guided Import (Game / JSON / Mod Kit)", group: "File", keys: "import load file blueprint", run: () => openManager("importHub") },
+      { title: "Export: Game JSON (rsdwtools.buildings.v1)", group: "Export", keys: "export json game build", run: () => { exportSubTab = "game"; openManager("export"); } },
+      { title: "Export: Combined 3D Model (.GLB / Blender / OBJ)", group: "Export", keys: "export 3d glb obj blender fbx", run: () => { exportSubTab = "3d"; openManager("export"); } },
+      { title: "Export: RuneSchema Building Piece Mod & UE5 Cook", group: "Export", keys: "runeschema cook ue5 pak mod", run: () => { exportSubTab = "runeschema"; openManager("export"); } },
+      { title: "Submit Build / Prefab to RSDWBuilds.com", group: "Share", keys: "submit share rsdwbuilds", run: () => openManager("submitBuild") },
+      { title: "Toggle Script Console / MCP", group: "Tools", keys: "console script mcp terminal", run: () => { closeManager(); homeHub?.closeHome(); consoleCtrl?.toggle(); } },
+      { title: "Settings: Setup, Directories & Storage", group: "Settings", keys: "settings directories gamepass steam storage offline", run: () => { settingsSubTab = "setup"; openManager("offline"); } },
+      { title: "Settings: Themes & Appearance", group: "Settings", keys: "themes glass dark light architect paper", run: () => { settingsSubTab = "appearance"; openManager("offline"); } },
+      { title: "Settings: RAM & Renderer Performance", group: "Settings", keys: "performance ram gpu fps vulkan d3d11", run: () => { settingsSubTab = "performance"; openManager("offline"); } },
+      { title: "Settings: Builder Profile & Discord RPC", group: "Settings", keys: "profile discord author nexus", run: () => openManager("profile") },
+      { title: "Settings: App & Companion Updates", group: "Settings", keys: "updates github version download", run: () => { settingsSubTab = "updates"; openManager("offline"); } },
+      { title: "About & Changelog", group: "Settings", keys: "about changelog version credits", run: () => openManager("about") },
+      { title: "Toggle Architect Paper Mode", group: "Theme", keys: "architect paper drafting toggle", run: () => { const next = activeThemeFamily === "architect" ? "standard" : "architect"; applyTheme(activeTheme, { family: next }); bridge.showNotice?.(`Theme: ${FAMILY_LABELS[next]} · ${THEME_LABELS[activeTheme]}`); } },
+      { title: "Toggle Left Navigation Rail", group: "View", keys: "rail sidebar collapse expand minimize", run: () => toggleLeftRail() },
+    ];
+  }
+
+  function renderCommandPaletteList() {
+    const input = cmdPaletteBackdrop.querySelector("#rsdw-cmd-input");
+    const listEl = cmdPaletteBackdrop.querySelector("#rsdw-cmd-list");
+    if (!listEl) return;
+    const q = String(input?.value || "").trim().toLowerCase();
+    const all = getCommandPaletteItems();
+    cmdFilteredItems = q
+      ? all.filter((it) => `${it.title} ${it.group} ${it.keys}`.toLowerCase().includes(q))
+      : all;
+    if (cmdSelectedIdx >= cmdFilteredItems.length) cmdSelectedIdx = 0;
+    if (cmdSelectedIdx < 0) cmdSelectedIdx = Math.max(0, cmdFilteredItems.length - 1);
+    listEl.innerHTML = cmdFilteredItems.length
+      ? cmdFilteredItems
+          .map(
+            (it, idx) => `
+          <button type="button" class="rsdw-cmd-item ${idx === cmdSelectedIdx ? "is-selected" : ""}" data-cmd-idx="${idx}" role="option" aria-selected="${idx === cmdSelectedIdx}">
+            <span class="rsdw-cmd-item__title">${escapeHtml(it.title)}</span>
+            <span class="rsdw-cmd-item__group">${escapeHtml(it.group)}</span>
+          </button>`
+          )
+          .join("")
+      : `<div class="rsdw-muted" style="padding:14px;text-align:center;">No matching commands.</div>`;
+    for (const btn of listEl.querySelectorAll("[data-cmd-idx]")) {
+      btn.addEventListener("click", () => {
+        const item = cmdFilteredItems[Number(btn.dataset.cmdIdx)];
+        closeCommandPalette();
+        item?.run?.();
+      });
+    }
+    listEl.querySelector(".rsdw-cmd-item.is-selected")?.scrollIntoView({ block: "nearest" });
+  }
+
+  function openCommandPalette() {
+    if (themeMenuEl) themeMenuEl.open = false;
+    cmdSelectedIdx = 0;
+    cmdPaletteBackdrop.hidden = false;
+    const input = cmdPaletteBackdrop.querySelector("#rsdw-cmd-input");
+    if (input) {
+      input.value = "";
+      renderCommandPaletteList();
+      requestAnimationFrame(() => input.focus());
+    }
+  }
+
+  function closeCommandPalette() {
+    cmdPaletteBackdrop.hidden = true;
+  }
+
+  cmdPaletteBackdrop.addEventListener("click", (e) => {
+    if (e.target === cmdPaletteBackdrop) closeCommandPalette();
+  });
+  cmdPaletteBackdrop.querySelector("#rsdw-cmd-input")?.addEventListener("input", () => {
+    cmdSelectedIdx = 0;
+    renderCommandPaletteList();
+  });
+  cmdPaletteBackdrop.querySelector("#rsdw-cmd-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      cmdSelectedIdx = (cmdSelectedIdx + 1) % Math.max(1, cmdFilteredItems.length);
+      renderCommandPaletteList();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      cmdSelectedIdx = (cmdSelectedIdx - 1 + Math.max(1, cmdFilteredItems.length)) % Math.max(1, cmdFilteredItems.length);
+      renderCommandPaletteList();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const item = cmdFilteredItems[cmdSelectedIdx];
+      closeCommandPalette();
+      item?.run?.();
     }
   });
 
@@ -1679,19 +1923,28 @@ export async function initDesktopUi(bridge) {
         { id: "nexusBuildings", label: "Nexus Mods" },
         { id: "import", label: "Import" },
       ];
+    } else if (activeTab === "live") {
+      tabs = [
+        { id: "live:push", label: "Push & Capture", active: liveSubTab === "push" },
+        { id: "live:purge", label: "Purge Area", active: liveSubTab === "purge" },
+        { id: "live:saves", label: "World Saves (.sav)", active: liveSubTab === "saves" },
+        { id: "live:bridge", label: "Bridge & Companion", active: liveSubTab === "bridge" },
+      ];
     } else if (["submitBuild", "export"].includes(activeTab)) {
       tabs = [
-        { id: "submitBuild", label: "Submit Build" },
-        { id: "export", label: "Export / 3D" },
+        { id: "export:game", label: "Game JSON", active: activeTab === "export" && exportSubTab === "game" },
+        { id: "export:3d", label: "3D Model", active: activeTab === "export" && exportSubTab === "3d" },
+        { id: "export:runeschema", label: "RuneSchema Mod", active: activeTab === "export" && exportSubTab === "runeschema" },
+        { id: "submitBuild", label: "Submit Build", active: activeTab === "submitBuild" },
       ];
-    } else if (["offline", "profile"].includes(activeTab)) {
+    } else if (["offline", "profile", "about"].includes(activeTab)) {
       tabs = [
-        { id: "offline:setup", label: "Setup", active: activeTab === "offline" && settingsSubTab === "setup" },
-        { id: "offline:performance", label: "Performance", active: activeTab === "offline" && settingsSubTab === "performance" },
+        { id: "offline:setup", label: "Setup & Storage", active: activeTab === "offline" && (settingsSubTab === "setup" || settingsSubTab === "integrations") },
         { id: "offline:appearance", label: "Themes", active: activeTab === "offline" && settingsSubTab === "appearance" },
+        { id: "offline:performance", label: "Performance", active: activeTab === "offline" && settingsSubTab === "performance" },
         { id: "profile", label: "Profile", active: activeTab === "profile" },
-        { id: "offline:integrations", label: "Storage & APIs", active: activeTab === "offline" && settingsSubTab === "integrations" },
         { id: "offline:updates", label: "Updates", active: activeTab === "offline" && settingsSubTab === "updates" },
+        { id: "about", label: "About", active: activeTab === "about" },
       ];
     }
     if (!tabs) return;
@@ -1716,6 +1969,17 @@ export async function initDesktopUi(bridge) {
             renderStudioSubnavBar();
             renderOfflineTab();
           }
+        } else if (id.startsWith("live:")) {
+          liveSubTab = id.slice(5);
+          renderStudioSubnavBar();
+          renderLiveTab();
+        } else if (id.startsWith("export:")) {
+          exportSubTab = id.slice(7);
+          if (activeTab !== "export") openManager("export");
+          else {
+            renderStudioSubnavBar();
+            renderExportTab();
+          }
         } else {
           openManager(id);
         }
@@ -1725,6 +1989,7 @@ export async function initDesktopUi(bridge) {
   }
 
   function renderActiveTab() {
+    if (activeTab !== "coop") coopCtrl?.closeTab?.();
     renderStudioSubnavBar();
     if (activeTab === "kits") renderKitsTab();
     else if (activeTab === "nexusBuildings") renderNexusBuildingsTab();
@@ -1734,6 +1999,7 @@ export async function initDesktopUi(bridge) {
     else if (activeTab === "importHub") renderImportHubTab();
     else if (activeTab === "game") renderGameTab();
     else if (activeTab === "live") renderLiveTab();
+    else if (activeTab === "coop") coopCtrl?.openTab?.(managerBody);
     else if (activeTab === "offline") renderOfflineTab();
     else if (activeTab === "about") renderAboutTab();
     else if (activeTab === "export") renderExportTab();
@@ -4010,11 +4276,9 @@ export async function initDesktopUi(bridge) {
         ? performanceCardHtml
         : settingsSubTab === "appearance"
           ? appearanceCardHtml
-          : settingsSubTab === "integrations"
-            ? integrationsCardHtml
-            : settingsSubTab === "updates"
-              ? updatesCardHtml
-              : setupCardHtml;
+          : settingsSubTab === "updates"
+            ? updatesCardHtml
+            : `${setupCardHtml}${integrationsCardHtml}`;
 
     for (const btn of managerBody.querySelectorAll("[data-select-theme-family]")) {
       btn.addEventListener("click", () => {
@@ -5067,11 +5331,11 @@ export async function initDesktopUi(bridge) {
     const ueProj = ue5EnvInfo?.selectedProject || null;
     const canRunUe5Cook = Boolean(ueEng && ueProj && scopePieceCount > 0 && !runeSchemaExpOpts.busy);
 
-    managerBody.innerHTML = `
+    const gameExportCardHtml = `
       <div class="rsdw-card">
         <div class="rsdw-card__row">
           <div>
-            <h3>1. Export for Game &mdash; Individual Pieces (<code>rsdwtools.buildings.v1</code>)</h3>
+            <h3>Export for Game &mdash; Individual Pieces (<code>rsdwtools.buildings.v1</code>)</h3>
             <p class="rsdw-muted">Exports exact per-piece UE paths, transforms, anchor, and <code>required_mods</code> metadata for RSDWTools or direct Push to Game.</p>
             <div class="rsdw-btn-row" style="margin-top:8px;gap:6px;">
               ${srcChips || `<span class="rsdw-muted">Place pieces in the builder to export.</span>`}
@@ -5082,13 +5346,14 @@ export async function initDesktopUi(bridge) {
             <button type="button" id="exp-push-live" class="rsdw-btn rsdw-btn--success" ${stats.placedCount === 0 ? "disabled" : ""}>Push to Game</button>
           </div>
         </div>
-      </div>
+      </div>`;
 
+    const scopeCardHtml = `
       <div class="rsdw-card">
         <div class="rsdw-card__row" style="margin-bottom:8px;">
           <div>
-            <h3>Project Scope &mdash; Export or Cook All or Specific Parts</h3>
-            <p class="rsdw-muted">Choose whether 3D Model Export and RuneSchema Cooking apply to the entire project, checked collections/parts, or your active 3D selection.</p>
+            <h3>Project Scope</h3>
+            <p class="rsdw-muted">Apply to the entire project, checked collections/parts, or your active 3D selection.</p>
           </div>
           <span class="rsdw-source-tag rsdw-source-tag--runeschema">${scopePieceCount.toLocaleString()} piece${scopePieceCount === 1 ? "" : "s"} in scope</span>
         </div>
@@ -5104,12 +5369,13 @@ export async function initDesktopUi(bridge) {
                </div>`
             : ""
         }
-      </div>
+      </div>`;
 
+    const model3dCardHtml = `
       <div class="rsdw-card">
         <div class="rsdw-card__row" style="margin-bottom:6px;">
           <div>
-            <h3>2. Export Combined 3D Model &mdash; Blender / Unreal / Unity</h3>
+            <h3>Export Combined 3D Model &mdash; Blender / Unreal / Unity</h3>
             <p class="rsdw-muted">Bakes the in-scope pieces together and automatically pulls &amp; deduplicates all referenced PBR textures and shaders.</p>
           </div>
         </div>
@@ -5167,18 +5433,19 @@ export async function initDesktopUi(bridge) {
 
         ${e.errorMsg ? `<div class="rsdw-status-banner rsdw-status-banner--error" style="margin-top:10px;">${escapeHtml(e.errorMsg)}</div>` : ""}
         ${e.resultMsg ? `<div class="rsdw-status-banner rsdw-status-banner--ok" style="margin-top:10px;">${escapeHtml(e.resultMsg)}</div>` : ""}
-      </div>
+      </div>`;
 
-      <details id="rs-export-details" class="rsdw-card" ${runeSchemaExpOpts.open ? "open" : ""}>
-        <summary style="cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+    const runeSchemaCardHtml = `
+      <div id="rs-export-details" class="rsdw-card">
+        <div class="rsdw-card__row" style="margin-bottom:6px;">
           <div>
-            <h3 style="margin:0;">3. Optional: RuneSchema Building Piece Mod &amp; UE5 Cook</h3>
-            <p class="rsdw-muted" style="margin-top:3px;">Export the in-scope parts (or whole project) as new cook-ready RuneSchema building pieces with editor-captured icons, registry, and optional direct UE 5.6 headless cook.</p>
+            <h3>RuneSchema Building Piece Mod &amp; UE5 Cook</h3>
+            <p class="rsdw-muted" style="margin-top:2px;">Export the in-scope parts (or whole project) as cook-ready RuneSchema building pieces with captured icons, registry, and optional UE 5.6 headless cook.</p>
           </div>
-          <span class="rsdw-source-tag rsdw-source-tag--runeschema">Optional</span>
-        </summary>
+          <span class="rsdw-source-tag rsdw-source-tag--runeschema">RuneSchema</span>
+        </div>
 
-        <div class="rsdw-divider-top" style="margin-top:12px;padding-top:12px;">
+        <div class="rsdw-divider-top" style="margin-top:8px;padding-top:12px;">
           <div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap;margin-bottom:10px;">
             <div style="width:110px;flex-shrink:0;display:flex;flex-direction:column;align-items:center;gap:6px;">
               <div class="rsdw-icon-preview">
@@ -5335,8 +5602,15 @@ export async function initDesktopUi(bridge) {
           ${runeSchemaExpOpts.errorMsg ? `<div class="rsdw-status-banner rsdw-status-banner--error" style="margin-top:10px;">${escapeHtml(runeSchemaExpOpts.errorMsg)}</div>` : ""}
           ${runeSchemaExpOpts.resultMsg ? `<div class="rsdw-status-banner rsdw-status-banner--ok" style="margin-top:10px;">${escapeHtml(runeSchemaExpOpts.resultMsg)}</div>` : ""}
         </div>
-      </details>
+      </div>
     `;
+
+    managerBody.innerHTML =
+      exportSubTab === "3d"
+        ? `${scopeCardHtml}${model3dCardHtml}`
+        : exportSubTab === "runeschema"
+          ? `${scopeCardHtml}${runeSchemaCardHtml}`
+          : gameExportCardHtml;
 
     managerBody.querySelector("#exp-game-json")?.addEventListener("click", async () => {
       closeManager();
@@ -5752,7 +6026,23 @@ export async function initDesktopUi(bridge) {
           .join("")
       : `<div class="rsdw-muted">No local UE4SS installs detected yet. Open <strong>Game &amp; Paks</strong> to browse to your game folder.</div>`;
 
-    managerBody.innerHTML = `
+    const compactStatusStripHtml = `
+      <div class="rsdw-live-strip">
+        <div class="rsdw-live-strip__left">
+          ${statusTag}
+          <span class="rsdw-plugin-light ${bridgeInstalls?.settingsMenuDetected ? "is-on" : "is-off"}" title="${bridgeInstalls?.settingsMenuDetected ? "Settings Menu UE4SS plugin detected — open F6 in-game for the RSDW Base Builder companion app" : "Settings Menu UE4SS plugin not detected"}">
+            <i class="rsdw-plugin-light__dot"></i>
+            <span>Settings Menu</span>
+          </span>
+          <span class="rsdw-live-strip__coords">${escapeHtml(p ? `XYZ ${Math.round(p.x)}, ${Math.round(p.y)}, ${Math.round(p.z)} · Yaw ${Math.round(p.yaw)}°` : bh?.headline || "Game Offline")}</span>
+        </div>
+        <div class="rsdw-btn-row">
+          ${p ? `<button type="button" id="live-sync-plane" class="rsdw-btn rsdw-btn--sm">Sync Plane Z</button><button type="button" id="live-copy-coords" class="rsdw-btn rsdw-btn--sm">Copy XYZ</button>` : ""}
+          <button type="button" id="live-recheck-health" class="rsdw-btn rsdw-btn--sm">Recheck</button>
+        </div>
+      </div>`;
+
+    const bridgeHealthCardHtml = `
       <div class="rsdw-card">
         <div class="rsdw-card__row" style="margin-bottom:8px;">
           <div>
@@ -5784,8 +6074,9 @@ export async function initDesktopUi(bridge) {
             <button type="button" id="live-copy-coords" class="rsdw-btn rsdw-btn--sm" ${!p ? "disabled" : ""}>Copy XYZ</button>
           </div>
         </div>
-      </div>
+      </div>`;
 
+    const pushBuildCardHtml = `
       <div class="rsdw-card">
         <div class="rsdw-card__row" style="margin-bottom:6px;">
           <div class="rsdw-btn-row" style="gap:8px;">
@@ -5882,8 +6173,9 @@ export async function initDesktopUi(bridge) {
         })()}
         ${liveUiOpts.errorMsg ? `<div class="rsdw-status-banner rsdw-status-banner--error">${escapeHtml(liveUiOpts.errorMsg)}</div>` : ""}
         ${liveUiOpts.busyMsg ? `<div class="rsdw-status-banner rsdw-status-banner--ok">${escapeHtml(liveUiOpts.busyMsg)}</div>` : ""}
-      </div>
+      </div>`;
 
+    const purgeCardHtml = `
       <div class="rsdw-card">
         <div class="rsdw-card__row" style="align-items:flex-start;gap:12px;flex-wrap:wrap;">
           <div>
@@ -5930,8 +6222,9 @@ export async function initDesktopUi(bridge) {
           <button type="button" id="live-clear-props" class="rsdw-btn rsdw-btn--sm">Clear Phantom Props (50m)</button>
         </div>
         ${liveUiOpts.purgeStatusMsg ? `<div class="rsdw-status-banner ${liveUiOpts.purgeStatusErr ? "rsdw-status-banner--error" : "rsdw-status-banner--ok"}" style="margin-top:8px;">${escapeHtml(liveUiOpts.purgeStatusMsg)}</div>` : ""}
-      </div>
+      </div>`;
 
+    const worldSavesCardHtml = `
       <div class="rsdw-card">
         <div class="rsdw-card__row" style="align-items:flex-start;gap:12px;flex-wrap:wrap;">
           <div>
@@ -5981,8 +6274,9 @@ export async function initDesktopUi(bridge) {
             <button type="button" id="live-ws-editmode" class="rsdw-btn ${wsState.worldEditMode ? "rsdw-btn--danger" : ""}">${wsState.worldEditMode ? "World Edit Mode: ON" : "Open World Edit Mode"}</button>
           </div>`;
         })()}
-      </div>
+      </div>`;
 
+    const captureCardHtml = `
       <div class="rsdw-card">
         <div class="rsdw-card__row" style="align-items:flex-start;gap:12px;flex-wrap:wrap;">
           <div>
@@ -6011,8 +6305,9 @@ export async function initDesktopUi(bridge) {
             <button type="button" id="live-capture-preset-btn" class="rsdw-btn rsdw-btn--sm rsdw-btn--accent">Capture &amp; Save as Preset</button>
           </div>
         </div>
-      </div>
+      </div>`;
 
+    const companionCardHtml = `
       <div class="rsdw-card">
         <div class="rsdw-card__row">
           <div>
@@ -6025,8 +6320,16 @@ export async function initDesktopUi(bridge) {
           </div>
         </div>
         <div class="rsdw-kit-list" style="margin-top:8px;">${installsHtml}</div>
-      </div>
-    `;
+      </div>`;
+
+    managerBody.innerHTML =
+      liveSubTab === "purge"
+        ? `${compactStatusStripHtml}${purgeCardHtml}`
+        : liveSubTab === "saves"
+          ? `${compactStatusStripHtml}${worldSavesCardHtml}`
+          : liveSubTab === "bridge"
+            ? `${bridgeHealthCardHtml}${companionCardHtml}`
+            : `${compactStatusStripHtml}${pushBuildCardHtml}${captureCardHtml}`;
 
     managerBody.querySelector("#live-spawn-mode")?.addEventListener("change", (e) => {
       liveUiOpts.mode = e.target.value;

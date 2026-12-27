@@ -549,10 +549,16 @@ export function initHomeHub({
              <div class="rsdw-active-project-bar__actions">
                <button type="button" id="active-proj-resume" class="rsdw-btn rsdw-btn--sm rsdw-btn--primary">Resume</button>
                <button type="button" id="active-proj-save" class="rsdw-btn rsdw-btn--sm" title="Save active workspace into My Projects">${linkedActiveProject ? "Save" : "Save Project"}</button>
-               <button type="button" id="active-proj-copy" class="rsdw-btn rsdw-btn--sm" title="Save a duplicate copy in My Projects">Copy</button>
-               <button type="button" id="active-proj-preset" class="rsdw-btn rsdw-btn--sm" title="Save as a shareable preset with cover art &amp; Nexus links">Save Preset</button>
-               <button type="button" id="active-proj-export" class="rsdw-btn rsdw-btn--sm" title="Export active project to a .rsdwproject.json file">Export</button>
-               <button type="button" id="active-proj-clear" class="rsdw-btn rsdw-btn--sm rsdw-btn--danger" title="Clear active build from editor">Clear</button>
+               <details class="rsdw-home-more">
+                 <summary class="rsdw-btn rsdw-btn--sm" title="More active project actions">&hellip; &#9662;</summary>
+                 <div class="rsdw-home-more__menu">
+                   <button type="button" id="active-proj-copy">Save Copy to Projects</button>
+                   <button type="button" id="active-proj-preset">Save as Shareable Preset…</button>
+                   <button type="button" id="active-proj-export">Export Project File…</button>
+                   <div class="desktop-menu-divider"></div>
+                   <button type="button" id="active-proj-clear" style="color:#fca5a5;">Clear Workspace</button>
+                 </div>
+               </details>
              </div>
            </section>`
         : "";
@@ -686,15 +692,18 @@ export function initHomeHub({
             </div>
           </div>
           <div class="rsdw-home-hero__actions">
-            <button type="button" id="home-open-project" class="rsdw-btn">Open Project</button>
             <button type="button" id="home-resume-builder" class="rsdw-btn">${stats.placedCount > 0 ? `Resume Build (${stats.placedCount})` : "Open Builder"}</button>
-            <button type="button" id="home-submit-build" class="rsdw-btn rsdw-btn--info" title="Package &amp; submit your build or prefab to RSDWBuilds.com with your Profile &amp; Mod List">Submit Build / Prefab</button>
             <details class="rsdw-home-more">
               <summary class="rsdw-btn">More &#9662;</summary>
               <div class="rsdw-home-more__menu">
-                <button type="button" id="home-import-preset">Import Build / Preset...</button>
-                <button type="button" id="home-save-current" ${stats.placedCount === 0 ? "disabled" : ""}>Save Active Build as Preset</button>
+                <div class="desktop-menu-section">Files</div>
+                <button type="button" id="home-open-project">Open Project File…</button>
+                <button type="button" id="home-import-preset">Import Build / Preset…</button>
+                <button type="button" id="home-save-current" ${stats.placedCount === 0 ? "disabled" : ""}>Save Active as Preset…</button>
+                <div class="desktop-menu-divider"></div>
+                <div class="desktop-menu-section">Connect &amp; Share</div>
                 <button type="button" id="home-capture-game">Capture Base from Live Game</button>
+                <button type="button" id="home-submit-build">Submit Build / Prefab to RSDWBuilds</button>
               </div>
             </details>
             <button type="button" id="home-new-build" class="rsdw-btn rsdw-btn--primary">+ New Project</button>
@@ -712,14 +721,21 @@ export function initHomeHub({
               <button type="button" class="rsdw-chip ${filterMode === "projects" ? "is-active" : ""}" data-home-filter="projects">My Projects (${totalUserProjects})</button>
               <button type="button" class="rsdw-chip ${filterMode === "favorites" ? "is-active" : ""}" data-home-filter="favorites">&#9733; Favorites (${favoritesTotalCount})</button>
               <button type="button" class="rsdw-chip ${filterMode === "downloaded" ? "is-active" : ""}" data-home-filter="downloaded">&#8595; Downloaded (${downloadedCount})</button>
-              <button type="button" class="rsdw-chip ${filterMode === "all" ? "is-active" : ""}" data-home-filter="all">All (${allCombined.length + projects.length})</button>
-              <button type="button" class="rsdw-chip ${filterMode === "user" ? "is-active" : ""}" data-home-filter="user">My Presets (${userCount})</button>
-              <button type="button" class="rsdw-chip ${filterMode === "bundled" ? "is-active" : ""}" data-home-filter="bundled">Prepackaged (${bundledCount})</button>
-              <button type="button" class="rsdw-chip ${filterMode === "rsdw_builds" ? "is-active" : ""}" data-home-filter="rsdw_builds">Builds (${rsdwBuildsCount})</button>
-              <button type="button" class="rsdw-chip ${filterMode === "rsdw_prefabs" ? "is-active" : ""}" data-home-filter="rsdw_prefabs">Prefabs (${rsdwPrefabsCount})</button>
-              <button type="button" class="rsdw-chip ${filterMode === "nexus_buildings" ? "is-active" : ""}" data-home-filter="nexus_buildings">Building Mods (Nexus${nexusBuildings.totalCount ? ` &bull; ${nexusBuildings.totalCount}` : ""})</button>
+              <button type="button" class="rsdw-chip ${["all", "user", "bundled", "rsdw_builds", "rsdw_prefabs"].includes(filterMode) ? "is-active" : ""}" data-home-filter="all">Library &amp; Community (${allCombined.length})</button>
+              <button type="button" class="rsdw-chip ${filterMode === "nexus_buildings" ? "is-active" : ""}" data-home-filter="nexus_buildings">Nexus Mods${nexusBuildings.totalCount ? ` (${nexusBuildings.totalCount})` : ""}</button>
             </div>
             <div class="rsdw-btn-row" style="gap:6px;flex:1;justify-content:flex-end;min-width:240px;">
+              ${
+                ["all", "user", "bundled", "rsdw_builds", "rsdw_prefabs"].includes(filterMode)
+                  ? `<select id="home-source-filter" class="rsdw-console__select" aria-label="Filter library source">
+                       <option value="all" ${filterMode === "all" ? "selected" : ""}>All Sources (${allCombined.length})</option>
+                       <option value="user" ${filterMode === "user" ? "selected" : ""}>My Presets (${userCount})</option>
+                       <option value="bundled" ${filterMode === "bundled" ? "selected" : ""}>Prepackaged (${bundledCount})</option>
+                       <option value="rsdw_builds" ${filterMode === "rsdw_builds" ? "selected" : ""}>RSDW Builds (${rsdwBuildsCount})</option>
+                       <option value="rsdw_prefabs" ${filterMode === "rsdw_prefabs" ? "selected" : ""}>RSDW Prefabs (${rsdwPrefabsCount})</option>
+                     </select>`
+                  : ""
+              }
               ${
                 filterMode === "nexus_buildings"
                   ? ""
@@ -730,7 +746,7 @@ export function initHomeHub({
                      </select>`
               }
               <input id="home-search-input" class="rsdw-scanner-search" type="search" value="${escapeHtml(searchText)}" placeholder="${filterMode === "nexus_buildings" ? "Search Nexus building mods, authors..." : "Search projects, builds, prefabs, authors..."}" />
-              <button type="button" id="home-refresh-library" class="rsdw-btn rsdw-btn--sm" title="Reload Presets, Projects, Downloaded &amp; Favorites from shared AppData folder">&#8635; Refresh</button>
+              <button type="button" id="home-refresh-library" class="rsdw-btn rsdw-btn--sm" title="Reload Presets, Projects, Downloaded &amp; Favorites from shared AppData folder">&#8635;</button>
             </div>
           </div>
           ${filterMode === "nexus_buildings" ? "" : kitChipsHtml}
@@ -1214,6 +1230,11 @@ export function initHomeHub({
     });
     homeView.querySelector("#home-nb-refresh")?.addEventListener("click", () => loadHomeNexusBuildings({ force: true }));
     homeView.querySelector("#home-nb-sort")?.addEventListener("change", (e) => loadHomeNexusBuildings({ force: false, sort: e.target.value }));
+    homeView.querySelector("#home-source-filter")?.addEventListener("change", (e) => {
+      filterMode = e.target.value || "all";
+      pageLimit = 24;
+      renderHome();
+    });
     homeView.querySelector("#home-mod-filter")?.addEventListener("change", (e) => {
       modFilter = e.target.value || "all";
       pageLimit = 24;

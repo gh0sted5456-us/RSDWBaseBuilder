@@ -3707,3 +3707,142 @@ test("sendPurgeAreaCommand (dry_run + purge) and sendClearPropsCommand post expe
     await new Promise((r) => server.close(r));
   }
 });
+
+test("Co-Op LAN/Public-IP engine: PIN auth, WebSocket delta sync, locks, spectator guard, mod asset streaming & autosave", async () => {
+  const {
+    CoopHostServer,
+    CoopGuestClient,
+    parseCoopAddress,
+    guessDefaultGateway,
+    testCoopEndpoint,
+  } = require("../src/coop-engine");
+
+  assert.deepEqual(parseCoopAddress("rsdw-coop://192.168.1.44:47999"), { host: "192.168.1.44", port: 47999, pin: "" });
+  assert.deepEqual(parseCoopAddress("rsdw://73.42.10.5:47840#4821"), { host: "73.42.10.5", port: 47840, pin: "4821" });
+  assert.deepEqual(parseCoopAddress("73.42.10.5:47840 PIN:9911"), { host: "73.42.10.5", port: 47840, pin: "9911" });
+  assert.deepEqual(parseCoopAddress("build.example.com"), { host: "build.example.com", port: 47840, pin: "" });
+  assert.equal(guessDefaultGateway([{ address: "192.168.50.77" }]), "192.168.50.1");
+
+  const tmpRoot = makeTempDir("rsdw-coop-test-");
+  const modDir = path.join(tmpRoot, "mods", "demo_kit");
+  fs.mkdirSync(path.join(modDir, "models"), { recursive: true });
+  fs.writeFileSync(path.join(modDir, "models", "wall.glb"), Buffer.from("glTF-coop-stream-bytes"));
+  fs.writeFileSync(
+    path.join(tmpRoot, "mods", "registry.json"),
+    JSON.stringify({
+      kits: [{ kit_id: "demo_kit", kit_name: "Demo Co-Op Kit", version: "1.0.0", enabled: true, piece_count: 1 }],
+    })
+  );
+  fs.writeFileSync(
+    path.join(modDir, "manifest.json"),
+    JSON.stringify({ kit_id: "demo_kit", kit_name: "Demo Co-Op Kit", version: "1.0.0", enabled: true, piece_count: 1 })
+  );
+  fs.writeFileSync(
+    path.join(modDir, "targets.json"),
+    JSON.stringify([
+      {
+        target_id: "mod:demo_kit:wall",
+        display_name: "Demo Mod Wall",
+        asset_kind: "building_piece",
+        mod_kit_id: "demo_kit",
+        components: [{ name: "Mesh", mod_model_url: "/mods/demo_kit/models/wall.glb" }],
+        is_modded: true,
+      },
+    ])
+  );
+  const savePath = path.join(tmpRoot, "coop-autosave.json");
+
+  const host = new CoopHostServer({
+    roomName: "Guild Hall Co-Op",
+    hostName: "Tat",
+    port: 0,
+    bindHost: "127.0.0.1",
+    pin: "7742",
+    lanBroadcast: false,
+    appDataRoot: tmpRoot,
+    autosavePath: savePath,
+    initialSnapshot: {
+      build_name: "Guild Hall",
+      placements: [
+        {
+          uid: "piece-1",
+          target_id: "building_piece:T1_Floor",
+          state: { x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0, scale_x: 1, scale_y: 1, scale_z: 1 },
+        },
+      ],
+    },
+  });
+
+  const g1 = new CoopGuestClient();
+  const g2 = new CoopGuestClient();
+  try {
+    const info = await host.start();
+    assert.equal(info.ok, true);
+    assert.ok(info.port > 0);
+
+    // 1. Reachability ping
+    const ping = await testCoopEndpoint("127.0.0.1", info.port);
+    assert.equal(ping.ok, true);
+    assert.equal(ping.info.roomName, "Guild Hall Co-Op");
+    assert.equal(ping.info.hasPin, true);
+
+    // 2. Wrong PIN rejected
+    await assert.rejects(
+      () => g1.connect({ host: "127.0.0.1", port: info.port, pin: "0000", name: "J4S" }),
+      /Incorrect Room PIN/i
+    );
+
+    // 3. Valid PIN connects, delivers snapshot & streamable host mod kits
+    const j1 = await g1.connect({ host: "127.0.0.1", port: info.port, pin: "7742", name: "J4S" });
+    assert.equal(j1.ok, true);
+    assert.equal(j1.snapshot.placements.length, 1);
+    assert.equal(j1.snapshot.placements[0].uid, "piece-1");
+    assert.equal(j1.remoteKits.targets.length, 1);
+    assert.equal(j1.remoteKits.targets[0].components[0].mod_model_url, "/coop-remote/demo_kit/models/wall.glb");
+
+    // 4. Stream host mod asset via /coop/mod-asset & verify traversal blocked
+    const assetRes = await fetch(`http://127.0.0.1:${info.port}/coop/mod-asset/demo_kit/models/wall.glb?token=${encodeURIComponent(g1.token)}`);
+    assert.equal(assetRes.status, 200);
+    assert.equal(await assetRes.text(), "glTF-coop-stream-bytes");
+    const badRes = await fetch(`http://127.0.0.1:${info.port}/coop/mod-asset/demo_kit/../../secret.txt?token=${encodeURIComponent(g1.token)}`);
+    assert.ok(badRes.status === 400 || badRes.status === 404);
+
+    // 5. Second guest joins; live op from g1 propagates to host and g2
+    await g2.connect({ host: "127.0.0.1", port: info.port, pin: "7742", name: "Builder2" });
+    const g2OpPromise = new Promise((resolve) => {
+      g2.on("event", (ev) => { if (ev.type === "op") resolve(ev); });
+    });
+    g1.sendOp({
+      kind: "add",
+      record: {
+        uid: "piece-2",
+        target_id: "mod:demo_kit:wall",
+        state: { x: 250, y: 0, z: 0, pitch: 0, yaw: 90, roll: 0, scale_x: 1, scale_y: 1, scale_z: 1 },
+      },
+    });
+    const received = await g2OpPromise;
+    assert.equal(received.op.kind, "add");
+    assert.equal(received.op.record.uid, "piece-2");
+    assert.equal(host.state.placements.size, 2);
+
+    // 6. Spectator role blocks write ops cleanly
+    host.setPeerRole(g2.self.peerId, "spectator");
+    const errPromise = new Promise((resolve) => {
+      g2.on("event", (ev) => { if (ev.type === "error") resolve(ev); });
+    });
+    g2.sendOp({ kind: "remove", uid: "piece-1" });
+    const errEv = await errPromise;
+    assert.match(errEv.error, /Spectators/i);
+    assert.equal(host.state.placements.has("piece-1"), true);
+
+    // 7. Autosave persists canonical Co-Op snapshot to disk
+    assert.equal(host.saveSnapshotToDisk(), true);
+    const saved = JSON.parse(fs.readFileSync(savePath, "utf8"));
+    assert.equal(saved.snapshot.placements.length, 2);
+  } finally {
+    await g1.disconnect();
+    await g2.disconnect();
+    await host.stop();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

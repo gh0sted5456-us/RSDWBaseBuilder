@@ -72,6 +72,17 @@ const {
   exportProjectToFile,
 } = require("./projects");
 const { createDiscordRpcManager } = require("./discord-rpc");
+const {
+  CoopHostServer,
+  CoopLanScanner,
+  CoopGuestClient,
+  DEFAULT_COOP_PORT,
+  parseCoopAddress,
+  getLocalLanAddresses,
+  guessDefaultGateway,
+  detectPublicIp,
+  testCoopEndpoint,
+} = require("./coop-engine");
 const { getPlatformInfo } = require("./platform-info");
 const {
   NATIVE_BRIDGE_URL,
@@ -158,6 +169,9 @@ let offlineServer = null;
 let serverInfo = null;
 let updateManager = null;
 let discordRpc = null;
+let coopHost = null;
+let coopGuest = null;
+let coopLanScanner = null;
 let vanillaSyncAbort = null;
 let rendererBridgeReady = false;
 let bridgeFilePath = "";
@@ -1585,6 +1599,204 @@ function registerIpcHandlers(envPaths) {
     return sendCancelBridgeCommand();
   });
 
+  // --------------------------------------------------------------------------
+  // LAN & Public-IP Co-Op Collaborative Building Session IPC
+  // --------------------------------------------------------------------------
+  function getCoopStatePayload() {
+    if (coopHost) {
+      return {
+        mode: "host",
+        connected: true,
+        room: coopHost.getRoomSummary(),
+        self: coopHost.hostPeer
+          ? { peerId: coopHost.hostPeer.peerId, name: coopHost.hostPeer.name, color: coopHost.hostPeer.color, role: "host", isHost: true }
+          : null,
+        peers: coopHost.getPublicPeerList(),
+        locks: coopHost.state.getLocksObject(),
+        chat: coopHost.state.chat,
+        lanAddresses: getLocalLanAddresses(),
+      };
+    }
+    if (coopGuest && coopGuest.connected) {
+      return {
+        mode: "guest",
+        connected: true,
+        host: coopGuest.host,
+        port: coopGuest.port,
+        room: coopGuest.room,
+        self: coopGuest.self,
+        peers: coopGuest.peers,
+        locks: coopGuest.locks,
+        chat: coopGuest.chat,
+        remoteKits: coopGuest.remoteKits,
+      };
+    }
+    return {
+      mode: "offline",
+      connected: false,
+      room: null,
+      self: null,
+      peers: [],
+      locks: {},
+      chat: [],
+      lanAddresses: getLocalLanAddresses(),
+    };
+  }
+
+  async function stopAnyActiveCoop() {
+    if (coopHost) {
+      const h = coopHost;
+      coopHost = null;
+      await h.stop().catch(() => {});
+    }
+    if (coopGuest) {
+      const g = coopGuest;
+      coopGuest = null;
+      await g.disconnect().catch(() => {});
+    }
+  }
+
+  ipcMain.handle("rsdw:coop-state", () => getCoopStatePayload());
+
+  ipcMain.handle("rsdw:coop-ips", async () => {
+    const cfg = loadConfig();
+    const lan = getLocalLanAddresses();
+    const gateway = guessDefaultGateway(lan);
+    const publicIp = await detectPublicIp({ offlineMode: Boolean(cfg.offlineMode) });
+    return { lan, gateway, publicIp, defaultPort: DEFAULT_COOP_PORT };
+  });
+
+  ipcMain.handle("rsdw:coop-test-endpoint", async (_evt, { address = "", host = "", port = DEFAULT_COOP_PORT } = {}) => {
+    const target = address ? parseCoopAddress(address, DEFAULT_COOP_PORT) : { host: host || "127.0.0.1", port: Number(port) || DEFAULT_COOP_PORT };
+    return testCoopEndpoint(target.host, target.port);
+  });
+
+  ipcMain.handle("rsdw:coop-host", async (_evt, opts = {}) => {
+    await stopAnyActiveCoop();
+    const cfg = loadConfig();
+    const host = new CoopHostServer({
+      roomName: opts.roomName || "RSDW Co-Op Build",
+      hostName: opts.hostName || cfg.profile?.displayName || "Host",
+      port: Number(opts.port) || DEFAULT_COOP_PORT,
+      bindHost: opts.bindHost || "0.0.0.0",
+      pin: opts.pin || "",
+      maxPlayers: Number(opts.maxPlayers) || 8,
+      defaultRole: opts.defaultRole === "spectator" ? "spectator" : "builder",
+      lanBroadcast: opts.lanBroadcast !== false,
+      appDataRoot: appDataPaths.root,
+      appVersion: app.getVersion(),
+      initialSnapshot: opts.initialSnapshot || null,
+    });
+    host.on("event", (ev) => {
+      sendToRenderer("rsdw:coop-event", { ...ev, state: getCoopStatePayload() });
+    });
+    try {
+      await host.start();
+      coopHost = host;
+      return { ok: true, state: getCoopStatePayload() };
+    } catch (err) {
+      await host.stop().catch(() => {});
+      throw err;
+    }
+  });
+
+  ipcMain.handle("rsdw:coop-stop", async () => {
+    await stopAnyActiveCoop();
+    sendToRenderer("rsdw:coop-event", { type: "session_ended", state: getCoopStatePayload() });
+    return { ok: true, state: getCoopStatePayload() };
+  });
+
+  ipcMain.handle("rsdw:coop-join", async (_evt, opts = {}) => {
+    await stopAnyActiveCoop();
+    const cfg = loadConfig();
+    const target = opts.address
+      ? parseCoopAddress(opts.address, DEFAULT_COOP_PORT)
+      : { host: String(opts.host || "").trim(), port: Number(opts.port) || DEFAULT_COOP_PORT };
+    const guest = new CoopGuestClient();
+    guest.on("event", (ev) => {
+      if (ev.type === "disconnected" || ev.type === "kicked" || ev.type === "host_closed") {
+        if (coopGuest === guest) coopGuest = null;
+      }
+      sendToRenderer("rsdw:coop-event", { ...ev, state: getCoopStatePayload() });
+    });
+    try {
+      const joined = await guest.connect({
+        host: target.host,
+        port: target.port,
+        pin: opts.pin || target.pin || "",
+        name: opts.name || cfg.profile?.displayName || "Builder",
+        color: opts.color || "",
+      });
+      coopGuest = guest;
+      return { ok: true, ...joined, state: getCoopStatePayload() };
+    } catch (err) {
+      await guest.disconnect().catch(() => {});
+      throw err;
+    }
+  });
+
+  ipcMain.handle("rsdw:coop-leave", async () => {
+    await stopAnyActiveCoop();
+    sendToRenderer("rsdw:coop-event", { type: "session_ended", state: getCoopStatePayload() });
+    return { ok: true, state: getCoopStatePayload() };
+  });
+
+  ipcMain.handle("rsdw:coop-send-op", (_evt, { op, opId = "" } = {}) => {
+    if (coopHost) return coopHost.applyHostOp(op);
+    if (coopGuest && coopGuest.connected) return { ok: coopGuest.sendOp(op, opId) };
+    return { ok: false, error: "Not in a Co-Op session" };
+  });
+
+  ipcMain.handle("rsdw:coop-presence", (_evt, payload = {}) => {
+    if (coopHost) { coopHost.updateHostPresence(payload); return { ok: true }; }
+    if (coopGuest && coopGuest.connected) { coopGuest.sendPresence(payload); return { ok: true }; }
+    return { ok: false };
+  });
+
+  ipcMain.handle("rsdw:coop-selection", (_evt, { selectedUids = [] } = {}) => {
+    if (coopHost) { coopHost.updateHostSelection(selectedUids); return { ok: true }; }
+    if (coopGuest && coopGuest.connected) { coopGuest.sendSelection(selectedUids); return { ok: true }; }
+    return { ok: false };
+  });
+
+  ipcMain.handle("rsdw:coop-chat", (_evt, { text = "" } = {}) => {
+    if (coopHost) return { ok: true, entry: coopHost.sendHostChat(text) };
+    if (coopGuest && coopGuest.connected) return { ok: coopGuest.sendChat(text) };
+    return { ok: false };
+  });
+
+  ipcMain.handle("rsdw:coop-ping", (_evt, { position = null, label = "" } = {}) => {
+    if (coopHost) return { ok: true, ping: coopHost.sendHostPing(position, label) };
+    if (coopGuest && coopGuest.connected) return { ok: coopGuest.sendPing(position, label) };
+    return { ok: false };
+  });
+
+  ipcMain.handle("rsdw:coop-kick", (_evt, { peerId = "", reason = "Removed by host" } = {}) => {
+    if (!coopHost) return { ok: false, error: "Only the room host can remove peers." };
+    return { ok: coopHost.kickPeer(peerId, reason), state: getCoopStatePayload() };
+  });
+
+  ipcMain.handle("rsdw:coop-set-role", (_evt, { peerId = "", role = "builder" } = {}) => {
+    if (!coopHost) return { ok: false, error: "Only the room host can change roles." };
+    return { ok: coopHost.setPeerRole(peerId, role), state: getCoopStatePayload() };
+  });
+
+  ipcMain.handle("rsdw:coop-lan-scan", () => {
+    if (!coopLanScanner) {
+      coopLanScanner = new CoopLanScanner();
+      coopLanScanner.on("rooms", (rooms) => sendToRenderer("rsdw:coop-lan-rooms", rooms));
+    }
+    return { ok: true, rooms: coopLanScanner.start() };
+  });
+
+  ipcMain.handle("rsdw:coop-lan-stop", () => {
+    if (coopLanScanner) {
+      coopLanScanner.stop();
+      coopLanScanner = null;
+    }
+    return { ok: true };
+  });
+
   // Offline / Online World Save (.sav) Reader, Implanter & World Edit Mode
   async function ensurePersistenceMapReady() {
     const mapPath = path.join(appDataPaths.root, "world-map", "persistence-map.json");
@@ -2075,6 +2287,14 @@ async function createMainWindow() {
     bundledPresetsDir: resolveBundledPresetsDir(envPaths),
     envPaths,
     appVersion: app.getVersion(),
+    onCoopRemoteAsset: async (relPath, res) => {
+      if (coopGuest && coopGuest.connected) {
+        await coopGuest.proxyRemoteModAsset(relPath, res);
+        return;
+      }
+      res.writeHead(404);
+      res.end("No active Co-Op guest session");
+    },
     onCompanionSyncPaks: (opts) => runCompanionPaksSync({ ...(opts || {}), envPaths }),
     onCompanionLibraryChanged: (info) =>
       sendToRenderer("rsdw:mods-changed", { reason: info?.reason || "companion-export", ...(info || {}) }),
@@ -2479,6 +2699,18 @@ app.whenReady().then(createMainWindow).catch((err) => {
 });
 
 app.on("window-all-closed", async () => {
+  if (coopLanScanner) {
+    try { coopLanScanner.stop(); } catch {}
+    coopLanScanner = null;
+  }
+  if (coopHost) {
+    try { await coopHost.stop(); } catch {}
+    coopHost = null;
+  }
+  if (coopGuest) {
+    try { await coopGuest.disconnect(); } catch {}
+    coopGuest = null;
+  }
   if (discordRpc) {
     try {
       discordRpc.destroy();

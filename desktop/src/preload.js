@@ -188,4 +188,26 @@ contextBridge.exposeInMainWorld("rsdwDesktop", {
   onToggleConsole: (cb) => subscribe("rsdw:toggle-console", cb),
   onSaveProject: (cb) => subscribe("rsdw:save-project", cb),
   onUe5CookProgress: (cb) => subscribe("rsdw:ue5-cook-progress", cb),
+
+  // LAN & Public-IP Co-Op Collaborative Building
+  coop: {
+    getState: () => ipcRenderer.invoke("rsdw:coop-state"),
+    getIps: () => ipcRenderer.invoke("rsdw:coop-ips"),
+    testEndpoint: (opts) => ipcRenderer.invoke("rsdw:coop-test-endpoint", opts || {}),
+    host: (opts) => ipcRenderer.invoke("rsdw:coop-host", opts || {}),
+    stop: () => ipcRenderer.invoke("rsdw:coop-stop"),
+    join: (opts) => ipcRenderer.invoke("rsdw:coop-join", opts || {}),
+    leave: () => ipcRenderer.invoke("rsdw:coop-leave"),
+    sendOp: (op, opId = "") => ipcRenderer.invoke("rsdw:coop-send-op", { op, opId }),
+    sendPresence: (payload) => ipcRenderer.invoke("rsdw:coop-presence", payload || {}),
+    sendSelection: (selectedUids) => ipcRenderer.invoke("rsdw:coop-selection", { selectedUids }),
+    sendChat: (text) => ipcRenderer.invoke("rsdw:coop-chat", { text }),
+    sendPing: (position, label = "") => ipcRenderer.invoke("rsdw:coop-ping", { position, label }),
+    kickPeer: (peerId, reason) => ipcRenderer.invoke("rsdw:coop-kick", { peerId, reason }),
+    setPeerRole: (peerId, role) => ipcRenderer.invoke("rsdw:coop-set-role", { peerId, role }),
+    scanLan: () => ipcRenderer.invoke("rsdw:coop-lan-scan"),
+    stopScanLan: () => ipcRenderer.invoke("rsdw:coop-lan-stop"),
+    onEvent: (cb) => subscribe("rsdw:coop-event", cb),
+    onLanRooms: (cb) => subscribe("rsdw:coop-lan-rooms", cb),
+  },
 });

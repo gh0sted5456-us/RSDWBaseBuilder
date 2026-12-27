@@ -7042,7 +7042,128 @@ totalEmissiveRadiance += uRsdwVeilColor * (0.28 + rsdwFresnel * 0.95);`
     };
   }
 
+  let coopSessionActive = false;
+  let coopReadOnly = false;
+  let coopApplyingRemote = false;
+  let coopDiffTimer = 0;
+  let coopOnLocalOp = null;
+  let coopLastSyncedPlacements = new Map(); // uid -> compact signature string
+  let coopLastCollectionsSig = "";
+  let coopLastBuildName = "";
+  let coopOverlayGroup = null;
+  const coopPeerAvatars = new Map(); // peerId -> { group, targetPos, targetLook, color, name }
+  const coopLockOutlines = new Map(); // uid -> THREE.LineSegments
+  const coopActivePings = []; // { group, expiresAt }
+
+  function ensurePlacementCoopUid(placement) {
+    if (!placement) return "";
+    if (!placement.metadata || typeof placement.metadata !== "object") placement.metadata = {};
+    if (!placement.metadata.coop_uid) {
+      placement.metadata.coop_uid =
+        typeof crypto?.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    }
+    return String(placement.metadata.coop_uid);
+  }
+
+  function coopRecordFromPlacement(placement) {
+    const uid = ensurePlacementCoopUid(placement);
+    const st = placement.state || {};
+    return {
+      uid,
+      target_id: placement.target?.target_id || "",
+      state: {
+        x: roundValue(st.x || 0),
+        y: roundValue(st.y || 0),
+        z: roundValue(st.z || 0),
+        pitch: roundValue(st.pitch || 0),
+        yaw: roundValue(st.yaw || 0),
+        roll: roundValue(st.roll || 0),
+        scale_x: roundValue(st.scale_x ?? 1),
+        scale_y: roundValue(st.scale_y ?? 1),
+        scale_z: roundValue(st.scale_z ?? 1),
+      },
+      metadata: { ...(placement.metadata || {}), coop_uid: uid },
+      hidden: Boolean(placement.hidden),
+      ui_collection_id: normalizeUiCollectionId(placement.uiCollectionId),
+    };
+  }
+
+  function coopPlacementSig(rec) {
+    const s = rec.state || {};
+    return `${rec.target_id}|${s.x},${s.y},${s.z}|${s.pitch},${s.yaw},${s.roll}|${s.scale_x},${s.scale_y},${s.scale_z}|${rec.hidden ? 1 : 0}|${rec.ui_collection_id || ""}`;
+  }
+
+  function coopRebuildSyncBaseline() {
+    coopLastSyncedPlacements.clear();
+    for (const placement of placements.values()) {
+      const rec = coopRecordFromPlacement(placement);
+      coopLastSyncedPlacements.set(rec.uid, coopPlacementSig(rec));
+    }
+    coopLastCollectionsSig = JSON.stringify(
+      uiCollections.map((c) => ({ id: c.id, name: c.name, order: c.order, collapsed: Boolean(c.collapsed) }))
+    );
+    coopLastBuildName = String(buildName || "Browser Base");
+  }
+
+  function scheduleCoopLocalDiff() {
+    if (!coopSessionActive || coopApplyingRemote || coopReadOnly || restoringSnapshot || bulkMutationActive) return;
+    if (coopDiffTimer) window.clearTimeout(coopDiffTimer);
+    coopDiffTimer = window.setTimeout(() => {
+      coopDiffTimer = 0;
+      flushCoopLocalDiff();
+    }, 65);
+  }
+
+  function flushCoopLocalDiff() {
+    if (!coopSessionActive || coopApplyingRemote || coopReadOnly || restoringSnapshot || bulkMutationActive) return;
+    if (typeof coopOnLocalOp !== "function") return;
+
+    const currentUids = new Set();
+    const ops = [];
+    for (const placement of placements.values()) {
+      const rec = coopRecordFromPlacement(placement);
+      currentUids.add(rec.uid);
+      const sig = coopPlacementSig(rec);
+      const prevSig = coopLastSyncedPlacements.get(rec.uid);
+      if (!prevSig) {
+        ops.push({ kind: "add", record: rec });
+        coopLastSyncedPlacements.set(rec.uid, sig);
+      } else if (prevSig !== sig) {
+        ops.push({ kind: "update", uid: rec.uid, record: rec });
+        coopLastSyncedPlacements.set(rec.uid, sig);
+      }
+    }
+    for (const uid of Array.from(coopLastSyncedPlacements.keys())) {
+      if (!currentUids.has(uid)) {
+        ops.push({ kind: "remove", uid });
+        coopLastSyncedPlacements.delete(uid);
+      }
+    }
+
+    if (ops.length === 1) {
+      coopOnLocalOp(ops[0]);
+    } else if (ops.length > 1) {
+      coopOnLocalOp({ kind: "batch", ops });
+    }
+
+    const colSnapshot = uiCollections.map((c) => ({ id: c.id, name: c.name, order: c.order, collapsed: Boolean(c.collapsed) }));
+    const colSig = JSON.stringify(colSnapshot);
+    if (colSig !== coopLastCollectionsSig) {
+      coopLastCollectionsSig = colSig;
+      coopOnLocalOp({ kind: "collections", ui_collections: colSnapshot });
+    }
+
+    const curName = String(buildName || "Browser Base");
+    if (curName !== coopLastBuildName) {
+      coopLastBuildName = curName;
+      coopOnLocalOp({ kind: "rename", build_name: curName });
+    }
+  }
+
   function scheduleAutosave() {
+    scheduleCoopLocalDiff();
     if (!autosaveReady || restoringSnapshot || bulkMutationActive) return;
     if (worldWorkspace) { worldWorkspace.markChanged(); return; }
     if (autosaveTimer) window.clearTimeout(autosaveTimer);
@@ -10560,6 +10681,394 @@ totalEmissiveRadiance += uRsdwVeilColor * (0.28 + rsdwFresnel * 0.95);`
         }
       },
       markRenderActive: (ms = 600) => markRenderActive(ms),
+      coop: {
+        setSessionState: ({ active = false, readOnly = false, onLocalOp = null } = {}) => {
+          coopSessionActive = Boolean(active);
+          coopReadOnly = Boolean(readOnly);
+          coopOnLocalOp = typeof onLocalOp === "function" ? onLocalOp : null;
+          if (coopSessionActive) {
+            coopRebuildSyncBaseline();
+          } else {
+            if (coopDiffTimer) { window.clearTimeout(coopDiffTimer); coopDiffTimer = 0; }
+            coopLastSyncedPlacements.clear();
+            if (coopOverlayGroup && scene) {
+              while (coopOverlayGroup.children.length) {
+                coopOverlayGroup.remove(coopOverlayGroup.children[0]);
+              }
+            }
+            coopPeerAvatars.clear();
+            coopLockOutlines.clear();
+            coopActivePings.length = 0;
+            markRenderActive(400);
+          }
+        },
+        exportSnapshot: () => {
+          const recs = [];
+          for (const placement of placements.values()) {
+            recs.push(coopRecordFromPlacement(placement));
+          }
+          return {
+            build_name: buildName || "Co-Op Build",
+            anchor_piece_id: anchorPieceId || 0,
+            ui_collections: uiCollections.map((c) => ({
+              id: c.id,
+              name: c.name,
+              order: c.order,
+              collapsed: Boolean(c.collapsed),
+            })),
+            placements: recs,
+          };
+        },
+        applySnapshot: async (snapshot = {}) => {
+          coopApplyingRemote = true;
+          try {
+            const snapPlacements = (snapshot.placements || []).map((r, i) => ({
+              id: r.id || `obj_${i + 1}`,
+              target_id: r.target_id,
+              state: normalizeTransform(r.state || {}),
+              metadata: { ...(r.metadata || {}), coop_uid: String(r.uid || r.metadata?.coop_uid || `p_${i + 1}`) },
+              hidden: Boolean(r.hidden),
+              ui_collection_id: r.ui_collection_id || "",
+            }));
+            const fullSnap = {
+              placements: snapPlacements,
+              ui_collections: snapshot.ui_collections || [],
+              unassigned_collection_collapsed: false,
+              closed_placed_group_ids: [],
+              selected_ids: [],
+              view_offset: { ...viewOffset },
+              build_name: snapshot.build_name || "Co-Op Build",
+              build_schema: "rsdwtools.buildings.v1",
+              anchor_piece_id: Number(snapshot.anchor_piece_id || 0),
+              next_object_id: Math.max(snapPlacements.length + 1, nextObjectId),
+              next_piece_id: Math.max(snapPlacements.length + 1, nextPieceId),
+              next_ui_collection_id: Math.max((snapshot.ui_collections || []).length + 1, nextUiCollectionId),
+            };
+            restoringSnapshot = true;
+            try {
+              await restoreBuildSnapshot(fullSnap);
+            } finally {
+              restoringSnapshot = false;
+            }
+            coopRebuildSyncBaseline();
+            if (placements.size > 0) focusCameraOnBuild({ notify: false });
+            markRenderActive(900);
+            return { ok: true, count: placements.size };
+          } finally {
+            coopApplyingRemote = false;
+          }
+        },
+        applyRemoteOp: async (op) => {
+          if (!op || typeof op !== "object") return;
+          coopApplyingRemote = true;
+          try {
+            const findByUid = (uid) => {
+              for (const p of placements.values()) {
+                if (String(p.metadata?.coop_uid || "") === uid) return p;
+              }
+              return null;
+            };
+            const applySingle = async (item) => {
+              const kind = String(item?.kind || "");
+              if (kind === "add" && item.record?.target_id) {
+                const uid = String(item.record.uid || "");
+                const existing = uid ? findByUid(uid) : null;
+                if (existing) {
+                  existing.state = normalizeTransform(item.record.state || existing.state);
+                  existing.hidden = Boolean(item.record.hidden);
+                  existing.uiCollectionId = normalizeUiCollectionId(item.record.ui_collection_id || "");
+                  applyPlacementTransform(existing);
+                  coopLastSyncedPlacements.set(uid, coopPlacementSig(coopRecordFromPlacement(existing)));
+                  return;
+                }
+                const target = targetLookup?.byId?.get(item.record.target_id);
+                if (!target) return;
+                const created = await createPlacement(
+                  target,
+                  normalizeTransform(item.record.state || {}),
+                  { ...(item.record.metadata || {}), coop_uid: uid },
+                  {
+                    select: false,
+                    render: false,
+                    updateGrid: false,
+                    hidden: Boolean(item.record.hidden),
+                    uiCollectionId: item.record.ui_collection_id || "",
+                  }
+                );
+                if (created) {
+                  coopLastSyncedPlacements.set(ensurePlacementCoopUid(created), coopPlacementSig(coopRecordFromPlacement(created)));
+                }
+              } else if (kind === "update") {
+                const uid = String(item.uid || item.record?.uid || "");
+                const existing = findByUid(uid);
+                if (!existing) {
+                  if (item.record?.target_id) await applySingle({ kind: "add", record: item.record });
+                  return;
+                }
+                if (item.record?.state || item.state) {
+                  existing.state = normalizeTransform({ ...existing.state, ...(item.state || item.record?.state || {}) });
+                }
+                if (item.record?.metadata) {
+                  existing.metadata = { ...existing.metadata, ...item.record.metadata, coop_uid: uid };
+                }
+                if (item.record?.hidden !== undefined || item.hidden !== undefined) {
+                  existing.hidden = Boolean(item.hidden ?? item.record?.hidden);
+                  setVisualVisible(existing, !existing.hidden);
+                }
+                if (item.record?.ui_collection_id !== undefined || item.ui_collection_id !== undefined) {
+                  existing.uiCollectionId = normalizeUiCollectionId(item.ui_collection_id ?? item.record?.ui_collection_id ?? "");
+                }
+                applyPlacementTransform(existing);
+                coopLastSyncedPlacements.set(uid, coopPlacementSig(coopRecordFromPlacement(existing)));
+              } else if (kind === "remove") {
+                const uid = String(item.uid || "");
+                const existing = findByUid(uid);
+                coopLastSyncedPlacements.delete(uid);
+                if (!existing) return;
+                if (Number(existing.metadata?.piece_id) === anchorPieceId) anchorPieceId = 0;
+                selectedPlacedIds.delete(existing.id);
+                if (activePlacementId === existing.id) activePlacementId = "";
+                disposeVisual(existing);
+                placements.delete(existing.id);
+              }
+            };
+
+            const kind = String(op.kind || "");
+            if (kind === "add" || kind === "update" || kind === "remove") {
+              await applySingle(op);
+            } else if (kind === "batch" && Array.isArray(op.ops)) {
+              for (const sub of op.ops) await applySingle(sub);
+            } else if (kind === "collections" && Array.isArray(op.ui_collections)) {
+              applyUiCollectionState(uiCollectionStateFromSnapshot({ ui_collections: op.ui_collections }));
+              coopLastCollectionsSig = JSON.stringify(
+                uiCollections.map((c) => ({ id: c.id, name: c.name, order: c.order, collapsed: Boolean(c.collapsed) }))
+              );
+            } else if (kind === "rename" && op.build_name) {
+              buildName = String(op.build_name);
+              coopLastBuildName = buildName;
+            } else if (kind === "replace_snapshot" && op.snapshot) {
+              await window.__RSDW_DESKTOP_BRIDGE__.coop.applySnapshot(op.snapshot);
+              return;
+            }
+
+            syncSelectionAttachment();
+            renderInspector();
+            renderPlacedList();
+            updateCounters();
+            scheduleGroundGridUpdate();
+            markRenderActive(700);
+          } finally {
+            coopApplyingRemote = false;
+          }
+        },
+        getSelectedCoopUids: () => {
+          const out = [];
+          for (const id of selectedPlacedIds) {
+            const p = placements.get(id);
+            if (p) out.push(ensurePlacementCoopUid(p));
+          }
+          return out;
+        },
+        getCameraWorldState: () => {
+          if (!camera) return null;
+          const camUe = threeVectorToUe(camera.position, viewOffset);
+          const tgtVec = controls?.target ? controls.target : new THREE.Vector3();
+          const tgtUe = threeVectorToUe(tgtVec, viewOffset);
+          return {
+            x: roundValue(camUe.x),
+            y: roundValue(camUe.y),
+            z: roundValue(camUe.z),
+            tx: roundValue(tgtUe.x),
+            ty: roundValue(tgtUe.y),
+            tz: roundValue(tgtUe.z),
+          };
+        },
+        flyToWorldPoint: (pt) => {
+          if (!pt || !camera) return;
+          const m = ueTransformToThreeMatrix4({ x: Number(pt.x) || 0, y: Number(pt.y) || 0, z: Number(pt.z) || 0, pitch: 0, yaw: 0, roll: 0, scale_x: 1, scale_y: 1, scale_z: 1 }, viewOffset);
+          const pos = new THREE.Vector3().setFromMatrixPosition(m);
+          if (controls?.target) {
+            const offset = camera.position.clone().sub(controls.target);
+            if (offset.length() > 14 || offset.length() < 2) offset.set(6, 5, 6);
+            controls.target.copy(pos);
+            camera.position.copy(pos).add(offset);
+            controls.update();
+          } else {
+            camera.position.set(pos.x + 5, pos.y + 4, pos.z + 5);
+            camera.lookAt(pos);
+          }
+          markRenderActive(900);
+        },
+        updateRemotePeers: (peers = [], selfPeerId = "") => {
+          if (!scene) return;
+          if (!coopOverlayGroup) {
+            coopOverlayGroup = new THREE.Group();
+            coopOverlayGroup.name = "RSDWCoopOverlay";
+            scene.add(coopOverlayGroup);
+          }
+          const activeIds = new Set();
+          for (const p of peers || []) {
+            if (!p || !p.peerId || p.peerId === selfPeerId || !p.camera) continue;
+            activeIds.add(p.peerId);
+            let avatar = coopPeerAvatars.get(p.peerId);
+            if (!avatar) {
+              const g = new THREE.Group();
+              const colorHex = p.color || "#60a5fa";
+              const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.9 });
+              const orb = new THREE.Mesh(new THREE.SphereGeometry(0.28, 16, 12), mat);
+              const cone = new THREE.Mesh(
+                new THREE.ConeGeometry(0.24, 0.55, 8, 1, true),
+                new THREE.MeshBasicMaterial({ color: colorHex, wireframe: true, transparent: true, opacity: 0.75 })
+              );
+              cone.rotation.x = Math.PI / 2;
+              cone.position.z = 0.42;
+              g.add(orb, cone);
+
+              // Crisp floating nameplate sprite
+              const labelCanvas = document.createElement("canvas");
+              labelCanvas.width = 256;
+              labelCanvas.height = 64;
+              const ctx = labelCanvas.getContext("2d");
+              ctx.fillStyle = "rgba(13, 17, 24, 0.86)";
+              ctx.strokeStyle = colorHex;
+              ctx.lineWidth = 4;
+              ctx.beginPath();
+              ctx.roundRect(6, 8, 244, 48, 12);
+              ctx.fill();
+              ctx.stroke();
+              ctx.fillStyle = "#f8fafc";
+              ctx.font = "bold 24px Segoe UI, sans-serif";
+              ctx.textAlign = "center";
+              ctx.textBaseline = "middle";
+              ctx.fillText(String(p.name || "Builder").slice(0, 16), 128, 32);
+              const tex = new THREE.CanvasTexture(labelCanvas);
+              const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+              sprite.scale.set(2.2, 0.55, 1);
+              sprite.position.set(0, 0.72, 0);
+              g.add(sprite);
+
+              coopOverlayGroup.add(g);
+              avatar = { group: g, color: colorHex, name: p.name };
+              coopPeerAvatars.set(p.peerId, avatar);
+            }
+            const m = ueTransformToThreeMatrix4({ x: p.camera.x, y: p.camera.y, z: p.camera.z, pitch: 0, yaw: 0, roll: 0, scale_x: 1, scale_y: 1, scale_z: 1 }, viewOffset);
+            const pos = new THREE.Vector3().setFromMatrixPosition(m);
+            avatar.group.position.copy(pos);
+            if (Number.isFinite(p.camera.tx)) {
+              const mt = ueTransformToThreeMatrix4({ x: p.camera.tx, y: p.camera.ty, z: p.camera.tz, pitch: 0, yaw: 0, roll: 0, scale_x: 1, scale_y: 1, scale_z: 1 }, viewOffset);
+              avatar.group.lookAt(new THREE.Vector3().setFromMatrixPosition(mt));
+            }
+          }
+          for (const [id, av] of Array.from(coopPeerAvatars.entries())) {
+            if (!activeIds.has(id)) {
+              coopOverlayGroup.remove(av.group);
+              coopPeerAvatars.delete(id);
+            }
+          }
+          markRenderActive(500);
+        },
+        updateLocks: (locks = {}, selfPeerId = "") => {
+          if (!scene) return;
+          if (!coopOverlayGroup) {
+            coopOverlayGroup = new THREE.Group();
+            coopOverlayGroup.name = "RSDWCoopOverlay";
+            scene.add(coopOverlayGroup);
+          }
+          for (const line of coopLockOutlines.values()) coopOverlayGroup.remove(line);
+          coopLockOutlines.clear();
+          for (const [uid, lock] of Object.entries(locks || {})) {
+            if (!lock || lock.peerId === selfPeerId) continue;
+            let found = null;
+            for (const p of placements.values()) {
+              if (String(p.metadata?.coop_uid || "") === uid) { found = p; break; }
+            }
+            if (!found) continue;
+            const box = buildPlacementsWorldBox([found]);
+            if (!box || box.isEmpty()) continue;
+            const size = new THREE.Vector3();
+            const center = new THREE.Vector3();
+            box.getSize(size);
+            box.getCenter(center);
+            const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(Math.max(0.2, size.x + 0.08), Math.max(0.2, size.y + 0.08), Math.max(0.2, size.z + 0.08)));
+            const line = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: lock.color || "#fbbf24" }));
+            line.position.copy(center);
+            coopOverlayGroup.add(line);
+            coopLockOutlines.set(uid, line);
+          }
+          markRenderActive(500);
+        },
+        showPing: (ping) => {
+          if (!scene || !ping?.position) return;
+          if (!coopOverlayGroup) {
+            coopOverlayGroup = new THREE.Group();
+            coopOverlayGroup.name = "RSDWCoopOverlay";
+            scene.add(coopOverlayGroup);
+          }
+          const g = new THREE.Group();
+          const colorHex = ping.color || "#34d399";
+          const m = ueTransformToThreeMatrix4({ x: ping.position.x, y: ping.position.y, z: ping.position.z, pitch: 0, yaw: 0, roll: 0, scale_x: 1, scale_y: 1, scale_z: 1 }, viewOffset);
+          const pos = new THREE.Vector3().setFromMatrixPosition(m);
+          g.position.copy(pos);
+
+          const ring = new THREE.Mesh(
+            new THREE.RingGeometry(0.45, 0.68, 28),
+            new THREE.MeshBasicMaterial({ color: colorHex, side: THREE.DoubleSide, transparent: true, opacity: 0.9 })
+          );
+          ring.rotation.x = -Math.PI / 2;
+          const beam = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.05, 0.14, 4.5, 10),
+            new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.55 })
+          );
+          beam.position.y = 2.25;
+          g.add(ring, beam);
+
+          const c = document.createElement("canvas");
+          c.width = 320;
+          c.height = 64;
+          const ctx = c.getContext("2d");
+          ctx.fillStyle = "rgba(13, 17, 24, 0.9)";
+          ctx.strokeStyle = colorHex;
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.roundRect(6, 8, 308, 48, 12);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = "#fff";
+          ctx.font = "bold 20px Segoe UI, sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(String(ping.label || `${ping.name || "Ping"}`).slice(0, 26), 160, 32);
+          const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthTest: false }));
+          sp.scale.set(3.2, 0.64, 1);
+          sp.position.set(0, 4.9, 0);
+          g.add(sp);
+
+          coopOverlayGroup.add(g);
+          markRenderActive(12000);
+          window.setTimeout(() => {
+            if (coopOverlayGroup) coopOverlayGroup.remove(g);
+            markRenderActive(400);
+          }, 12000);
+        },
+        mergeRemoteTargets: (remoteTargets = [], remoteSnaps = null) => {
+          if (!Array.isArray(remoteTargets) || !remoteTargets.length || !index) return 0;
+          let added = 0;
+          for (const t of remoteTargets) {
+            if (!t?.target_id || targetLookup?.byId?.has(t.target_id)) continue;
+            index.targets.push(t);
+            added += 1;
+          }
+          if (remoteSnaps && typeof remoteSnaps === "object") {
+            index.snaps = { ...(index.snaps || {}), ...remoteSnaps };
+          }
+          if (added > 0) {
+            buildLookups();
+            renderCategoryButtons();
+            renderAssets();
+          }
+          return added;
+        },
+      },
     };
   }
 
