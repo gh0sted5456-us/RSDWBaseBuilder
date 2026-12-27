@@ -10,6 +10,7 @@ const { loadMergedModCatalog, safeJoinInside } = require("./mod-diff");
 
 const DEFAULT_COOP_PORT = 47840;
 const DEFAULT_LAN_DISCOVERY_PORT = 47841;
+const DEFAULT_LAN_MULTICAST_ADDR = "239.255.77.40";
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_WS_PAYLOAD_BYTES = 32 * 1024 * 1024;
 
@@ -226,6 +227,17 @@ function guessDefaultGateway(lanList = []) {
   return `${m[1]}.1`;
 }
 
+function ipv4ToInt(ip) {
+  const parts = String(ip || "").split(".").map((n) => Number(n));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  return (((parts[0] << 24) >>> 0) + ((parts[1] << 16) >>> 0) + ((parts[2] << 8) >>> 0) + (parts[3] >>> 0)) >>> 0;
+}
+
+function intToIpv4(num) {
+  const n = num >>> 0;
+  return `${(n >>> 24) & 255}.${(n >>> 16) & 255}.${(n >>> 8) & 255}.${n & 255}`;
+}
+
 function getLocalLanAddresses() {
   const ifaces = os.networkInterfaces();
   const out = [];
@@ -233,7 +245,7 @@ function getLocalLanAddresses() {
     for (const info of addrs || []) {
       if (info.family !== "IPv4" || info.internal) continue;
       if (info.address.startsWith("169.254.")) continue;
-      out.push({ name, address: info.address });
+      out.push({ name, address: info.address, netmask: info.netmask || "255.255.255.0" });
     }
   }
   // Prefer private RFC1918 LAN addresses first (192.168.*, 10.*, 172.16-31.*)
@@ -242,6 +254,34 @@ function getLocalLanAddresses() {
     return score(a.address) - score(b.address);
   });
   return out;
+}
+
+function getLanBroadcastTargets() {
+  const targets = new Set(["255.255.255.255", DEFAULT_LAN_MULTICAST_ADDR]);
+  for (const iface of getLocalLanAddresses()) {
+    const ipInt = ipv4ToInt(iface.address);
+    const maskInt = ipv4ToInt(iface.netmask);
+    if (ipInt !== null && maskInt !== null) {
+      const bcast = (ipInt | ((~maskInt) >>> 0)) >>> 0;
+      const bcastIp = intToIpv4(bcast);
+      if (bcastIp && bcastIp !== "0.0.0.0" && bcastIp !== iface.address) {
+        targets.add(bcastIp);
+      }
+    }
+  }
+  return Array.from(targets);
+}
+
+function sendUdpMultiTarget(sock, payloadBuf, port, explicitTargets = null) {
+  if (!sock) return;
+  const targets = Array.isArray(explicitTargets) && explicitTargets.length
+    ? explicitTargets
+    : getLanBroadcastTargets();
+  for (const dest of targets) {
+    try {
+      sock.send(payloadBuf, 0, payloadBuf.length, port, dest);
+    } catch {}
+  }
 }
 
 async function detectPublicIp({ offlineMode = false, timeoutMs = 3000 } = {}) {
@@ -1157,20 +1197,20 @@ class CoopHostServer extends EventEmitter {
       sock.on("error", () => {});
       sock.bind(0, () => {
         try { sock.setBroadcast(true); } catch {}
+        try { sock.setMulticastTTL(2); } catch {}
         const emitBeacon = () => {
           if (!this.lanSocket) return;
           const payload = Buffer.from(
             JSON.stringify({
               magic: "RSDW_COOP_V1",
               ...this.getRoomSummary(),
+              hostname: os.hostname(),
               lanIps: getLocalLanAddresses().map((x) => x.address),
               ts: Date.now(),
             }),
             "utf8"
           );
-          try {
-            sock.send(payload, 0, payload.length, this.lanDiscoveryPort, "255.255.255.255");
-          } catch {}
+          sendUdpMultiTarget(sock, payload, this.lanDiscoveryPort);
         };
         emitBeacon();
         this.lanTimer = setInterval(emitBeacon, 2500);
@@ -1286,6 +1326,12 @@ class CoopLanScanner extends EventEmitter {
       });
       sock.bind(this.discoveryPort, "0.0.0.0", () => {
         try { sock.setBroadcast(true); } catch {}
+        try { sock.setMulticastTTL(2); } catch {}
+        try { sock.setMulticastLoopback(true); } catch {}
+        for (const iface of getLocalLanAddresses()) {
+          try { sock.addMembership(DEFAULT_LAN_MULTICAST_ADDR, iface.address); } catch {}
+        }
+        try { sock.addMembership(DEFAULT_LAN_MULTICAST_ADDR); } catch {}
       });
       this.socket = sock;
       this.pruneTimer = setInterval(() => {
@@ -1310,6 +1356,355 @@ class CoopLanScanner extends EventEmitter {
       try { this.socket.close(); } catch {}
       this.socket = null;
     }
+    this.rooms.clear();
+  }
+}
+
+/**
+ * Always-on LAN Presence & Radar Service.
+ * Broadcasts & discovers ANY computer running RSDW Base Builder on the local network
+ * (both idle/building PCs and active Co-Op hosts), responds instantly to active probes,
+ * and delivers direct 1-click LAN Co-Op invites between open PCs.
+ */
+class CoopLanPresence extends EventEmitter {
+  constructor({
+    discoveryPort = DEFAULT_LAN_DISCOVERY_PORT,
+    instanceId = "",
+    hostname = "",
+    builderName = "Builder",
+    appVersion = "1.0.0",
+    discoverable = true,
+    beaconIntervalMs = 3500,
+    pruneTimeoutMs = 11000,
+    explicitTargets = null,
+    getHostSummary = null,
+  } = {}) {
+    super();
+    this.discoveryPort = Number(discoveryPort) || DEFAULT_LAN_DISCOVERY_PORT;
+    this.instanceId = instanceId || crypto.randomUUID();
+    this.hostname = String(hostname || os.hostname() || "PC").slice(0, 64);
+    this.builderName = String(builderName || "Builder").slice(0, 48);
+    this.appVersion = String(appVersion || "1.0.0");
+    this.discoverable = discoverable !== false;
+    this.beaconIntervalMs = Math.max(500, Number(beaconIntervalMs) || 3500);
+    this.pruneTimeoutMs = Math.max(2000, Number(pruneTimeoutMs) || 11000);
+    this.explicitTargets = Array.isArray(explicitTargets) ? explicitTargets : null;
+    this.getHostSummary = typeof getHostSummary === "function" ? getHostSummary : null;
+
+    this.meta = { buildName: "", pieceCount: 0 };
+    this.peers = new Map(); // instanceId -> peer info
+    this.rooms = new Map(); // roomId -> room info
+    this.socket = null;
+    this.beaconTimer = null;
+    this.pruneTimer = null;
+    this.started = false;
+  }
+
+  getPeers() {
+    return Array.from(this.peers.values()).sort((a, b) => {
+      if (a.status === "hosting" && b.status !== "hosting") return -1;
+      if (b.status === "hosting" && a.status !== "hosting") return 1;
+      return (b.lastSeen || 0) - (a.lastSeen || 0);
+    });
+  }
+
+  getRooms() {
+    return Array.from(this.rooms.values()).sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0));
+  }
+
+  getSnapshot() {
+    return {
+      instanceId: this.instanceId,
+      hostname: this.hostname,
+      discoverable: this.discoverable,
+      peers: this.getPeers(),
+      rooms: this.getRooms(),
+    };
+  }
+
+  updateMeta({ builderName, buildName, pieceCount } = {}) {
+    if (typeof builderName === "string" && builderName.trim()) {
+      this.builderName = builderName.trim().slice(0, 48);
+    }
+    if (typeof buildName === "string") {
+      this.meta.buildName = buildName.trim().slice(0, 80);
+    }
+    if (Number.isFinite(Number(pieceCount))) {
+      this.meta.pieceCount = Math.max(0, Number(pieceCount));
+    }
+    if (this.started && this.discoverable) this.broadcastPresence();
+  }
+
+  setDiscoverable(enabled) {
+    const next = Boolean(enabled);
+    if (next === this.discoverable) return this.getSnapshot();
+    this.discoverable = next;
+    if (this.started) {
+      if (this.discoverable) this.broadcastPresence();
+      else this.broadcastBye();
+    }
+    this.emit("update", this.getSnapshot());
+    return this.getSnapshot();
+  }
+
+  buildPresencePacket() {
+    const hostSummary = this.getHostSummary ? this.getHostSummary() : null;
+    return Buffer.from(
+      JSON.stringify({
+        magic: "RSDW_LAN_APP_V1",
+        instanceId: this.instanceId,
+        hostname: this.hostname,
+        builderName: this.builderName,
+        appVersion: this.appVersion,
+        status: hostSummary ? "hosting" : "online",
+        buildName: hostSummary?.buildName || this.meta.buildName || "",
+        pieceCount: hostSummary ? Number(hostSummary.pieceCount || 0) : Number(this.meta.pieceCount || 0),
+        room: hostSummary
+          ? {
+              roomId: hostSummary.roomId,
+              roomName: hostSummary.roomName,
+              port: hostSummary.port,
+              hasPin: Boolean(hostSummary.hasPin),
+              playerCount: Number(hostSummary.playerCount || 1),
+              maxPlayers: Number(hostSummary.maxPlayers || 8),
+              moddedKitCount: Number(hostSummary.moddedKitCount || 0),
+            }
+          : null,
+        lanIps: getLocalLanAddresses().map((x) => x.address),
+        ts: Date.now(),
+      }),
+      "utf8"
+    );
+  }
+
+  broadcastPresence(replyTarget = null) {
+    if (!this.socket || !this.discoverable) return;
+    const buf = this.buildPresencePacket();
+    if (replyTarget?.address) {
+      try {
+        this.socket.send(buf, 0, buf.length, replyTarget.port || this.discoveryPort, replyTarget.address);
+      } catch {}
+      return;
+    }
+    sendUdpMultiTarget(this.socket, buf, this.discoveryPort, this.explicitTargets);
+  }
+
+  broadcastBye() {
+    if (!this.socket) return;
+    const buf = Buffer.from(
+      JSON.stringify({ magic: "RSDW_LAN_BYE_V1", instanceId: this.instanceId, ts: Date.now() }),
+      "utf8"
+    );
+    sendUdpMultiTarget(this.socket, buf, this.discoveryPort, this.explicitTargets);
+  }
+
+  probeNow() {
+    if (!this.socket) return this.getSnapshot();
+    const buf = Buffer.from(
+      JSON.stringify({ magic: "RSDW_LAN_PROBE_V1", instanceId: this.instanceId, ts: Date.now() }),
+      "utf8"
+    );
+    sendUdpMultiTarget(this.socket, buf, this.discoveryPort, this.explicitTargets);
+    if (this.discoverable) this.broadcastPresence();
+    return this.getSnapshot();
+  }
+
+  sendInvite({ targetIp, targetPort = 0, targetInstanceId = "", roomName = "", host = "", port = DEFAULT_COOP_PORT, pin = "", pieceCount = 0, moddedKitCount = 0 } = {}) {
+    if (!this.socket || !targetIp) return { ok: false, error: "Target LAN IP is required." };
+    const invite = {
+      magic: "RSDW_LAN_INVITE_V1",
+      inviteId: crypto.randomUUID(),
+      fromInstanceId: this.instanceId,
+      fromName: this.builderName,
+      fromHostname: this.hostname,
+      targetInstanceId: String(targetInstanceId || ""),
+      roomName: String(roomName || "Co-Op Build").slice(0, 80),
+      host: String(host || getLocalLanAddresses()[0]?.address || "127.0.0.1"),
+      port: Number(port) || DEFAULT_COOP_PORT,
+      pin: String(pin || ""),
+      pieceCount: Number(pieceCount || 0),
+      moddedKitCount: Number(moddedKitCount || 0),
+      ts: Date.now(),
+    };
+    const buf = Buffer.from(JSON.stringify(invite), "utf8");
+    const destPort = Number(targetPort) || this.discoveryPort;
+    try {
+      this.socket.send(buf, 0, buf.length, destPort, targetIp);
+      return { ok: true, inviteId: invite.inviteId };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
+  handlePacket(msg, rinfo) {
+    let data = null;
+    try { data = JSON.parse(msg.toString("utf8")); } catch { return; }
+    if (!data || typeof data !== "object") return;
+    const senderIp = rinfo?.address || (Array.isArray(data.lanIps) && data.lanIps[0]) || "127.0.0.1";
+
+    if (data.magic === "RSDW_LAN_PROBE_V1") {
+      if (data.instanceId === this.instanceId) return;
+      if (this.discoverable) {
+        this.broadcastPresence({ address: senderIp, port: rinfo?.port || this.discoveryPort });
+      }
+      return;
+    }
+
+    if (data.magic === "RSDW_LAN_BYE_V1") {
+      if (!data.instanceId || data.instanceId === this.instanceId) return;
+      let changed = false;
+      const old = this.peers.get(data.instanceId);
+      if (old) {
+        this.peers.delete(data.instanceId);
+        if (old.room?.roomId) this.rooms.delete(old.room.roomId);
+        changed = true;
+      }
+      if (changed) {
+        this.emit("rooms", this.getRooms());
+        this.emit("update", this.getSnapshot());
+      }
+      return;
+    }
+
+    if (data.magic === "RSDW_LAN_INVITE_V1") {
+      if (data.fromInstanceId === this.instanceId) return;
+      if (data.targetInstanceId && data.targetInstanceId !== this.instanceId) return;
+      this.emit("invite", {
+        inviteId: data.inviteId || crypto.randomUUID(),
+        fromInstanceId: data.fromInstanceId || "",
+        fromName: data.fromName || "Builder",
+        fromHostname: data.fromHostname || senderIp,
+        roomName: data.roomName || "Co-Op Build",
+        host: senderIp || data.host,
+        port: Number(data.port || DEFAULT_COOP_PORT),
+        pin: String(data.pin || ""),
+        pieceCount: Number(data.pieceCount || 0),
+        moddedKitCount: Number(data.moddedKitCount || 0),
+        receivedAt: Date.now(),
+      });
+      return;
+    }
+
+    if (data.magic === "RSDW_LAN_APP_V1" && data.instanceId) {
+      if (data.instanceId === this.instanceId) return;
+      const peer = {
+        instanceId: String(data.instanceId),
+        hostname: String(data.hostname || senderIp),
+        builderName: String(data.builderName || "Builder"),
+        appVersion: String(data.appVersion || ""),
+        status: data.status === "hosting" ? "hosting" : "online",
+        buildName: String(data.buildName || ""),
+        pieceCount: Number(data.pieceCount || 0),
+        host: senderIp,
+        udpPort: Number(rinfo?.port || this.discoveryPort),
+        lanIps: Array.isArray(data.lanIps) ? data.lanIps : [senderIp],
+        room: data.room && typeof data.room === "object" ? { ...data.room, host: senderIp } : null,
+        lastSeen: Date.now(),
+      };
+      this.peers.set(peer.instanceId, peer);
+      if (peer.status === "hosting" && peer.room?.roomId) {
+        this.rooms.set(peer.room.roomId, {
+          roomId: peer.room.roomId,
+          roomName: peer.room.roomName || "Co-Op Room",
+          hostName: peer.builderName,
+          hostname: peer.hostname,
+          buildName: peer.buildName || "Build",
+          pieceCount: peer.pieceCount,
+          playerCount: Number(peer.room.playerCount || 1),
+          maxPlayers: Number(peer.room.maxPlayers || 8),
+          hasPin: Boolean(peer.room.hasPin),
+          moddedKitCount: Number(peer.room.moddedKitCount || 0),
+          host: senderIp,
+          port: Number(peer.room.port || DEFAULT_COOP_PORT),
+          lastSeen: Date.now(),
+        });
+      }
+      this.emit("rooms", this.getRooms());
+      this.emit("update", this.getSnapshot());
+      return;
+    }
+
+    if (data.magic === "RSDW_COOP_V1" && data.roomId) {
+      const ownHost = this.getHostSummary ? this.getHostSummary() : null;
+      if (ownHost && ownHost.roomId === data.roomId) return;
+      this.rooms.set(data.roomId, {
+        roomId: data.roomId,
+        roomName: data.roomName || "Co-Op Room",
+        hostName: data.hostName || "Host",
+        hostname: data.hostname || senderIp,
+        buildName: data.buildName || "Build",
+        pieceCount: Number(data.pieceCount || 0),
+        playerCount: Number(data.playerCount || 1),
+        maxPlayers: Number(data.maxPlayers || 8),
+        hasPin: Boolean(data.hasPin),
+        moddedKitCount: Number(data.moddedKitCount || 0),
+        host: senderIp,
+        port: Number(data.port || DEFAULT_COOP_PORT),
+        lastSeen: Date.now(),
+      });
+      this.emit("rooms", this.getRooms());
+      this.emit("update", this.getSnapshot());
+    }
+  }
+
+  async start() {
+    if (this.socket) return this.getSnapshot();
+    const sock = dgram.createSocket({ type: "udp4", reuseAddr: true });
+    sock.on("error", () => {});
+    sock.on("message", (msg, rinfo) => this.handlePacket(msg, rinfo));
+
+    await new Promise((resolve) => {
+      sock.once("error", () => resolve());
+      sock.bind(this.discoveryPort, "0.0.0.0", () => {
+        try { sock.setBroadcast(true); } catch {}
+        try { sock.setMulticastTTL(2); } catch {}
+        try { sock.setMulticastLoopback(true); } catch {}
+        for (const iface of getLocalLanAddresses()) {
+          try { sock.addMembership(DEFAULT_LAN_MULTICAST_ADDR, iface.address); } catch {}
+        }
+        try { sock.addMembership(DEFAULT_LAN_MULTICAST_ADDR); } catch {}
+        resolve();
+      });
+    });
+
+    this.socket = sock;
+    this.started = true;
+    this.probeNow();
+
+    this.beaconTimer = setInterval(() => {
+      if (this.discoverable) this.broadcastPresence();
+    }, this.beaconIntervalMs);
+    this.beaconTimer.unref?.();
+
+    this.pruneTimer = setInterval(() => {
+      const cutoff = Date.now() - this.pruneTimeoutMs;
+      let changed = false;
+      for (const [id, p] of this.peers.entries()) {
+        if (p.lastSeen < cutoff) { this.peers.delete(id); changed = true; }
+      }
+      for (const [id, r] of this.rooms.entries()) {
+        if (r.lastSeen < cutoff) { this.rooms.delete(id); changed = true; }
+      }
+      if (changed) {
+        this.emit("rooms", this.getRooms());
+        this.emit("update", this.getSnapshot());
+      }
+    }, Math.min(3500, Math.floor(this.pruneTimeoutMs / 2)));
+    this.pruneTimer.unref?.();
+
+    return this.getSnapshot();
+  }
+
+  stop() {
+    if (this.started && this.discoverable) this.broadcastBye();
+    this.started = false;
+    if (this.beaconTimer) { clearInterval(this.beaconTimer); this.beaconTimer = null; }
+    if (this.pruneTimer) { clearInterval(this.pruneTimer); this.pruneTimer = null; }
+    if (this.socket) {
+      try { this.socket.close(); } catch {}
+      this.socket = null;
+    }
+    this.peers.clear();
     this.rooms.clear();
   }
 }
@@ -1609,15 +2004,18 @@ class CoopGuestClient extends EventEmitter {
 module.exports = {
   DEFAULT_COOP_PORT,
   DEFAULT_LAN_DISCOVERY_PORT,
+  DEFAULT_LAN_MULTICAST_ADDR,
   encodeWsFrame,
   WsFrameParser,
   parseCoopAddress,
   getLocalLanAddresses,
+  getLanBroadcastTargets,
   guessDefaultGateway,
   detectPublicIp,
   testCoopEndpoint,
   CoopRoomState,
   CoopHostServer,
   CoopLanScanner,
+  CoopLanPresence,
   CoopGuestClient,
 };

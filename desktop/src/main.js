@@ -75,6 +75,7 @@ const { createDiscordRpcManager } = require("./discord-rpc");
 const {
   CoopHostServer,
   CoopLanScanner,
+  CoopLanPresence,
   CoopGuestClient,
   DEFAULT_COOP_PORT,
   parseCoopAddress,
@@ -172,6 +173,7 @@ let discordRpc = null;
 let coopHost = null;
 let coopGuest = null;
 let coopLanScanner = null;
+let coopLanPresence = null;
 let vanillaSyncAbort = null;
 let rendererBridgeReady = false;
 let bridgeFilePath = "";
@@ -1693,6 +1695,7 @@ function registerIpcHandlers(envPaths) {
     try {
       await host.start();
       coopHost = host;
+      coopLanPresence?.broadcastPresence?.();
       return { ok: true, state: getCoopStatePayload() };
     } catch (err) {
       await host.stop().catch(() => {});
@@ -1702,6 +1705,7 @@ function registerIpcHandlers(envPaths) {
 
   ipcMain.handle("rsdw:coop-stop", async () => {
     await stopAnyActiveCoop();
+    coopLanPresence?.broadcastPresence?.();
     sendToRenderer("rsdw:coop-event", { type: "session_ended", state: getCoopStatePayload() });
     return { ok: true, state: getCoopStatePayload() };
   });
@@ -1781,20 +1785,73 @@ function registerIpcHandlers(envPaths) {
     return { ok: coopHost.setPeerRole(peerId, role), state: getCoopStatePayload() };
   });
 
-  ipcMain.handle("rsdw:coop-lan-scan", () => {
-    if (!coopLanScanner) {
-      coopLanScanner = new CoopLanScanner();
-      coopLanScanner.on("rooms", (rooms) => sendToRenderer("rsdw:coop-lan-rooms", rooms));
-    }
-    return { ok: true, rooms: coopLanScanner.start() };
+  async function ensureLanPresenceStarted() {
+    if (coopLanPresence) return coopLanPresence;
+    const cfg = loadConfig();
+    const presence = new CoopLanPresence({
+      builderName: cfg.profile?.displayName || "Builder",
+      appVersion: app.getVersion(),
+      discoverable: cfg.lanDiscoverable !== false,
+      getHostSummary: () => (coopHost ? coopHost.getRoomSummary() : null),
+    });
+    presence.on("update", (snap) => {
+      sendToRenderer("rsdw:coop-lan-state", snap);
+      sendToRenderer("rsdw:coop-lan-rooms", snap.rooms || []);
+    });
+    presence.on("invite", (invite) => {
+      sendToRenderer("rsdw:coop-lan-invite", invite);
+    });
+    coopLanPresence = presence;
+    await presence.start().catch(() => {});
+    return presence;
+  }
+
+  ipcMain.handle("rsdw:coop-lan-state", async () => {
+    const p = await ensureLanPresenceStarted();
+    return { ok: true, ...p.getSnapshot() };
+  });
+
+  ipcMain.handle("rsdw:coop-lan-scan", async () => {
+    const p = await ensureLanPresenceStarted();
+    const snap = p.probeNow();
+    return { ok: true, ...snap };
   });
 
   ipcMain.handle("rsdw:coop-lan-stop", () => {
-    if (coopLanScanner) {
-      coopLanScanner.stop();
-      coopLanScanner = null;
-    }
+    // Keep always-on LAN presence active so open PCs remain discoverable; user controls visibility via lanDiscoverable toggle.
     return { ok: true };
+  });
+
+  ipcMain.handle("rsdw:coop-lan-discoverable", async (_evt, { enabled = true } = {}) => {
+    const flag = Boolean(enabled);
+    saveConfig({ lanDiscoverable: flag });
+    const p = await ensureLanPresenceStarted();
+    return { ok: true, ...p.setDiscoverable(flag) };
+  });
+
+  ipcMain.handle("rsdw:coop-lan-meta", async (_evt, meta = {}) => {
+    const p = await ensureLanPresenceStarted();
+    p.updateMeta(meta || {});
+    return { ok: true };
+  });
+
+  ipcMain.handle("rsdw:coop-lan-invite", async (_evt, { targetIp = "", targetPort = 0, targetInstanceId = "" } = {}) => {
+    if (!coopHost) {
+      return { ok: false, error: "Start hosting a Co-Op room first before sending an invite." };
+    }
+    const p = await ensureLanPresenceStarted();
+    const summary = coopHost.getRoomSummary();
+    return p.sendInvite({
+      targetIp,
+      targetPort,
+      targetInstanceId,
+      roomName: summary.roomName,
+      host: getLocalLanAddresses()[0]?.address || "127.0.0.1",
+      port: summary.port,
+      pin: coopHost.pin || "",
+      pieceCount: summary.pieceCount,
+      moddedKitCount: summary.moddedKitCount,
+    });
   });
 
   // Offline / Online World Save (.sav) Reader, Implanter & World Edit Mode
@@ -2432,6 +2489,8 @@ async function createMainWindow() {
       enabled: initCfg.discordRichPresence !== false,
       onStatusChange: (status) => sendToRenderer("rsdw:discord-rpc-status-changed", status),
     });
+    // Start always-on LAN Presence & Radar so computers on the LAN discover each other automatically
+    ensureLanPresenceStarted().catch(() => {});
   }
   registerIpcHandlers(envPaths);
 
@@ -2699,6 +2758,10 @@ app.whenReady().then(createMainWindow).catch((err) => {
 });
 
 app.on("window-all-closed", async () => {
+  if (coopLanPresence) {
+    try { coopLanPresence.stop(); } catch {}
+    coopLanPresence = null;
+  }
   if (coopLanScanner) {
     try { coopLanScanner.stop(); } catch {}
     coopLanScanner = null;

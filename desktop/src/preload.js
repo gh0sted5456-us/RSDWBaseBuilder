@@ -207,7 +207,13 @@ contextBridge.exposeInMainWorld("rsdwDesktop", {
     setPeerRole: (peerId, role) => ipcRenderer.invoke("rsdw:coop-set-role", { peerId, role }),
     scanLan: () => ipcRenderer.invoke("rsdw:coop-lan-scan"),
     stopScanLan: () => ipcRenderer.invoke("rsdw:coop-lan-stop"),
+    getLanState: () => ipcRenderer.invoke("rsdw:coop-lan-state"),
+    setLanDiscoverable: (enabled) => ipcRenderer.invoke("rsdw:coop-lan-discoverable", { enabled: Boolean(enabled) }),
+    updateLanMeta: (meta) => ipcRenderer.invoke("rsdw:coop-lan-meta", meta || {}),
+    sendLanInvite: (opts) => ipcRenderer.invoke("rsdw:coop-lan-invite", opts || {}),
     onEvent: (cb) => subscribe("rsdw:coop-event", cb),
     onLanRooms: (cb) => subscribe("rsdw:coop-lan-rooms", cb),
+    onLanState: (cb) => subscribe("rsdw:coop-lan-state", cb),
+    onLanInvite: (cb) => subscribe("rsdw:coop-lan-invite", cb),
   },
 });

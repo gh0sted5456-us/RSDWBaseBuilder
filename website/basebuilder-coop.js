@@ -56,6 +56,10 @@ export function initCoopUi({ api, bridge, getProfile, onStatusChange, onOpenBuil
     locks: {},
     chat: [],
     lanRooms: [],
+    lanPeers: [],
+    lanDiscoverable: true,
+    lanHostname: "",
+    pendingInvite: null,
     lanAddresses: [],
     gatewayIp: "192.168.1.1",
     publicIp: "",
@@ -93,6 +97,9 @@ export function initCoopUi({ api, bridge, getProfile, onStatusChange, onOpenBuil
   let presenceTimer = 0;
   let lastPresenceSig = "";
   let hudEl = null;
+  let inviteToastEl = null;
+  let inviteDismissTimer = 0;
+  let metaSyncTimer = 0;
 
   function resolvePlayerName(explicit = "") {
     const clean = String(explicit || "").trim();
@@ -110,14 +117,97 @@ export function initCoopUi({ api, bridge, getProfile, onStatusChange, onOpenBuil
   }
 
   function emitStatus() {
+    const lanTotal = Math.max(state.lanPeers?.length || 0, state.lanRooms?.length || 0);
     onStatusChange?.({
       mode: state.mode,
       connected: state.connected,
       playerCount: state.peers?.length || 0,
       roomName: state.room?.roomName || "",
       role: state.self?.role || "",
+      lanPeerCount: state.lanPeers?.length || 0,
+      lanRoomCount: state.lanRooms?.length || 0,
+      lanTotal,
     });
     renderHud();
+  }
+
+  function syncLocalLanMeta() {
+    if (typeof coopApi.updateLanMeta !== "function") return;
+    const meta = bridge.getActiveBuildMeta?.() || {};
+    coopApi.updateLanMeta({
+      builderName: resolvePlayerName(state.hostDraft.hostName),
+      buildName: String(meta.buildName || "").trim(),
+      pieceCount: Number(meta.placedCount || 0),
+    }).catch(() => {});
+  }
+
+  window.addEventListener("rsdw-scene-changed", () => {
+    clearTimeout(metaSyncTimer);
+    metaSyncTimer = setTimeout(syncLocalLanMeta, 600);
+  });
+
+  function applyLanSnapshot(snap) {
+    if (!snap || typeof snap !== "object") return;
+    if (Array.isArray(snap.rooms)) state.lanRooms = snap.rooms;
+    if (Array.isArray(snap.peers)) state.lanPeers = snap.peers;
+    if (typeof snap.discoverable === "boolean") state.lanDiscoverable = snap.discoverable;
+    if (snap.hostname) state.lanHostname = snap.hostname;
+    emitStatus();
+    if (state.tabActive && containerEl) renderTab(containerEl);
+  }
+
+  function ensureInviteToastEl() {
+    if (inviteToastEl && document.body.contains(inviteToastEl)) return inviteToastEl;
+    inviteToastEl = document.createElement("div");
+    inviteToastEl.id = "coop-invite-toast";
+    inviteToastEl.className = "rsdw-coop-invite-toast";
+    inviteToastEl.hidden = true;
+    document.body.appendChild(inviteToastEl);
+    return inviteToastEl;
+  }
+
+  function dismissPendingInvite() {
+    state.pendingInvite = null;
+    if (inviteDismissTimer) { clearTimeout(inviteDismissTimer); inviteDismissTimer = 0; }
+    if (inviteToastEl) inviteToastEl.hidden = true;
+  }
+
+  function renderInviteToast() {
+    const el = ensureInviteToastEl();
+    const inv = state.pendingInvite;
+    if (!inv) {
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    el.innerHTML = `
+      <div class="rsdw-coop-invite-toast__head">
+        <span class="rsdw-source-tag rsdw-source-tag--runeschema">LAN Co-Op Invite</span>
+        <button type="button" id="coop-inv-close" class="rsdw-coop-invite-toast__x" aria-label="Dismiss">&times;</button>
+      </div>
+      <div class="rsdw-coop-invite-toast__title">
+        <strong>${escapeHtml(inv.fromName)}</strong> <span>(${escapeHtml(inv.fromHostname)})</span> invited you to build
+      </div>
+      <div class="rsdw-coop-invite-toast__meta">
+        <strong>${escapeHtml(inv.roomName)}</strong> &bull; ${Number(inv.pieceCount || 0).toLocaleString()} pcs${inv.moddedKitCount ? ` &bull; ${inv.moddedKitCount} mod kit(s)` : ""} &bull; <code>${escapeHtml(inv.host)}:${inv.port}</code>
+      </div>
+      <div class="rsdw-btn-row" style="justify-content:flex-end;margin-top:8px;">
+        <button type="button" id="coop-inv-decline" class="rsdw-btn rsdw-btn--sm">Decline</button>
+        <button type="button" id="coop-inv-accept" class="rsdw-btn rsdw-btn--sm rsdw-btn--success">Accept &amp; Join</button>
+      </div>
+    `;
+    el.querySelector("#coop-inv-close")?.addEventListener("click", dismissPendingInvite);
+    el.querySelector("#coop-inv-decline")?.addEventListener("click", dismissPendingInvite);
+    el.querySelector("#coop-inv-accept")?.addEventListener("click", () => {
+      const target = state.pendingInvite;
+      dismissPendingInvite();
+      if (!target) return;
+      joinRoom({
+        address: `${target.host}:${target.port}`,
+        pin: target.pin || "",
+        name: resolvePlayerName(state.joinDraft.name),
+      });
+    });
   }
 
   function stopPresenceLoop() {
@@ -180,8 +270,25 @@ export function initCoopUi({ api, bridge, getProfile, onStatusChange, onOpenBuil
 
   coopApi.onLanRooms((rooms) => {
     state.lanRooms = Array.isArray(rooms) ? rooms : [];
-    if (state.tabActive && containerEl && !state.connected) renderTab(containerEl);
+    emitStatus();
+    if (state.tabActive && containerEl) renderTab(containerEl);
   });
+
+  coopApi.onLanState?.((snap) => applyLanSnapshot(snap));
+  coopApi.onLanInvite?.((invite) => {
+    if (!invite) return;
+    state.pendingInvite = invite;
+    if (inviteDismissTimer) clearTimeout(inviteDismissTimer);
+    inviteDismissTimer = setTimeout(dismissPendingInvite, 45000);
+    renderInviteToast();
+    bridge.showNotice?.(`LAN Co-Op invite from ${invite.fromName} (${invite.roomName})`);
+  });
+
+  // Prime always-on LAN radar immediately on app launch
+  coopApi.getLanState?.().then((snap) => {
+    if (snap) applyLanSnapshot(snap);
+    syncLocalLanMeta();
+  }).catch(() => {});
 
   coopApi.onEvent(async (ev) => {
     if (!ev || typeof ev !== "object") return;
@@ -606,6 +713,57 @@ export function initCoopUi({ api, bridge, getProfile, onStatusChange, onOpenBuil
     targetEl.querySelector("#coop-test-public-port")?.addEventListener("click", testMyPublicPort);
   }
 
+  async function sendInviteToLanPeer(peer, { hostFirst = false } = {}) {
+    if (!peer?.host) return;
+    if (hostFirst && (!state.connected || state.mode !== "host")) {
+      await startHosting();
+      if (!state.connected || state.mode !== "host") return;
+    }
+    try {
+      const res = await coopApi.sendLanInvite?.({
+        targetIp: peer.host,
+        targetPort: peer.udpPort || 47841,
+        targetInstanceId: peer.instanceId || "",
+      });
+      if (res?.ok) {
+        state.notice = `Sent Co-Op invite to ${peer.builderName} (${peer.hostname})!`;
+        bridge.showNotice?.(state.notice);
+      } else {
+        state.error = res?.error || "Could not send LAN invite.";
+      }
+    } catch (err) {
+      state.error = err?.message || String(err);
+    }
+    if (containerEl) renderTab(containerEl);
+  }
+
+  function renderNearbyLanPeersHtml({ isHosting = false } = {}) {
+    const openOnlyPeers = (state.lanPeers || []).filter((p) => p.status !== "hosting");
+    if (!openOnlyPeers.length) {
+      return isHosting
+        ? `<div class="rsdw-muted" style="font-size:0.76rem;">No other idle PCs running RSDW Base Builder detected on LAN right now.</div>`
+        : "";
+    }
+    return openOnlyPeers
+      .map(
+        (p) => `
+          <div class="rsdw-check-row is-done" style="flex-wrap:wrap;gap:8px;">
+            <div class="rsdw-check-copy">
+              <div class="rsdw-btn-row" style="gap:6px;">
+                <strong>${escapeHtml(p.builderName)}</strong>
+                <span class="rsdw-source-tag rsdw-source-tag--base">${escapeHtml(p.hostname)}</span>
+                <span class="rsdw-source-tag rsdw-source-tag--paks">App Open</span>
+              </div>
+              <div class="rsdw-muted" style="font-size:0.73rem;margin-top:2px;">
+                <code>${escapeHtml(p.host)}</code>${p.buildName ? ` &bull; ${escapeHtml(p.buildName)} (${Number(p.pieceCount || 0).toLocaleString()} pcs)` : ""}${p.appVersion ? ` &bull; v${escapeHtml(p.appVersion)}` : ""}
+              </div>
+            </div>
+            <button type="button" class="rsdw-btn rsdw-btn--sm ${isHosting ? "rsdw-btn--info" : "rsdw-btn--success"}" data-lan-invite-peer="${escapeHtml(p.instanceId)}" data-invite-host-first="${isHosting ? "0" : "1"}" ${state.busy ? "disabled" : ""}>${isHosting ? "Send Invite" : "Host &amp; Invite"}</button>
+          </div>`
+      )
+      .join("");
+  }
+
   function renderTab(targetEl) {
     containerEl = targetEl;
     if (!targetEl) return;
@@ -708,7 +866,34 @@ export function initCoopUi({ api, bridge, getProfile, onStatusChange, onOpenBuil
           <h3 style="margin-bottom:8px;">Connected Builders (${state.peers.length})</h3>
           <div class="rsdw-checklist">${peersRows}</div>
         </div>
+
+        ${
+          isHost
+            ? `<div class="rsdw-card">
+                 <div class="rsdw-card__row" style="margin-bottom:8px;">
+                   <div>
+                     <h3>Computers Open on LAN (${(state.lanPeers || []).filter((p) => p.status !== "hosting").length})</h3>
+                     <div class="rsdw-muted" style="font-size:0.74rem;">Anyone running RSDW Base Builder on your Wi-Fi / LAN shows up here for a 1-click invite.</div>
+                   </div>
+                   <button type="button" id="coop-lan-probe" class="rsdw-btn rsdw-btn--sm">Scan LAN</button>
+                 </div>
+                 <div class="rsdw-checklist">${renderNearbyLanPeersHtml({ isHosting: true })}</div>
+               </div>`
+            : ""
+        }
       `;
+
+      targetEl.querySelector("#coop-lan-probe")?.addEventListener("click", async () => {
+        const snap = await coopApi.scanLan?.().catch(() => null);
+        if (snap) applyLanSnapshot(snap);
+        bridge.showNotice?.("Scanned local network for open RSDW Base Builder PCs.");
+      });
+      for (const btn of targetEl.querySelectorAll("[data-lan-invite-peer]")) {
+        btn.addEventListener("click", () => {
+          const peer = (state.lanPeers || []).find((p) => p.instanceId === btn.dataset.lanInvitePeer);
+          if (peer) sendInviteToLanPeer(peer, { hostFirst: false });
+        });
+      }
 
       targetEl.querySelector("#coop-copy-lan")?.addEventListener("click", () => {
         navigator.clipboard?.writeText(lanInviteLink).catch(() => {});
@@ -910,8 +1095,22 @@ export function initCoopUi({ api, bridge, getProfile, onStatusChange, onOpenBuil
           ${recentHtml}
 
           <div class="rsdw-divider-top" style="margin-top:12px;padding-top:10px;">
-            <div class="rsdw-muted" style="font-size:0.72rem;font-weight:800;text-transform:uppercase;letter-spacing:0.06em;margin-bottom:6px;">Nearby on LAN</div>
-            <div class="rsdw-checklist">${lanListHtml}</div>
+            <div class="rsdw-card__row" style="margin-bottom:6px;gap:8px;">
+              <div class="rsdw-muted" style="font-size:0.72rem;font-weight:800;text-transform:uppercase;letter-spacing:0.06em;">
+                Nearby on LAN (${state.lanRooms.length} room${state.lanRooms.length === 1 ? "" : "s"} &middot; ${(state.lanPeers || []).filter((p) => p.status !== "hosting").length} PC${(state.lanPeers || []).filter((p) => p.status !== "hosting").length === 1 ? "" : "s"} open)
+              </div>
+              <div class="rsdw-btn-row" style="gap:8px;">
+                <label class="mod-filter-toggle" style="font-size:0.72rem;" title="Allow other PCs on your Wi-Fi/LAN to see that this PC has RSDW Base Builder open">
+                  <input id="coop-lan-discoverable" type="checkbox" ${state.lanDiscoverable ? "checked" : ""} />
+                  <span>Broadcast PC</span>
+                </label>
+                <button type="button" id="coop-lan-probe" class="rsdw-btn rsdw-btn--xs">Scan LAN</button>
+              </div>
+            </div>
+            <div class="rsdw-checklist">
+              ${lanListHtml}
+              ${renderNearbyLanPeersHtml({ isHosting: false })}
+            </div>
           </div>
         </div>
       </div>
@@ -1075,6 +1274,24 @@ export function initCoopUi({ api, bridge, getProfile, onStatusChange, onOpenBuil
       });
     }
 
+    targetEl.querySelector("#coop-lan-probe")?.addEventListener("click", async () => {
+      const snap = await coopApi.scanLan?.().catch(() => null);
+      if (snap) applyLanSnapshot(snap);
+      bridge.showNotice?.("Scanned local network for RSDW Base Builder PCs & Co-Op rooms.");
+    });
+    targetEl.querySelector("#coop-lan-discoverable")?.addEventListener("change", async (e) => {
+      const snap = await coopApi.setLanDiscoverable?.(Boolean(e.target.checked)).catch(() => null);
+      if (snap) applyLanSnapshot(snap);
+      bridge.showNotice?.(e.target.checked ? "This PC is now discoverable on LAN." : "LAN broadcast paused for this PC.");
+    });
+    for (const btn of targetEl.querySelectorAll("[data-lan-invite-peer]")) {
+      btn.addEventListener("click", () => {
+        syncHost();
+        const peer = (state.lanPeers || []).find((p) => p.instanceId === btn.dataset.lanInvitePeer);
+        if (peer) sendInviteToLanPeer(peer, { hostFirst: btn.dataset.inviteHostFirst === "1" });
+      });
+    }
+
     bindPortForwardGuideEvents(targetEl, lanPrimary, gatewayIp, port);
   }
 
@@ -1084,11 +1301,10 @@ export function initCoopUi({ api, bridge, getProfile, onStatusChange, onOpenBuil
       state.tabActive = true;
       containerEl = targetEl;
       renderTab(targetEl);
+      syncLocalLanMeta();
       await refreshIps();
-      if (!state.connected) {
-        const res = await coopApi.scanLan().catch(() => null);
-        if (res?.rooms) state.lanRooms = res.rooms;
-      }
+      const res = await coopApi.scanLan().catch(() => null);
+      if (res) applyLanSnapshot(res);
       if (state.tabActive && containerEl) renderTab(containerEl);
     },
     closeTab: () => {

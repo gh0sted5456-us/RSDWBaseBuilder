@@ -301,11 +301,20 @@ export async function initDesktopUi(bridge) {
     getProfile: () => appInfo?.config?.profile || {},
     onStatusChange: (st) => {
       const dot = document.getElementById("desktop-coop-dot");
-      if (dot) dot.classList.toggle("is-online", Boolean(st?.connected));
+      const lanCount = Number(st?.lanTotal || 0);
+      if (dot) {
+        dot.classList.toggle("is-online", Boolean(st?.connected));
+        dot.classList.toggle("is-warn", !st?.connected && lanCount > 0);
+      }
       if (coopPillBtn && coopPillText) {
         coopPillBtn.classList.toggle("is-ok", Boolean(st?.connected));
-        coopPillBtn.classList.toggle("is-muted", !st?.connected);
-        coopPillText.textContent = st?.connected ? `Co-Op · ${st.playerCount || 1}` : "Co-Op";
+        coopPillBtn.classList.toggle("is-warn", !st?.connected && lanCount > 0);
+        coopPillBtn.classList.toggle("is-muted", !st?.connected && lanCount === 0);
+        coopPillText.textContent = st?.connected
+          ? `Co-Op · ${st.playerCount || 1}`
+          : lanCount > 0
+            ? `Co-Op · ${lanCount} LAN`
+            : "Co-Op";
       }
     },
     onOpenBuilder: () => {

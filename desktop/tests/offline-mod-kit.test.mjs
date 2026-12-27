@@ -3846,3 +3846,94 @@ test("Co-Op LAN/Public-IP engine: PIN auth, WebSocket delta sync, locks, spectat
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("CoopLanPresence broadcasts & discovers open PCs on LAN, sends direct invites, and clears on bye", async () => {
+  const { CoopLanPresence, getLanBroadcastTargets, DEFAULT_LAN_MULTICAST_ADDR } = require("../src/coop-engine");
+  const targets = getLanBroadcastTargets();
+  assert.ok(targets.includes("255.255.255.255"));
+  assert.ok(targets.includes(DEFAULT_LAN_MULTICAST_ADDR));
+
+  const testPort = 47941 + Math.floor(Math.random() * 500);
+  let hostRoom = null;
+  const pcA = new CoopLanPresence({
+    discoveryPort: testPort,
+    instanceId: "inst-pc-a",
+    hostname: "GAMING-PC",
+    builderName: "Tat",
+    appVersion: "1.0.11",
+    explicitTargets: [DEFAULT_LAN_MULTICAST_ADDR],
+    beaconIntervalMs: 1000,
+    getHostSummary: () => hostRoom,
+  });
+  const pcB = new CoopLanPresence({
+    discoveryPort: testPort,
+    instanceId: "inst-pc-b",
+    hostname: "LAPTOP-PC",
+    builderName: "J4S",
+    appVersion: "1.0.11",
+    explicitTargets: [DEFAULT_LAN_MULTICAST_ADDR],
+    beaconIntervalMs: 1000,
+  });
+
+  try {
+    const aSeesB = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("PC A did not discover PC B")), 4000);
+      pcA.on("update", (snap) => {
+        if (snap.peers.some((p) => p.instanceId === "inst-pc-b")) { clearTimeout(t); resolve(snap); }
+      });
+    });
+    const bSeesA = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("PC B did not discover PC A")), 4000);
+      pcB.on("update", (snap) => {
+        if (snap.peers.some((p) => p.instanceId === "inst-pc-a")) { clearTimeout(t); resolve(snap); }
+      });
+    });
+
+    pcA.updateMeta({ buildName: "Village Cottage", pieceCount: 49 });
+    await pcA.start();
+    await pcB.start();
+
+    const [snapA, snapB] = await Promise.all([aSeesB, bSeesA]);
+    assert.equal(snapA.peers.find((p) => p.instanceId === "inst-pc-b").hostname, "LAPTOP-PC");
+    const seenA = snapB.peers.find((p) => p.instanceId === "inst-pc-a");
+    assert.equal(seenA.builderName, "Tat");
+    assert.equal(seenA.buildName, "Village Cottage");
+    assert.equal(seenA.pieceCount, 49);
+    assert.equal(seenA.status, "online");
+
+    // Flip PC A to hosting and send a direct 1-click LAN invite to PC B
+    hostRoom = { roomId: "room-42", roomName: "Village Cottage Co-Op", port: 47840, hasPin: true, playerCount: 1, maxPlayers: 8, pieceCount: 49, moddedKitCount: 2 };
+    const bGotInvite = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("PC B did not receive LAN invite")), 4000);
+      pcB.once("invite", (inv) => { clearTimeout(t); resolve(inv); });
+    });
+    const sendRes = pcA.sendInvite({
+      targetIp: DEFAULT_LAN_MULTICAST_ADDR,
+      targetPort: testPort,
+      targetInstanceId: "inst-pc-b",
+      roomName: hostRoom.roomName,
+      port: 47840,
+      pin: "4821",
+      pieceCount: 49,
+      moddedKitCount: 2,
+    });
+    assert.equal(sendRes.ok, true);
+    const inv = await bGotInvite;
+    assert.equal(inv.fromName, "Tat");
+    assert.equal(inv.roomName, "Village Cottage Co-Op");
+    assert.equal(inv.pin, "4821");
+
+    // Turning off discoverable sends RSDW_LAN_BYE_V1 and removes PC A from PC B immediately
+    const bRemovedA = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("PC B did not clear PC A on bye")), 4000);
+      pcB.on("update", (snap) => {
+        if (!snap.peers.some((p) => p.instanceId === "inst-pc-a")) { clearTimeout(t); resolve(snap); }
+      });
+    });
+    pcA.setDiscoverable(false);
+    await bRemovedA;
+  } finally {
+    pcA.stop();
+    pcB.stop();
+  }
+});
