@@ -205,6 +205,7 @@ contextBridge.exposeInMainWorld("rsdwDesktop", {
     sendPing: (position, label = "") => ipcRenderer.invoke("rsdw:coop-ping", { position, label }),
     kickPeer: (peerId, reason) => ipcRenderer.invoke("rsdw:coop-kick", { peerId, reason }),
     setPeerRole: (peerId, role) => ipcRenderer.invoke("rsdw:coop-set-role", { peerId, role }),
+    setColor: (color) => ipcRenderer.invoke("rsdw:coop-set-color", { color }),
     setRoomMods: (opts) => ipcRenderer.invoke("rsdw:coop-set-room-mods", opts || {}),
     broadcastKitZips: (opts) => ipcRenderer.invoke("rsdw:coop-broadcast-kit-zips", opts || {}),
     syncKitZip: (opts) => ipcRenderer.invoke("rsdw:coop-sync-kit-zip", opts || {}),

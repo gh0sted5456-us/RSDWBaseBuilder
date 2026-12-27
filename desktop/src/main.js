@@ -1818,6 +1818,12 @@ function registerIpcHandlers(envPaths) {
     return { ok: coopHost.setPeerRole(peerId, role), state: getCoopStatePayload() };
   });
 
+  ipcMain.handle("rsdw:coop-set-color", (_evt, { color = "" } = {}) => {
+    if (coopHost) return { ok: coopHost.setHostColor(color), state: getCoopStatePayload() };
+    if (coopGuest && coopGuest.connected) return { ok: coopGuest.sendColor(color), state: getCoopStatePayload() };
+    return { ok: false, error: "Not in a Co-Op session" };
+  });
+
   ipcMain.handle("rsdw:coop-set-room-mods", (_evt, { allowedKitIds = null, allowKitZipSync = null } = {}) => {
     if (!coopHost) return { ok: false, error: "Only the room host can change Project Room mods." };
     const summary = coopHost.setAllowedKits(allowedKitIds, { allowKitZipSync });

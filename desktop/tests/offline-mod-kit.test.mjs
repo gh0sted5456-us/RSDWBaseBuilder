@@ -4118,3 +4118,76 @@ test("Project Room per-room mod filtering, Nexus links in /coop/ping, host kit .
     fs.rmSync(clientAppData, { recursive: true, force: true });
   }
 });
+
+test("Co-Op presence persists across lock/chat updates and live player sphere colors sync bidirectionally", async () => {
+  const { CoopHostServer, CoopGuestClient } = require("../src/coop-engine.js");
+  const host = new CoopHostServer({
+    roomName: "POV Presence Room",
+    hostName: "Alice",
+    port: 0,
+    bindHost: "127.0.0.1",
+    lanBroadcast: false,
+  });
+  const guest = new CoopGuestClient();
+  try {
+    const info = await host.start();
+    await guest.connect({ host: "127.0.0.1", port: info.port, name: "Bob" });
+
+    // 1. Host sends camera presence (including navMode) -> Guest stores it inside guest.peers
+    const presEv = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("Did not receive host presence")), 3000);
+      guest.on("event", (ev) => {
+        if (ev.type === "presence" && ev.peerId === "host") { clearTimeout(t); resolve(ev); }
+      });
+    });
+    host.updateHostPresence({ camera: { x: 100, y: 200, z: 300, tx: 100, ty: 800, tz: 300, navMode: "fly" } });
+    await presEv;
+    const hostPeerOnGuest = guest.peers.find((p) => p.peerId === "host");
+    assert.equal(hostPeerOnGuest?.camera?.x, 100);
+    assert.equal(hostPeerOnGuest?.camera?.navMode, "fly");
+
+    // 2. Subsequent chat/locks events MUST NOT wipe cached peer camera on guest
+    const chatEv = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("Did not receive chat")), 3000);
+      guest.on("event", (ev) => {
+        if (ev.type === "chat") { clearTimeout(t); resolve(ev); }
+      });
+    });
+    host.sendHostChat("Watch my build angle!");
+    await chatEv;
+    assert.equal(guest.peers.find((p) => p.peerId === "host")?.camera?.z, 300);
+
+    // 3. Guest updates their 3D sphere color -> Host & Guest both sync color live
+    const hostColorEv = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("Host did not receive guest color")), 3000);
+      host.on("event", (ev) => {
+        if (ev.type === "peer_color" && ev.color === "#f472b6") { clearTimeout(t); resolve(ev); }
+      });
+    });
+    const guestColorAck = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("Guest did not receive color broadcast")), 3000);
+      guest.on("event", (ev) => {
+        if (ev.type === "peer_color" && ev.color === "#f472b6") { clearTimeout(t); resolve(ev); }
+      });
+    });
+    assert.equal(guest.sendColor("#f472b6"), true);
+    await Promise.all([hostColorEv, guestColorAck]);
+    assert.equal(host.getPublicPeerList().find((p) => p.peerId === guest.self.peerId)?.color, "#f472b6");
+
+    // 4. Host updates their 3D sphere color -> Guest receives it without losing host camera
+    const hostSetColorEv = new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("Guest did not receive host color")), 3000);
+      guest.on("event", (ev) => {
+        if (ev.type === "peer_color" && ev.peerId === "host" && ev.color === "#34d399") { clearTimeout(t); resolve(ev); }
+      });
+    });
+    assert.equal(host.setHostColor("#34d399"), true);
+    await hostSetColorEv;
+    const updatedHostPeer = guest.peers.find((p) => p.peerId === "host");
+    assert.equal(updatedHostPeer?.color, "#34d399");
+    assert.equal(updatedHostPeer?.camera?.x, 100);
+  } finally {
+    await guest.disconnect();
+    await host.stop();
+  }
+});

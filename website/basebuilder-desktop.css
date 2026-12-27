@@ -10836,6 +10836,173 @@ html.is-desktop[data-theme-family="architect"][data-theme="glass"] .themed-dialo
   color: #fecaca !important;
 }
 
+/* =========================================================================
+   CO-OP 3D VIEW BANNER, PLAYER COLOR SWATCHES & HUD STREAMLINING
+   ========================================================================= */
+.rsdw-coop-follow-banner {
+  position: fixed;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2350;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(243, 207, 137, 0.45);
+  background: rgba(14, 18, 28, 0.88);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.5);
+  color: var(--rsdw-text, #f5efe6);
+  font-size: 0.77rem;
+  max-width: calc(100vw - 24px);
+}
+.rsdw-coop-follow-banner[hidden] {
+  display: none;
+}
+html.is-home-open .rsdw-coop-follow-banner,
+html.is-manager-open .rsdw-coop-follow-banner,
+html.is-prop-builder-open .rsdw-coop-follow-banner {
+  display: none !important;
+}
+.rsdw-coop-follow-banner__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.rsdw-coop-follow-banner__label em {
+  font-style: normal;
+  font-size: 0.68rem;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(243, 207, 137, 0.16);
+  color: var(--rsdw-accent, #f3cf89);
+}
+.rsdw-coop-follow-seg {
+  display: inline-flex;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+}
+.rsdw-coop-follow-seg button {
+  padding: 3px 9px;
+  border: none;
+  background: transparent;
+  color: var(--rsdw-muted, #c9c0b1);
+  font-size: 0.72rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.rsdw-coop-follow-seg button.is-active {
+  background: rgba(224, 200, 150, 0.24);
+  color: var(--rsdw-accent, #f3cf89);
+}
+
+.rsdw-coop-hud__prefs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  margin-bottom: 6px;
+}
+.rsdw-coop-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.rsdw-coop-swatches > span {
+  font-size: 0.69rem;
+  font-weight: 700;
+  color: var(--rsdw-muted, #c9c0b1);
+  margin-right: 2px;
+}
+.rsdw-coop-swatch {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  min-height: 16px;
+  padding: 0;
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+.rsdw-coop-swatch:hover {
+  transform: scale(1.16);
+}
+.rsdw-coop-swatch.is-active {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.45);
+  transform: scale(1.16);
+}
+.rsdw-coop-peer-row.is-viewing {
+  background: rgba(224, 200, 150, 0.12);
+  border-radius: 6px;
+  padding: 2px 4px;
+}
+
+/* Theme support for Live View Banner */
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .rsdw-coop-follow-banner {
+  background: var(--dm-s1, #14171f) !important;
+  border-color: var(--dm-border, rgba(255, 255, 255, 0.14)) !important;
+  backdrop-filter: none !important;
+}
+html.is-desktop[data-theme="light"]:not([data-theme-family="architect"]) .rsdw-coop-follow-banner {
+  background: rgba(255, 255, 255, 0.94) !important;
+  border-color: rgba(24, 38, 64, 0.18) !important;
+  color: #161d2b !important;
+  box-shadow: 0 10px 28px rgba(20, 34, 62, 0.16) !important;
+}
+html.is-desktop[data-theme="light"]:not([data-theme-family="architect"]) .rsdw-coop-follow-banner__label em {
+  background: rgba(154, 101, 16, 0.14);
+  color: #8a560a;
+}
+html.is-desktop[data-theme="light"]:not([data-theme-family="architect"]) .rsdw-coop-follow-seg {
+  border-color: rgba(24, 38, 64, 0.16);
+  background: rgba(24, 38, 64, 0.05);
+}
+html.is-desktop[data-theme="light"]:not([data-theme-family="architect"]) .rsdw-coop-follow-seg button {
+  color: #475569;
+}
+html.is-desktop[data-theme="light"]:not([data-theme-family="architect"]) .rsdw-coop-follow-seg button.is-active {
+  background: #b87c18;
+  color: #ffffff;
+}
+html.is-desktop[data-theme="light"]:not([data-theme-family="architect"]) .rsdw-coop-swatch.is-active {
+  border-color: #141c2c;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.9);
+}
+html.is-desktop[data-theme-family="architect"][data-theme="light"] .rsdw-coop-follow-banner {
+  background: var(--arch-card, #f8f1e0) !important;
+  border-color: var(--arch-line-strong) !important;
+  color: var(--arch-ink) !important;
+}
+html.is-desktop[data-theme-family="architect"][data-theme="light"] .rsdw-coop-follow-seg button.is-active {
+  background: var(--arch-accent);
+  color: #ffffff;
+}
+html.is-desktop[data-theme-family="architect"][data-theme="dark"] .rsdw-coop-follow-banner,
+html.is-desktop[data-theme-family="architect"][data-theme="glass"] .rsdw-coop-follow-banner {
+  background: rgba(16, 40, 69, 0.9) !important;
+  border-color: var(--arch-line-strong) !important;
+  color: var(--arch-ink, #eaf4ff) !important;
+}
+html.is-desktop[data-theme-family="architect"][data-theme="dark"] .rsdw-coop-follow-seg button.is-active,
+html.is-desktop[data-theme-family="architect"][data-theme="glass"] .rsdw-coop-follow-seg button.is-active {
+  background: rgba(61, 165, 255, 0.3);
+  color: #ffffff;
+}
+
 
 
 

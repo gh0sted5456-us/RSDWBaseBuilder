@@ -1252,6 +1252,25 @@ class CoopHostServer extends EventEmitter {
       return;
     }
 
+    if (type === "peer_color") {
+      const cleanHex = String(msg.color || "").trim();
+      if (!/^#[0-9a-fA-F]{6}$/.test(cleanHex)) return;
+      peer.color = cleanHex;
+      for (const lock of this.state.locks.values()) {
+        if (lock.peerId === peer.peerId) lock.color = cleanHex;
+      }
+      const outMsg = {
+        type: "peer_color",
+        peerId: peer.peerId,
+        color: cleanHex,
+        peers: this.getPublicPeerList(),
+        locks: this.state.getLocksObject(),
+      };
+      this.broadcast(outMsg);
+      this.emit("event", outMsg);
+      return;
+    }
+
     if (type === "selection") {
       const locks = this.state.setPeerSelection(peer, msg.selectedUids || []);
       const outMsg = { type: "locks", locks, peerId: peer.peerId, selectedUids: peer.selectedUids };
@@ -1372,6 +1391,26 @@ class CoopHostServer extends EventEmitter {
       camera,
       cursor,
     });
+  }
+
+  setHostColor(color) {
+    if (!this.hostPeer) return false;
+    const cleanHex = String(color || "").trim();
+    if (!/^#[0-9a-fA-F]{6}$/.test(cleanHex)) return false;
+    this.hostPeer.color = cleanHex;
+    for (const lock of this.state.locks.values()) {
+      if (lock.peerId === this.hostPeer.peerId) lock.color = cleanHex;
+    }
+    const outMsg = {
+      type: "peer_color",
+      peerId: this.hostPeer.peerId,
+      color: cleanHex,
+      peers: this.getPublicPeerList(),
+      locks: this.state.getLocksObject(),
+    };
+    this.broadcast(outMsg);
+    this.emit("event", outMsg);
+    return true;
   }
 
   updateHostSelection(selectedUids = []) {
@@ -1536,6 +1575,8 @@ class CoopHostServer extends EventEmitter {
     if (this.server) {
       const srv = this.server;
       this.server = null;
+      try { srv.closeIdleConnections?.(); } catch {}
+      try { srv.closeAllConnections?.(); } catch {}
       await new Promise((resolve) => srv.close(() => resolve()));
     }
   }
@@ -1574,6 +1615,8 @@ class CoopLanScanner extends EventEmitter {
           maxPlayers: Number(data.maxPlayers || 8),
           hasPin: Boolean(data.hasPin),
           moddedKitCount: Number(data.moddedKitCount || 0),
+          allowKitZipSync: Boolean(data.allowKitZipSync),
+          roomMods: Array.isArray(data.roomMods) ? data.roomMods : [],
           host: hostIp,
           port: Number(data.port || DEFAULT_COOP_PORT),
           lastSeen: Date.now(),
@@ -2012,7 +2055,7 @@ class CoopGuestClient extends EventEmitter {
     try {
       const authRes = await fetch(`http://${this.host}:${this.port}/coop/auth`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Connection: "close" },
         body: JSON.stringify({ pin: String(pin || ""), name: String(name || "Builder"), color }),
         signal: authCtrl.signal,
       });
@@ -2129,7 +2172,9 @@ class CoopGuestClient extends EventEmitter {
 
     // 3. Fetch host's streamable modded kits catalog (non-fatal if empty)
     try {
-      const kRes = await fetch(`http://${this.host}:${this.port}/coop/kits?token=${encodeURIComponent(this.token)}`);
+      const kRes = await fetch(`http://${this.host}:${this.port}/coop/kits?token=${encodeURIComponent(this.token)}`, {
+        headers: { Connection: "close" },
+      });
       if (kRes.ok) {
         const kd = await kRes.json();
         if (kd?.ok) this.remoteKits = { kits: kd.kits || [], targets: kd.targets || [] };
@@ -2157,15 +2202,45 @@ class CoopGuestClient extends EventEmitter {
 
   handleServerMessage(msg) {
     if (!msg || typeof msg !== "object") return;
-    if (msg.type === "peer_joined" && msg.peer) {
+    if (msg.type === "presence" && msg.peerId) {
+      const target = this.peers.find((p) => p.peerId === msg.peerId);
+      if (target) {
+        if (msg.camera !== undefined) target.camera = msg.camera;
+        if (msg.cursor !== undefined) target.cursor = msg.cursor;
+        if (msg.color) target.color = msg.color;
+      }
+    } else if (msg.type === "peer_color") {
+      if (Array.isArray(msg.peers)) {
+        const prevById = new Map(this.peers.map((p) => [p.peerId, p]));
+        this.peers = msg.peers.map((p) => {
+          const prev = prevById.get(p.peerId);
+          return prev && !p.camera && prev.camera ? { ...p, camera: prev.camera, cursor: prev.cursor } : p;
+        });
+      } else if (msg.peerId && msg.color) {
+        const target = this.peers.find((p) => p.peerId === msg.peerId);
+        if (target) target.color = msg.color;
+      }
+      if (this.self && msg.peerId === this.self.peerId && msg.color) this.self.color = msg.color;
+      if (msg.locks) this.locks = msg.locks;
+    } else if (msg.type === "peer_joined" && msg.peer) {
       this.peers = [...this.peers.filter((p) => p.peerId !== msg.peer.peerId), msg.peer];
       if (msg.chat) this.chat.push(msg.chat);
     } else if (msg.type === "peer_left") {
-      this.peers = msg.peers || this.peers.filter((p) => p.peerId !== msg.peerId);
+      const prevById = new Map(this.peers.map((p) => [p.peerId, p]));
+      const nextList = msg.peers || this.peers.filter((p) => p.peerId !== msg.peerId);
+      this.peers = nextList.map((p) => {
+        const prev = prevById.get(p.peerId);
+        return prev && !p.camera && prev.camera ? { ...p, camera: prev.camera, cursor: prev.cursor } : p;
+      });
       if (msg.locks) this.locks = msg.locks;
       if (msg.chat) this.chat.push(msg.chat);
     } else if (msg.type === "peer_role") {
-      this.peers = msg.peers || this.peers;
+      const prevById = new Map(this.peers.map((p) => [p.peerId, p]));
+      const nextList = msg.peers || this.peers;
+      this.peers = nextList.map((p) => {
+        const prev = prevById.get(p.peerId);
+        return prev && !p.camera && prev.camera ? { ...p, camera: prev.camera, cursor: prev.cursor } : p;
+      });
       if (this.self && msg.peerId === this.self.peerId) this.self.role = msg.role;
       if (msg.chat) this.chat.push(msg.chat);
     } else if (msg.type === "locks" && msg.locks) {
@@ -2220,6 +2295,13 @@ class CoopGuestClient extends EventEmitter {
 
   sendPing(position, label = "") {
     return this.send({ type: "ping_loc", position, label });
+  }
+
+  sendColor(color) {
+    const cleanHex = String(color || "").trim();
+    if (!/^#[0-9a-fA-F]{6}$/.test(cleanHex)) return false;
+    if (this.self) this.self.color = cleanHex;
+    return this.send({ type: "peer_color", color: cleanHex });
   }
 
   async proxyRemoteModAsset(relPath, res) {

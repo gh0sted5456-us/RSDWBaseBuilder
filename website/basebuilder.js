@@ -2124,9 +2124,10 @@ import {
   function animate() {
     requestAnimationFrame(animate);
     const rootCls = document.documentElement.classList;
+    const nowPerf = performance.now();
     if (
       document.hidden ||
-      (rendererPerf.pauseWhenUnfocused && !document.hasFocus()) ||
+      (rendererPerf.pauseWhenUnfocused && !document.hasFocus() && !(coopSessionActive && nowPerf <= renderActiveUntil)) ||
       rootCls.contains("is-home-open") ||
       rootCls.contains("is-manager-open") ||
       rootCls.contains("is-prop-builder-open")
@@ -2134,12 +2135,14 @@ import {
       return;
     }
     const fpsLim = Number(rendererPerf.fpsLimit || 0);
-    const nowPerf = performance.now();
     if (fpsLim > 0 && nowPerf - lastRenderedFrameAt < 1000 / fpsLim - 0.5) {
       return;
     }
     const delta = viewHelperClock.getDelta();
     let needsRender = nowPerf <= renderActiveUntil;
+    if (coopSessionActive && stepCoopOverlay(delta)) {
+      needsRender = true;
+    }
     if (viewHelper?.animating) {
       viewHelper.center.copy(controls.target);
       viewHelper.update(delta);
@@ -7051,9 +7054,261 @@ totalEmissiveRadiance += uRsdwVeilColor * (0.28 + rsdwFresnel * 0.95);`
   let coopLastCollectionsSig = "";
   let coopLastBuildName = "";
   let coopOverlayGroup = null;
-  const coopPeerAvatars = new Map(); // peerId -> { group, targetPos, targetLook, color, name }
+  const coopPeerAvatars = new Map(); // peerId -> { group, bodyPivot, bodyMat, ringMat, visorMat, coneMat, labelSprite, targetPos, targetQuat, targetLook, color, name, role, initialized }
   const coopLockOutlines = new Map(); // uid -> THREE.LineSegments
   const coopActivePings = []; // { group, expiresAt }
+  let coopAvatarsVisible = true;
+  let coopFollowState = {
+    peerId: "",
+    mode: "third", // "first" | "third"
+    preCamera: null, // { pos, target, navMode, projection }
+    onChange: null,
+    detachBound: false,
+    applyingCamera: false,
+  };
+  const _coopTmpVecA = new THREE.Vector3();
+  const _coopTmpVecB = new THREE.Vector3();
+  const _coopTmpVecC = new THREE.Vector3();
+  const _coopTmpMat = new THREE.Matrix4();
+  const _coopTmpQuat = new THREE.Quaternion();
+  const _coopUpVec = new THREE.Vector3(0, 1, 0);
+
+  function buildCoopNameplateTexture(name, colorHex, role = "") {
+    const c = document.createElement("canvas");
+    c.width = 320;
+    c.height = 72;
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "rgba(12, 16, 24, 0.88)";
+    ctx.strokeStyle = colorHex || "#60a5fa";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(6, 8, 308, 56, 16);
+    ctx.fill();
+    ctx.stroke();
+
+    // Colored player indicator dot
+    ctx.fillStyle = colorHex || "#60a5fa";
+    ctx.beginPath();
+    ctx.arc(34, 36, 10, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Name text
+    const label = String(name || "Builder").slice(0, 15);
+    const suffix = role === "host" ? " ★" : role === "spectator" ? " 👁" : "";
+    ctx.fillStyle = "#f8fafc";
+    ctx.font = "bold 24px Segoe UI, sans-serif";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`${label}${suffix}`, 54, 37);
+    const tex = new THREE.CanvasTexture(c);
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  function createCoopPeerAvatar(peer) {
+    const colorHex = peer.color || "#60a5fa";
+    const group = new THREE.Group();
+    group.name = `CoopPeer_${peer.peerId}`;
+
+    const bodyPivot = new THREE.Group();
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: colorHex,
+      emissive: colorHex,
+      emissiveIntensity: 0.36,
+      roughness: 0.26,
+      metalness: 0.12,
+    });
+    const bodySphere = new THREE.Mesh(new THREE.SphereGeometry(0.36, 24, 18), bodyMat);
+
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.78,
+    });
+    const haloRing = new THREE.Mesh(new THREE.TorusGeometry(0.47, 0.028, 10, 32), ringMat);
+    haloRing.rotation.x = Math.PI / 2;
+
+    // Front visor/eye cap showing exact facing direction (+Z in Three.js lookAt space)
+    const visorMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: colorHex,
+      emissiveIntensity: 0.55,
+      roughness: 0.15,
+      metalness: 0.1,
+    });
+    const visorMesh = new THREE.Mesh(new THREE.SphereGeometry(0.14, 14, 10), visorMat);
+    visorMesh.scale.set(1.35, 0.65, 0.65);
+    visorMesh.position.set(0, 0.06, 0.33);
+
+    // Translucent view frustum cone ahead of the player body
+    const coneMat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.42,
+    });
+    const coneMesh = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.78, 10, 1, true), coneMat);
+    coneMesh.rotation.x = -Math.PI / 2;
+    coneMesh.position.z = 0.74;
+
+    bodyPivot.add(bodySphere, haloRing, visorMesh, coneMesh);
+    group.add(bodyPivot);
+
+    const tex = buildCoopNameplateTexture(peer.name, colorHex, peer.role);
+    const spriteMat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+    const labelSprite = new THREE.Sprite(spriteMat);
+    labelSprite.scale.set(2.4, 0.54, 1);
+    labelSprite.position.set(0, 0.84, 0);
+    labelSprite.renderOrder = 999;
+    group.add(labelSprite);
+
+    return {
+      group,
+      bodyPivot,
+      bodyMat,
+      ringMat,
+      visorMat,
+      coneMat,
+      labelSprite,
+      targetPos: new THREE.Vector3(),
+      targetLook: new THREE.Vector3(0, 0, 1),
+      targetQuat: new THREE.Quaternion(),
+      color: colorHex,
+      name: String(peer.name || "Builder"),
+      role: String(peer.role || "builder"),
+      initialized: false,
+    };
+  }
+
+  function disposeCoopPeerAvatar(av) {
+    if (!av?.group) return;
+    av.group.traverse((obj) => {
+      if (obj.geometry) obj.geometry.dispose();
+      if (obj.material) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m.map) m.map.dispose();
+          m.dispose();
+        }
+      }
+    });
+  }
+
+  function stopCoopFollow({ restoreCamera = false, reason = "" } = {}) {
+    const prevId = coopFollowState.peerId;
+    if (!prevId) return false;
+    const prevAv = coopPeerAvatars.get(prevId);
+    if (prevAv) prevAv.group.visible = coopAvatarsVisible;
+    const savedCam = coopFollowState.preCamera;
+    coopFollowState.peerId = "";
+    coopFollowState.preCamera = null;
+    if (restoreCamera && savedCam && camera) {
+      coopFollowState.applyingCamera = true;
+      try {
+        camera.position.copy(savedCam.pos);
+        if (controls?.target) {
+          controls.target.copy(savedCam.target);
+          controls.update();
+        } else {
+          camera.lookAt(savedCam.target);
+        }
+        if (savedCam.navMode && savedCam.navMode !== cameraNavMode) {
+          setCameraNavMode(savedCam.navMode, { notify: false });
+        }
+      } finally {
+        coopFollowState.applyingCamera = false;
+      }
+    }
+    markRenderActive(600);
+    coopFollowState.onChange?.({ peerId: "", mode: coopFollowState.mode, reason });
+    return true;
+  }
+
+  function ensureCoopFollowDetachListeners() {
+    if (coopFollowState.detachBound) return;
+    coopFollowState.detachBound = true;
+    controls?.addEventListener?.("start", () => {
+      if (coopFollowState.peerId && !coopFollowState.applyingCamera) {
+        stopCoopFollow({ restoreCamera: false, reason: "manual" });
+      }
+    });
+    window.addEventListener("keydown", (e) => {
+      if (!coopFollowState.peerId) return;
+      if (e.key === "Escape") {
+        stopCoopFollow({ restoreCamera: true, reason: "escape" });
+      } else if (cameraNavMode === "fly" && ["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE"].includes(e.code)) {
+        stopCoopFollow({ restoreCamera: false, reason: "manual" });
+      }
+    });
+  }
+
+  function stepCoopOverlay(delta) {
+    if (!coopPeerAvatars.size) return false;
+    const dt = Math.min(Math.max(delta || 0.016, 0.001), 0.1);
+    const alpha = 1 - Math.exp(-14 * dt);
+    let moved = false;
+
+    for (const [peerId, av] of coopPeerAvatars.entries()) {
+      const distSq = av.group.position.distanceToSquared(av.targetPos);
+      if (distSq > 1e-6) {
+        av.group.position.lerp(av.targetPos, alpha);
+        moved = true;
+      }
+      if (av.bodyPivot.quaternion.angleTo(av.targetQuat) > 1e-4) {
+        av.bodyPivot.quaternion.slerp(av.targetQuat, alpha);
+        moved = true;
+      }
+      if (camera && av.labelSprite) {
+        const camDist = camera.position.distanceTo(av.group.position);
+        const s = Math.max(1.5, Math.min(4.6, camDist * 0.155));
+        av.labelSprite.scale.set(s, s * (72 / 320), 1);
+      }
+      const isFollowedFirst = coopFollowState.peerId === peerId && coopFollowState.mode === "first";
+      av.group.visible = coopAvatarsVisible && !isFollowedFirst;
+    }
+
+    if (coopFollowState.peerId && camera) {
+      const av = coopPeerAvatars.get(coopFollowState.peerId);
+      if (av && av.initialized) {
+        if (cameraNavMode === "fly") {
+          setCameraNavMode("orbit", { notify: false });
+        }
+        if (cameraProjectionMode !== "perspective") {
+          switchCameraProjection("perspective", { notify: false });
+        }
+        const pos = av.group.position;
+        _coopTmpVecA.subVectors(av.targetLook, av.targetPos);
+        if (_coopTmpVecA.lengthSq() < 1e-4) _coopTmpVecA.set(0, 0, 1);
+        else _coopTmpVecA.normalize();
+
+        const followAlpha = 1 - Math.exp(-12 * dt);
+        coopFollowState.applyingCamera = true;
+        try {
+          if (coopFollowState.mode === "first") {
+            // 1st-Person POV: sit directly inside peer's viewpoint looking along their exact sightline
+            _coopTmpVecB.copy(pos);
+            _coopTmpVecC.copy(pos).addScaledVector(_coopTmpVecA, 8.0);
+          } else {
+            // 3rd-Person Over-Shoulder POV: sit behind and slightly above their colored 3D body sphere
+            _coopTmpVecB.copy(pos).addScaledVector(_coopTmpVecA, -4.4).addScaledVector(_coopUpVec, 1.65);
+            _coopTmpVecC.copy(pos).addScaledVector(_coopTmpVecA, 4.5);
+          }
+          camera.position.lerp(_coopTmpVecB, followAlpha);
+          if (controls?.target) {
+            controls.target.lerp(_coopTmpVecC, followAlpha);
+            controls.update();
+          } else {
+            camera.lookAt(_coopTmpVecC);
+          }
+          moved = true;
+        } finally {
+          coopFollowState.applyingCamera = false;
+        }
+      }
+    }
+
+    return moved;
+  }
 
   function ensurePlacementCoopUid(placement) {
     if (!placement) return "";
@@ -10718,8 +10973,12 @@ totalEmissiveRadiance += uRsdwVeilColor * (0.28 + rsdwFresnel * 0.95);`
           if (coopSessionActive) {
             coopRebuildSyncBaseline();
           } else {
+            stopCoopFollow({ restoreCamera: false, reason: "ended" });
             if (coopDiffTimer) { window.clearTimeout(coopDiffTimer); coopDiffTimer = 0; }
             coopLastSyncedPlacements.clear();
+            for (const av of coopPeerAvatars.values()) {
+              disposeCoopPeerAvatar(av);
+            }
             if (coopOverlayGroup && scene) {
               while (coopOverlayGroup.children.length) {
                 coopOverlayGroup.remove(coopOverlayGroup.children[0]);
@@ -10901,8 +11160,19 @@ totalEmissiveRadiance += uRsdwVeilColor * (0.28 + rsdwFresnel * 0.95);`
         getCameraWorldState: () => {
           if (!camera) return null;
           const camUe = threeVectorToUe(camera.position, viewOffset);
-          const tgtVec = controls?.target ? controls.target : new THREE.Vector3();
-          const tgtUe = threeVectorToUe(tgtVec, viewOffset);
+          const fwd = new THREE.Vector3();
+          camera.getWorldDirection(fwd);
+          let lookThree = null;
+          if (cameraNavMode !== "fly" && controls?.target) {
+            const toTarget = _coopTmpVecA.subVectors(controls.target, camera.position);
+            if (toTarget.lengthSq() > 0.04 && toTarget.dot(fwd) > 0) {
+              lookThree = controls.target.clone();
+            }
+          }
+          if (!lookThree) {
+            lookThree = camera.position.clone().addScaledVector(fwd, 8.0);
+          }
+          const tgtUe = threeVectorToUe(lookThree, viewOffset);
           return {
             x: roundValue(camUe.x),
             y: roundValue(camUe.y),
@@ -10910,10 +11180,88 @@ totalEmissiveRadiance += uRsdwVeilColor * (0.28 + rsdwFresnel * 0.95);`
             tx: roundValue(tgtUe.x),
             ty: roundValue(tgtUe.y),
             tz: roundValue(tgtUe.z),
+            navMode: cameraNavMode,
           };
         },
+        setAvatarsVisible: (visible = true) => {
+          coopAvatarsVisible = Boolean(visible);
+          for (const [peerId, av] of coopPeerAvatars.entries()) {
+            const hideForFirst = coopFollowState.peerId === peerId && coopFollowState.mode === "first";
+            av.group.visible = coopAvatarsVisible && !hideForFirst;
+          }
+          markRenderActive(400);
+          return coopAvatarsVisible;
+        },
+        getAvatarsVisible: () => coopAvatarsVisible,
+        startViewingPeer: (peerId, mode = "third", { onChange = null } = {}) => {
+          if (!peerId || !camera) return false;
+          const av = coopPeerAvatars.get(peerId);
+          if (!av || !av.initialized) return false;
+          ensureCoopFollowDetachListeners();
+          const nextMode = mode === "first" ? "first" : "third";
+          if (!coopFollowState.peerId) {
+            coopFollowState.preCamera = {
+              pos: camera.position.clone(),
+              target: controls?.target ? controls.target.clone() : camera.position.clone().add(new THREE.Vector3(0, 0, -5)),
+              navMode: cameraNavMode,
+              projection: cameraProjectionMode,
+            };
+          } else if (coopFollowState.peerId !== peerId) {
+            const prevAv = coopPeerAvatars.get(coopFollowState.peerId);
+            if (prevAv) prevAv.group.visible = coopAvatarsVisible;
+          }
+          coopFollowState.peerId = peerId;
+          coopFollowState.mode = nextMode;
+          if (typeof onChange === "function") coopFollowState.onChange = onChange;
+          av.group.visible = coopAvatarsVisible && nextMode !== "first";
+          // Immediate snap on initial entry so the switch feels crisp, then smooth damping tracks live moves
+          if (cameraNavMode === "fly") setCameraNavMode("orbit", { notify: false });
+          if (cameraProjectionMode !== "perspective") switchCameraProjection("perspective", { notify: false });
+          const pos = av.group.position;
+          _coopTmpVecA.subVectors(av.targetLook, av.targetPos);
+          if (_coopTmpVecA.lengthSq() < 1e-4) _coopTmpVecA.set(0, 0, 1);
+          else _coopTmpVecA.normalize();
+          coopFollowState.applyingCamera = true;
+          try {
+            if (nextMode === "first") {
+              camera.position.copy(pos);
+              if (controls?.target) {
+                controls.target.copy(pos).addScaledVector(_coopTmpVecA, 8.0);
+                controls.update();
+              } else {
+                camera.lookAt(pos.clone().addScaledVector(_coopTmpVecA, 8.0));
+              }
+            } else {
+              camera.position.copy(pos).addScaledVector(_coopTmpVecA, -4.4).addScaledVector(_coopUpVec, 1.65);
+              if (controls?.target) {
+                controls.target.copy(pos).addScaledVector(_coopTmpVecA, 4.5);
+                controls.update();
+              } else {
+                camera.lookAt(pos.clone().addScaledVector(_coopTmpVecA, 4.5));
+              }
+            }
+          } finally {
+            coopFollowState.applyingCamera = false;
+          }
+          markRenderActive(1400);
+          coopFollowState.onChange?.({ peerId, mode: nextMode, reason: "started" });
+          return true;
+        },
+        setViewingMode: (mode = "third") => {
+          if (!coopFollowState.peerId) return false;
+          return window.__RSDW_DESKTOP_BRIDGE__.coop.startViewingPeer(coopFollowState.peerId, mode);
+        },
+        stopViewingPeer: ({ restoreCamera = false } = {}) => {
+          return stopCoopFollow({ restoreCamera: Boolean(restoreCamera), reason: "stopped" });
+        },
+        getViewingState: () => ({
+          peerId: coopFollowState.peerId,
+          mode: coopFollowState.mode,
+          canRestore: Boolean(coopFollowState.preCamera),
+        }),
         flyToWorldPoint: (pt) => {
           if (!pt || !camera) return;
+          stopCoopFollow({ restoreCamera: false, reason: "fly" });
           const m = ueTransformToThreeMatrix4({ x: Number(pt.x) || 0, y: Number(pt.y) || 0, z: Number(pt.z) || 0, pitch: 0, yaw: 0, roll: 0, scale_x: 1, scale_y: 1, scale_z: 1 }, viewOffset);
           const pos = new THREE.Vector3().setFromMatrixPosition(m);
           if (controls?.target) {
@@ -10939,62 +11287,67 @@ totalEmissiveRadiance += uRsdwVeilColor * (0.28 + rsdwFresnel * 0.95);`
           for (const p of peers || []) {
             if (!p || !p.peerId || p.peerId === selfPeerId || !p.camera) continue;
             activeIds.add(p.peerId);
+            const colorHex = p.color || "#60a5fa";
+            const nameStr = String(p.name || "Builder");
+            const roleStr = String(p.role || "builder");
             let avatar = coopPeerAvatars.get(p.peerId);
             if (!avatar) {
-              const g = new THREE.Group();
-              const colorHex = p.color || "#60a5fa";
-              const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.9 });
-              const orb = new THREE.Mesh(new THREE.SphereGeometry(0.28, 16, 12), mat);
-              const cone = new THREE.Mesh(
-                new THREE.ConeGeometry(0.24, 0.55, 8, 1, true),
-                new THREE.MeshBasicMaterial({ color: colorHex, wireframe: true, transparent: true, opacity: 0.75 })
-              );
-              cone.rotation.x = Math.PI / 2;
-              cone.position.z = 0.42;
-              g.add(orb, cone);
-
-              // Crisp floating nameplate sprite
-              const labelCanvas = document.createElement("canvas");
-              labelCanvas.width = 256;
-              labelCanvas.height = 64;
-              const ctx = labelCanvas.getContext("2d");
-              ctx.fillStyle = "rgba(13, 17, 24, 0.86)";
-              ctx.strokeStyle = colorHex;
-              ctx.lineWidth = 4;
-              ctx.beginPath();
-              ctx.roundRect(6, 8, 244, 48, 12);
-              ctx.fill();
-              ctx.stroke();
-              ctx.fillStyle = "#f8fafc";
-              ctx.font = "bold 24px Segoe UI, sans-serif";
-              ctx.textAlign = "center";
-              ctx.textBaseline = "middle";
-              ctx.fillText(String(p.name || "Builder").slice(0, 16), 128, 32);
-              const tex = new THREE.CanvasTexture(labelCanvas);
-              const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
-              sprite.scale.set(2.2, 0.55, 1);
-              sprite.position.set(0, 0.72, 0);
-              g.add(sprite);
-
-              coopOverlayGroup.add(g);
-              avatar = { group: g, color: colorHex, name: p.name };
+              avatar = createCoopPeerAvatar(p);
+              coopOverlayGroup.add(avatar.group);
               coopPeerAvatars.set(p.peerId, avatar);
+            } else if (avatar.color !== colorHex || avatar.name !== nameStr || avatar.role !== roleStr) {
+              avatar.color = colorHex;
+              avatar.name = nameStr;
+              avatar.role = roleStr;
+              avatar.bodyMat.color.set(colorHex);
+              avatar.bodyMat.emissive.set(colorHex);
+              avatar.ringMat.color.set(colorHex);
+              avatar.visorMat.emissive.set(colorHex);
+              avatar.coneMat.color.set(colorHex);
+              if (avatar.labelSprite?.material) {
+                const oldMap = avatar.labelSprite.material.map;
+                avatar.labelSprite.material.map = buildCoopNameplateTexture(nameStr, colorHex, roleStr);
+                avatar.labelSprite.material.needsUpdate = true;
+                oldMap?.dispose?.();
+              }
             }
+
             const m = ueTransformToThreeMatrix4({ x: p.camera.x, y: p.camera.y, z: p.camera.z, pitch: 0, yaw: 0, roll: 0, scale_x: 1, scale_y: 1, scale_z: 1 }, viewOffset);
             const pos = new THREE.Vector3().setFromMatrixPosition(m);
-            avatar.group.position.copy(pos);
-            if (Number.isFinite(p.camera.tx)) {
+            avatar.targetPos.copy(pos);
+
+            let lookVec = null;
+            if (Number.isFinite(p.camera.tx) && Number.isFinite(p.camera.ty) && Number.isFinite(p.camera.tz)) {
               const mt = ueTransformToThreeMatrix4({ x: p.camera.tx, y: p.camera.ty, z: p.camera.tz, pitch: 0, yaw: 0, roll: 0, scale_x: 1, scale_y: 1, scale_z: 1 }, viewOffset);
-              avatar.group.lookAt(new THREE.Vector3().setFromMatrixPosition(mt));
+              lookVec = new THREE.Vector3().setFromMatrixPosition(mt);
+            } else {
+              lookVec = pos.clone().add(new THREE.Vector3(0, 0, 5));
             }
+            avatar.targetLook.copy(lookVec);
+
+            // Three.js Matrix4.lookAt(eye, target, up) points -Z toward target; invert to align +Z visor toward target
+            _coopTmpMat.lookAt(lookVec, pos, _coopUpVec);
+            avatar.targetQuat.setFromRotationMatrix(_coopTmpMat);
+
+            if (!avatar.initialized) {
+              avatar.group.position.copy(pos);
+              avatar.bodyPivot.quaternion.copy(avatar.targetQuat);
+              avatar.initialized = true;
+            }
+            const hideForFirst = coopFollowState.peerId === p.peerId && coopFollowState.mode === "first";
+            avatar.group.visible = coopAvatarsVisible && !hideForFirst;
           }
           for (const [id, av] of Array.from(coopPeerAvatars.entries())) {
             if (!activeIds.has(id)) {
+              if (coopFollowState.peerId === id) {
+                stopCoopFollow({ restoreCamera: true, reason: "peer_left" });
+              }
               coopOverlayGroup.remove(av.group);
+              disposeCoopPeerAvatar(av);
               coopPeerAvatars.delete(id);
             }
           }
-          markRenderActive(500);
+          markRenderActive(700);
         },
         updateLocks: (locks = {}, selfPeerId = "") => {
           if (!scene) return;

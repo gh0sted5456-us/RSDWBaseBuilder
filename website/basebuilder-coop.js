@@ -13,6 +13,16 @@ function escapeHtml(value) {
 }
 
 const RECENT_ROOMS_KEY = "rsdw_coop_recent_rooms_v1";
+const PLAYER_COLOR_SWATCHES = [
+  "#e6c278",
+  "#60a5fa",
+  "#34d399",
+  "#f472b6",
+  "#a78bfa",
+  "#fb923c",
+  "#38bdf8",
+  "#facc15",
+];
 
 function loadRecentRooms() {
   try {
@@ -97,12 +107,18 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
     drawerOpen: false,
     tabActive: false,
     recentRooms: loadRecentRooms(),
+    viewingPeerId: "",
+    viewingMode: "third", // "first" | "third"
+    avatarsVisible: true,
+    unreadChat: 0,
+    lastJoinedTarget: null, // { address, pin, name, roomName } (memory-only for 1-click reconnect)
   };
 
   let containerEl = null;
   let presenceTimer = 0;
   let lastPresenceSig = "";
   let hudEl = null;
+  let followBannerEl = null;
   let inviteToastEl = null;
   let inviteDismissTimer = 0;
   let metaSyncTimer = 0;
@@ -492,17 +508,123 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
     lastPresenceSig = "";
   }
 
+  function pushLocalPresence({ force = false } = {}) {
+    if (!state.connected) return;
+    const cam = bridge.coop.getCameraWorldState?.();
+    if (!cam) return;
+    const sig = `${Math.round(cam.x)},${Math.round(cam.y)},${Math.round(cam.z)}|${Math.round(cam.tx)},${Math.round(cam.ty)},${Math.round(cam.tz)}|${cam.navMode || ""}`;
+    if (!force && sig === lastPresenceSig) return;
+    lastPresenceSig = sig;
+    coopApi.sendPresence({ camera: cam }).catch(() => {});
+  }
+
   function startPresenceLoop() {
     stopPresenceLoop();
+    pushLocalPresence({ force: true });
     presenceTimer = setInterval(() => {
-      if (!state.connected) return;
-      const cam = bridge.coop.getCameraWorldState?.();
-      if (!cam) return;
-      const sig = `${Math.round(cam.x)},${Math.round(cam.y)},${Math.round(cam.z)}|${Math.round(cam.tx)},${Math.round(cam.ty)},${Math.round(cam.tz)}`;
-      if (sig === lastPresenceSig) return;
-      lastPresenceSig = sig;
-      coopApi.sendPresence({ camera: cam }).catch(() => {});
-    }, 180);
+      pushLocalPresence({ force: false });
+    }, 90);
+  }
+
+  function startViewingPeer(peerId, mode = "third", { openBuilder = false } = {}) {
+    if (!peerId) return false;
+    const peer = state.peers.find((p) => p.peerId === peerId);
+    if (!peer || !peer.camera) {
+      bridge.showNotice?.("Waiting for that player's camera position…");
+      return false;
+    }
+    const nextMode = mode === "first" ? "first" : "third";
+    const ok = bridge.coop.startViewingPeer?.(peerId, nextMode, {
+      onChange: (info) => {
+        state.viewingPeerId = info?.peerId || "";
+        if (info?.mode) state.viewingMode = info.mode;
+        if (!state.viewingPeerId && info?.reason === "manual") {
+          bridge.showNotice?.("Detached from player view — back in Free Camera.");
+        } else if (!state.viewingPeerId && info?.reason === "peer_left") {
+          bridge.showNotice?.("Player left the room — restored your camera.");
+        }
+        renderFollowBanner();
+        renderHud();
+        if (state.tabActive && containerEl) renderTab(containerEl);
+      },
+    });
+    if (ok) {
+      state.viewingPeerId = peerId;
+      state.viewingMode = nextMode;
+      if (openBuilder) onOpenBuilder?.();
+      renderFollowBanner();
+      renderHud();
+      if (state.tabActive && containerEl) renderTab(containerEl);
+    }
+    return Boolean(ok);
+  }
+
+  function stopViewingPeer({ restoreCamera = false } = {}) {
+    bridge.coop.stopViewingPeer?.({ restoreCamera });
+    state.viewingPeerId = "";
+    renderFollowBanner();
+    renderHud();
+    if (state.tabActive && containerEl) renderTab(containerEl);
+  }
+
+  function cycleViewingPeer(delta = 1) {
+    const viewable = (state.peers || []).filter((p) => p.peerId !== state.self?.peerId && p.camera);
+    if (!viewable.length) return;
+    const curIdx = viewable.findIndex((p) => p.peerId === state.viewingPeerId);
+    const nextIdx = curIdx < 0 ? 0 : (curIdx + delta + viewable.length) % viewable.length;
+    startViewingPeer(viewable[nextIdx].peerId, state.viewingMode);
+  }
+
+  function ensureFollowBannerEl() {
+    if (followBannerEl && document.body.contains(followBannerEl)) return followBannerEl;
+    followBannerEl = document.createElement("div");
+    followBannerEl.id = "coop-follow-banner";
+    followBannerEl.className = "rsdw-coop-follow-banner";
+    followBannerEl.hidden = true;
+    document.body.appendChild(followBannerEl);
+    return followBannerEl;
+  }
+
+  function renderFollowBanner() {
+    const el = ensureFollowBannerEl();
+    if (!state.connected || !state.viewingPeerId) {
+      el.hidden = true;
+      return;
+    }
+    const peer = state.peers.find((p) => p.peerId === state.viewingPeerId);
+    if (!peer) {
+      el.hidden = true;
+      return;
+    }
+    const viewableCount = (state.peers || []).filter((p) => p.peerId !== state.self?.peerId && p.camera).length;
+    el.hidden = false;
+    el.innerHTML = `
+      <span class="rsdw-coop-dot" style="background:${escapeHtml(peer.color || "#60a5fa")};width:10px;height:10px;"></span>
+      <span class="rsdw-coop-follow-banner__label">
+        Viewing <strong>${escapeHtml(peer.name)}</strong>
+        <em>${state.viewingMode === "first" ? "1st Person" : "3rd Person"}</em>
+      </span>
+      <div class="rsdw-coop-follow-seg" role="group" aria-label="View Perspective">
+        <button type="button" id="coop-fv-first" class="${state.viewingMode === "first" ? "is-active" : ""}" title="See through ${escapeHtml(peer.name)}'s exact camera">1st</button>
+        <button type="button" id="coop-fv-third" class="${state.viewingMode === "third" ? "is-active" : ""}" title="Follow behind ${escapeHtml(peer.name)}'s 3D player sphere">3rd</button>
+      </div>
+      ${
+        viewableCount > 1
+          ? `<div class="rsdw-btn-row" style="gap:3px;">
+               <button type="button" id="coop-fv-prev" class="rsdw-btn rsdw-btn--xs" title="Previous teammate">&#9664;</button>
+               <button type="button" id="coop-fv-next" class="rsdw-btn rsdw-btn--xs" title="Next teammate">&#9654;</button>
+             </div>`
+          : ""
+      }
+      <button type="button" id="coop-fv-detach" class="rsdw-btn rsdw-btn--xs" title="Detach here and keep this camera spot">Stay Here</button>
+      <button type="button" id="coop-fv-return" class="rsdw-btn rsdw-btn--xs rsdw-btn--primary" title="Exit player view and return to your previous camera (Esc)">Return Cam</button>
+    `;
+    el.querySelector("#coop-fv-first")?.addEventListener("click", () => startViewingPeer(state.viewingPeerId, "first"));
+    el.querySelector("#coop-fv-third")?.addEventListener("click", () => startViewingPeer(state.viewingPeerId, "third"));
+    el.querySelector("#coop-fv-prev")?.addEventListener("click", () => cycleViewingPeer(-1));
+    el.querySelector("#coop-fv-next")?.addEventListener("click", () => cycleViewingPeer(1));
+    el.querySelector("#coop-fv-detach")?.addEventListener("click", () => stopViewingPeer({ restoreCamera: false }));
+    el.querySelector("#coop-fv-return")?.addEventListener("click", () => stopViewingPeer({ restoreCamera: true }));
   }
 
   function attachBridgeSync() {
@@ -516,21 +638,31 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
       },
     });
     if (state.connected) {
+      bridge.coop.setAvatarsVisible?.(state.avatarsVisible);
       startPresenceLoop();
       bridge.coop.updateRemotePeers(state.peers, state.self?.peerId || "");
       bridge.coop.updateLocks(state.locks, state.self?.peerId || "");
     } else {
       stopPresenceLoop();
+      state.viewingPeerId = "";
+      state.unreadChat = 0;
+      renderFollowBanner();
     }
   }
 
   function applyStateSnapshot(next) {
     if (!next) return;
+    const prevCamById = new Map((state.peers || []).map((p) => [p.peerId, { camera: p.camera, cursor: p.cursor }]));
     state.mode = next.mode || "offline";
     state.connected = Boolean(next.connected);
     state.room = next.room || null;
     state.self = next.self || null;
-    state.peers = Array.isArray(next.peers) ? next.peers : [];
+    state.peers = Array.isArray(next.peers)
+      ? next.peers.map((p) => {
+          const prev = prevCamById.get(p.peerId);
+          return prev && !p.camera && prev.camera ? { ...p, camera: prev.camera, cursor: prev.cursor } : p;
+        })
+      : [];
     state.locks = next.locks || {};
     state.chat = Array.isArray(next.chat) ? next.chat : [];
     if (Array.isArray(next.lanAddresses)) state.lanAddresses = next.lanAddresses;
@@ -579,11 +711,26 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
     }
     if (ev.type === "presence") {
       const target = state.peers.find((p) => p.peerId === ev.peerId);
+      const hadCamera = Boolean(target?.camera);
       if (target) {
         target.camera = ev.camera || target.camera;
         target.cursor = ev.cursor || target.cursor;
+        if (ev.color) target.color = ev.color;
       }
       bridge.coop.updateRemotePeers?.(state.peers, state.self?.peerId || "");
+      if (!hadCamera && target?.camera) {
+        renderHud();
+        renderFollowBanner();
+        if (state.tabActive && containerEl) renderTab(containerEl);
+      }
+      return;
+    }
+    if (ev.type === "peer_color") {
+      bridge.coop.updateRemotePeers?.(state.peers, state.self?.peerId || "");
+      bridge.coop.updateLocks?.(state.locks, state.self?.peerId || "");
+      renderHud();
+      renderFollowBanner();
+      if (state.tabActive && containerEl) renderTab(containerEl);
       return;
     }
     if (ev.type === "locks") {
@@ -600,16 +747,27 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
       return;
     }
     if (ev.type === "peer_joined" || ev.type === "peer_left" || ev.type === "peer_role") {
+      if (ev.type === "peer_joined") {
+        // Immediately share our camera position so new teammates see our 3D sphere right away
+        pushLocalPresence({ force: true });
+      }
+      if (ev.type === "peer_left" && state.viewingPeerId === ev.peerId) {
+        stopViewingPeer({ restoreCamera: true });
+      }
       if (ev.type === "peer_role" && state.self?.peerId === ev.peerId) {
         attachBridgeSync();
       }
       bridge.coop.updateRemotePeers?.(state.peers, state.self?.peerId || "");
       bridge.coop.updateLocks?.(state.locks, state.self?.peerId || "");
+      renderFollowBanner();
       emitStatus();
       if (state.tabActive && containerEl) renderTab(containerEl);
       return;
     }
     if (ev.type === "chat") {
+      if (!state.drawerOpen && ev.entry && !ev.entry.system && ev.entry.peerId !== state.self?.peerId) {
+        state.unreadChat = Math.min(99, (state.unreadChat || 0) + 1);
+      }
       renderHud();
       if (state.tabActive && containerEl) renderTab(containerEl);
       return;
@@ -723,6 +881,12 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
         });
         state.recentRooms = loadRecentRooms();
       }
+      state.lastJoinedTarget = {
+        address: cleanAddr,
+        pin: String(pin || "").trim(),
+        name: resolvePlayerName(name),
+        roomName: res.room?.roomName || baseAddr || cleanAddr,
+      };
       // Merge host-streamed modded kits BEFORE applying the scene snapshot so modded pieces render immediately!
       if (Array.isArray(res.remoteKits?.targets) && res.remoteKits.targets.length > 0) {
         const added = bridge.coop.mergeRemoteTargets?.(res.remoteKits.targets, res.remoteKits.snaps || null) || 0;
@@ -747,12 +911,24 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
   }
 
   async function leaveOrStop() {
+    const isHost = state.mode === "host";
+    const remoteCount = (state.peers || []).filter((p) => p.peerId !== state.self?.peerId).length;
+    if (isHost && remoteCount > 0 && typeof api.confirmDialog === "function") {
+      const ok = await api.confirmDialog({
+        title: "Stop Hosting Project Room",
+        message: `${remoteCount} other builder${remoteCount === 1 ? " is" : "s are"} currently connected to "${state.room?.roomName || "this room"}". Stop hosting and disconnect everyone?`,
+        confirmLabel: "Stop Hosting",
+        danger: true,
+      });
+      if (!ok) return;
+    }
     state.busy = true;
     state.error = "";
     try {
-      const res = state.mode === "host" ? await coopApi.stop() : await coopApi.leave();
+      const res = isHost ? await coopApi.stop() : await coopApi.leave();
       state.activePin = "";
       state.publicPortTest = null;
+      state.lastJoinedTarget = null;
       applyStateSnapshot(res.state);
       attachBridgeSync();
       state.notice = "Co-Op session closed.";
@@ -892,29 +1068,47 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
     const el = ensureHudElement();
     if (!state.connected) {
       el.hidden = true;
+      renderFollowBanner();
       return;
     }
     el.hidden = false;
     const isHost = state.mode === "host";
+    const myColor = state.self?.color || "#e6c278";
+    const isSpectator = state.mode === "guest" && state.self?.role === "spectator";
     const peersHtml = (state.peers || [])
       .map((p) => {
         const isMe = p.peerId === state.self?.peerId;
-        const canFly = !isMe && p.camera;
+        const canView = !isMe && Boolean(p.camera);
+        const isViewingFirst = state.viewingPeerId === p.peerId && state.viewingMode === "first";
+        const isViewingThird = state.viewingPeerId === p.peerId && state.viewingMode === "third";
         return `
-          <div class="rsdw-coop-peer-row">
+          <div class="rsdw-coop-peer-row ${state.viewingPeerId === p.peerId ? "is-viewing" : ""}">
             <span class="rsdw-coop-dot" style="background:${escapeHtml(p.color || "#60a5fa")};"></span>
             <span class="rsdw-coop-peer-name">${escapeHtml(p.name)}${isMe ? " (You)" : ""}</span>
             <span class="rsdw-source-tag rsdw-source-tag--base" style="font-size:0.65rem;">${escapeHtml(p.role)}</span>
-            ${canFly ? `<button type="button" class="rsdw-btn rsdw-btn--xs" data-hud-fly="${escapeHtml(p.peerId)}">Fly</button>` : ""}
+            ${
+              canView
+                ? `<button type="button" class="rsdw-btn rsdw-btn--xs ${isViewingFirst ? "rsdw-btn--primary" : ""}" data-hud-view-1st="${escapeHtml(p.peerId)}" title="1st-Person POV through ${escapeHtml(p.name)}'s camera">1st</button>
+                   <button type="button" class="rsdw-btn rsdw-btn--xs ${isViewingThird ? "rsdw-btn--primary" : ""}" data-hud-view-3rd="${escapeHtml(p.peerId)}" title="3rd-Person POV behind ${escapeHtml(p.name)}'s colored body sphere">3rd</button>
+                   <button type="button" class="rsdw-btn rsdw-btn--xs" data-hud-fly="${escapeHtml(p.peerId)}" title="Jump camera near ${escapeHtml(p.name)}">Go</button>`
+                : !isMe
+                  ? `<span class="rsdw-muted" style="font-size:0.66rem;">syncing…</span>`
+                  : ""
+            }
             ${
               isHost && !isMe
-                ? `<button type="button" class="rsdw-btn rsdw-btn--xs" data-hud-role="${escapeHtml(p.peerId)}" data-next-role="${p.role === "spectator" ? "builder" : "spectator"}">${p.role === "spectator" ? "Allow" : "View"}</button>
-                   <button type="button" class="rsdw-btn rsdw-btn--xs rsdw-btn--danger" data-hud-kick="${escapeHtml(p.peerId)}">&times;</button>`
+                ? `<button type="button" class="rsdw-btn rsdw-btn--xs" data-hud-role="${escapeHtml(p.peerId)}" data-next-role="${p.role === "spectator" ? "builder" : "spectator"}" title="${p.role === "spectator" ? "Allow editing" : "Set view-only spectator"}">${p.role === "spectator" ? "Allow" : "Lock"}</button>
+                   <button type="button" class="rsdw-btn rsdw-btn--xs rsdw-btn--danger" data-hud-kick="${escapeHtml(p.peerId)}" title="Remove from room">&times;</button>`
                 : ""
             }
           </div>`;
       })
       .join("");
+
+    const colorSwatchesHtml = PLAYER_COLOR_SWATCHES.map(
+      (hex) =>
+        `<button type="button" class="rsdw-coop-swatch ${myColor.toLowerCase() === hex.toLowerCase() ? "is-active" : ""}" data-coop-set-color="${hex}" style="background:${hex};" title="Set your 3D sphere color to ${hex}" aria-label="Color ${hex}"></button>`
+    ).join("");
 
     const chatHtml = (state.chat || [])
       .slice(-18)
@@ -927,17 +1121,28 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
 
     el.innerHTML = `
       <div class="rsdw-coop-hud__bar">
-        <span class="rsdw-coop-hud__live"><i></i><strong>${escapeHtml(state.room?.roomName || "Co-Op")}</strong> &middot; ${state.peers.length}/${state.room?.maxPlayers || 8}</span>
+        <span class="rsdw-coop-hud__live">
+          <i></i>
+          <strong>${escapeHtml(state.room?.roomName || "Co-Op")}</strong> &middot; ${state.peers.length}/${state.room?.maxPlayers || 8}
+          ${isSpectator ? `<span class="rsdw-source-tag rsdw-source-tag--paks" style="margin-left:4px;font-size:0.64rem;">View Only</span>` : ""}
+        </span>
         <div class="rsdw-coop-hud__actions">
           <button type="button" id="coop-hud-ping" class="rsdw-btn rsdw-btn--xs" title="Drop a 3D ping marker at your camera target">Ping</button>
           ${state.lastPing ? `<button type="button" id="coop-hud-fly-ping" class="rsdw-btn rsdw-btn--xs rsdw-btn--info" title="Fly camera to latest ping">Go Ping</button>` : ""}
-          <button type="button" id="coop-hud-toggle" class="rsdw-btn rsdw-btn--xs">${state.drawerOpen ? "Hide" : "Chat & Team"}</button>
+          <button type="button" id="coop-hud-toggle" class="rsdw-btn rsdw-btn--xs">${state.drawerOpen ? "Hide" : `Team &amp; Chat${state.unreadChat > 0 ? ` (${state.unreadChat})` : ""}`}</button>
           <button type="button" id="coop-hud-leave" class="rsdw-btn rsdw-btn--xs rsdw-btn--danger">${isHost ? "Stop" : "Leave"}</button>
         </div>
       </div>
       ${
         state.drawerOpen
           ? `<div class="rsdw-coop-hud__drawer">
+               <div class="rsdw-coop-hud__prefs">
+                 <div class="rsdw-coop-swatches" title="Your 3D player body color">
+                   <span>Your Sphere</span>
+                   ${colorSwatchesHtml}
+                 </div>
+                 <button type="button" id="coop-hud-avatars" class="rsdw-btn rsdw-btn--xs ${state.avatarsVisible ? "rsdw-btn--info" : ""}" title="Show or hide teammate 3D spheres in viewport">${state.avatarsVisible ? "Spheres: On" : "Spheres: Off"}</button>
+               </div>
                <div class="rsdw-coop-hud__peers">${peersHtml}</div>
                <div class="rsdw-coop-hud__chat" id="coop-hud-chat-log">${chatHtml || `<div class="rsdw-coop-chat-line is-sys">No messages yet.</div>`}</div>
                <form id="coop-hud-chat-form" class="rsdw-coop-hud__form">
@@ -951,8 +1156,22 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
 
     el.querySelector("#coop-hud-toggle")?.addEventListener("click", () => {
       state.drawerOpen = !state.drawerOpen;
+      if (state.drawerOpen) state.unreadChat = 0;
       renderHud();
     });
+    el.querySelector("#coop-hud-avatars")?.addEventListener("click", () => {
+      state.avatarsVisible = !state.avatarsVisible;
+      bridge.coop.setAvatarsVisible?.(state.avatarsVisible);
+      renderHud();
+    });
+    for (const sw of el.querySelectorAll("[data-coop-set-color]")) {
+      sw.addEventListener("click", async () => {
+        const res = await coopApi.setColor?.(sw.dataset.coopSetColor);
+        if (res?.state) applyStateSnapshot(res.state);
+        renderHud();
+        if (state.tabActive && containerEl) renderTab(containerEl);
+      });
+    }
     el.querySelector("#coop-hud-leave")?.addEventListener("click", leaveOrStop);
     el.querySelector("#coop-hud-ping")?.addEventListener("click", () => {
       const cam = bridge.coop.getCameraWorldState?.();
@@ -963,6 +1182,20 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
     el.querySelector("#coop-hud-fly-ping")?.addEventListener("click", () => {
       if (state.lastPing?.position) bridge.coop.flyToWorldPoint?.(state.lastPing.position);
     });
+    for (const btn of el.querySelectorAll("[data-hud-view-1st]")) {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.hudView1st;
+        if (state.viewingPeerId === id && state.viewingMode === "first") stopViewingPeer({ restoreCamera: true });
+        else startViewingPeer(id, "first");
+      });
+    }
+    for (const btn of el.querySelectorAll("[data-hud-view-3rd]")) {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.hudView3rd;
+        if (state.viewingPeerId === id && state.viewingMode === "third") stopViewingPeer({ restoreCamera: true });
+        else startViewingPeer(id, "third");
+      });
+    }
     for (const btn of el.querySelectorAll("[data-hud-fly]")) {
       btn.addEventListener("click", () => {
         const peer = state.peers.find((p) => p.peerId === btn.dataset.hudFly);
@@ -993,6 +1226,7 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
     });
     const log = el.querySelector("#coop-hud-chat-log");
     if (log) log.scrollTop = log.scrollHeight;
+    renderFollowBanner();
   }
 
   function bindPortForwardGuideEvents(targetEl, lanPrimary, gatewayIp, port) {
@@ -1078,18 +1312,31 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
 
     if (state.connected) {
       const isHost = state.mode === "host";
+      const myColor = state.self?.color || "#e6c278";
+      const tabSwatchesHtml = PLAYER_COLOR_SWATCHES.map(
+        (hex) =>
+          `<button type="button" class="rsdw-coop-swatch ${myColor.toLowerCase() === hex.toLowerCase() ? "is-active" : ""}" data-tab-set-color="${hex}" style="background:${hex};" title="Set your 3D sphere color"></button>`
+      ).join("");
       const peersRows = (state.peers || [])
         .map((p) => {
           const isMe = p.peerId === state.self?.peerId;
+          const isViewingFirst = state.viewingPeerId === p.peerId && state.viewingMode === "first";
+          const isViewingThird = state.viewingPeerId === p.peerId && state.viewingMode === "third";
           return `
             <div class="rsdw-check-row is-done">
               <span class="rsdw-coop-dot" style="background:${escapeHtml(p.color || "#60a5fa")};width:11px;height:11px;"></span>
               <div class="rsdw-check-copy">
                 <strong>${escapeHtml(p.name)}${isMe ? " (You)" : ""}</strong>
-                <div class="rsdw-muted" style="font-size:0.74rem;">Role: ${escapeHtml(p.role)}${p.selectedUids?.length ? ` &bull; Editing ${p.selectedUids.length} piece(s)` : ""}</div>
+                <div class="rsdw-muted" style="font-size:0.74rem;">Role: ${escapeHtml(p.role)}${p.selectedUids?.length ? ` &bull; Editing ${p.selectedUids.length} piece(s)` : ""}${!isMe && p.camera?.navMode ? ` &bull; ${p.camera.navMode === "fly" ? "Fly Cam" : "Orbit Cam"}` : ""}</div>
               </div>
-              <div class="rsdw-btn-row">
-                ${!isMe && p.camera ? `<button type="button" class="rsdw-btn rsdw-btn--sm" data-coop-fly="${escapeHtml(p.peerId)}">Fly To</button>` : ""}
+              <div class="rsdw-btn-row" style="gap:5px;flex-wrap:wrap;">
+                ${
+                  !isMe && p.camera
+                    ? `<button type="button" class="rsdw-btn rsdw-btn--sm ${isViewingFirst ? "rsdw-btn--primary" : ""}" data-coop-view-1st="${escapeHtml(p.peerId)}" title="View in 1st Person through ${escapeHtml(p.name)}'s eyes">1st View</button>
+                       <button type="button" class="rsdw-btn rsdw-btn--sm ${isViewingThird ? "rsdw-btn--primary" : ""}" data-coop-view-3rd="${escapeHtml(p.peerId)}" title="View in 3rd Person behind ${escapeHtml(p.name)}'s colored sphere">3rd View</button>
+                       <button type="button" class="rsdw-btn rsdw-btn--sm" data-coop-fly="${escapeHtml(p.peerId)}">Fly To</button>`
+                    : ""
+                }
                 ${
                   isHost && !isMe
                     ? `<button type="button" class="rsdw-btn rsdw-btn--sm" data-coop-role="${escapeHtml(p.peerId)}" data-next-role="${p.role === "spectator" ? "builder" : "spectator"}">${p.role === "spectator" ? "Make Builder" : "Spectator Only"}</button>
@@ -1162,7 +1409,13 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
         }
 
         <div class="rsdw-card">
-          <h3 style="margin-bottom:8px;">Connected Builders (${state.peers.length})</h3>
+          <div class="rsdw-card__row" style="margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+            <h3>Connected Builders (${state.peers.length})</h3>
+            <div class="rsdw-coop-swatches">
+              <span>Your 3D Sphere Color</span>
+              ${tabSwatchesHtml}
+            </div>
+          </div>
           <div class="rsdw-checklist">${peersRows}</div>
         </div>
 
@@ -1290,6 +1543,24 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
       targetEl.querySelector("#coop-stop-leave")?.addEventListener("click", leaveOrStop);
       if (isHost) bindPortForwardGuideEvents(targetEl, lanPrimary, gatewayIp, port);
 
+      for (const sw of targetEl.querySelectorAll("[data-tab-set-color]")) {
+        sw.addEventListener("click", async () => {
+          const res = await coopApi.setColor?.(sw.dataset.tabSetColor);
+          if (res?.state) applyStateSnapshot(res.state);
+          renderHud();
+          renderTab(targetEl);
+        });
+      }
+      for (const btn of targetEl.querySelectorAll("[data-coop-view-1st]")) {
+        btn.addEventListener("click", () => {
+          startViewingPeer(btn.dataset.coopView1st, "first", { openBuilder: true });
+        });
+      }
+      for (const btn of targetEl.querySelectorAll("[data-coop-view-3rd]")) {
+        btn.addEventListener("click", () => {
+          startViewingPeer(btn.dataset.coopView3rd, "third", { openBuilder: true });
+        });
+      }
       for (const btn of targetEl.querySelectorAll("[data-coop-fly]")) {
         btn.addEventListener("click", () => {
           const p = state.peers.find((x) => x.peerId === btn.dataset.coopFly);
@@ -1374,7 +1645,18 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
 
     targetEl.innerHTML = `
       ${state.error ? `<div class="rsdw-status-banner rsdw-status-banner--error">${escapeHtml(state.error)}</div>` : ""}
-      ${state.notice ? `<div class="rsdw-status-banner rsdw-status-banner--ok">${escapeHtml(state.notice)}</div>` : ""}
+      ${
+        state.notice
+          ? `<div class="rsdw-status-banner rsdw-status-banner--ok" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+               <span>${escapeHtml(state.notice)}</span>
+               ${
+                 state.lastJoinedTarget
+                   ? `<button type="button" id="coop-quick-reconnect" class="rsdw-btn rsdw-btn--xs rsdw-btn--primary" ${state.busy ? "disabled" : ""}>Reconnect to ${escapeHtml(state.lastJoinedTarget.roomName)}</button>`
+                   : ""
+               }
+             </div>`
+          : ""
+      }
 
       <div class="rsdw-coop-columns">
         <div class="rsdw-card rsdw-coop-col-card">
@@ -1603,11 +1885,15 @@ export function initCoopUi({ api, bridge, getProfile, getOnlineEnabled, onSetOnl
     for (const sel of ["#coop-join-addr", "#coop-join-pin", "#coop-join-name"]) {
       targetEl.querySelector(sel)?.addEventListener("input", syncJoin);
     }
+    targetEl.querySelector("#coop-quick-reconnect")?.addEventListener("click", () => {
+      if (!state.lastJoinedTarget) return;
+      requestJoinWithModCheck(state.lastJoinedTarget);
+    });
     targetEl.querySelector("#coop-join-addr")?.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
         syncJoin();
-        joinRoom({ address: state.joinDraft.address, pin: state.joinDraft.pin, name: state.joinDraft.name });
+        requestJoinWithModCheck({ address: state.joinDraft.address, pin: state.joinDraft.pin, name: state.joinDraft.name });
       }
     });
 
