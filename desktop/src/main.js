@@ -231,6 +231,27 @@ function sendToRenderer(channel, payload) {
   }
 }
 
+async function ensureLanPresenceStarted() {
+  if (coopLanPresence) return coopLanPresence;
+  const cfg = loadConfig();
+  const presence = new CoopLanPresence({
+    builderName: cfg.profile?.displayName || "Builder",
+    appVersion: app.getVersion(),
+    discoverable: cfg.lanDiscoverable !== false,
+    getHostSummary: () => (coopHost ? coopHost.getRoomSummary() : null),
+  });
+  presence.on("update", (snap) => {
+    sendToRenderer("rsdw:coop-lan-state", snap);
+    sendToRenderer("rsdw:coop-lan-rooms", snap.rooms || []);
+  });
+  presence.on("invite", (invite) => {
+    sendToRenderer("rsdw:coop-lan-invite", invite);
+  });
+  coopLanPresence = presence;
+  await presence.start().catch(() => {});
+  return presence;
+}
+
 function invokeRendererBridgeRpc(method, params = {}, timeoutMs = 45000) {
   if (!mainWindow || mainWindow.isDestroyed()) {
     return Promise.reject(new Error("RSDW Base Builder window is not open."));
@@ -1787,27 +1808,6 @@ function registerIpcHandlers(envPaths) {
     if (!coopHost) return { ok: false, error: "Only the room host can change roles." };
     return { ok: coopHost.setPeerRole(peerId, role), state: getCoopStatePayload() };
   });
-
-  async function ensureLanPresenceStarted() {
-    if (coopLanPresence) return coopLanPresence;
-    const cfg = loadConfig();
-    const presence = new CoopLanPresence({
-      builderName: cfg.profile?.displayName || "Builder",
-      appVersion: app.getVersion(),
-      discoverable: cfg.lanDiscoverable !== false,
-      getHostSummary: () => (coopHost ? coopHost.getRoomSummary() : null),
-    });
-    presence.on("update", (snap) => {
-      sendToRenderer("rsdw:coop-lan-state", snap);
-      sendToRenderer("rsdw:coop-lan-rooms", snap.rooms || []);
-    });
-    presence.on("invite", (invite) => {
-      sendToRenderer("rsdw:coop-lan-invite", invite);
-    });
-    coopLanPresence = presence;
-    await presence.start().catch(() => {});
-    return presence;
-  }
 
   ipcMain.handle("rsdw:coop-lan-state", async () => {
     const p = await ensureLanPresenceStarted();
