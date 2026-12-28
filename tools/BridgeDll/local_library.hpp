@@ -588,7 +588,7 @@ std::string handle_local_summon(const std::string& body, int& out_status)
        << ",\"build\":" << build_raw
        << "}";
     std::string sp_body = sp.str();
-    std::string spawn_resp = run_on_game_thread([b = std::move(sp_body)]() { return gt_handle_spawn(b); }, 10000);
+    std::string spawn_resp = spawn_build_off_thread(sp_body);
     JsonVal rdoc;
     if (!parse_json(spawn_resp, rdoc) || !rdoc.boolean("ok", false))
     {
@@ -641,7 +641,7 @@ std::string handle_local_scan(const std::string& body, int& out_status)
     std::ostringstream cap_req;
     cap_req << "{\"mode\":" << json_escape(mode) << ",\"radius_cm\":" << fmt_num(radius_cm) << "}";
     std::string cap_str = cap_req.str();
-    std::string cap_resp = run_on_game_thread([b = std::move(cap_str)]() { return gt_handle_capture(b); }, 10000);
+    std::string cap_resp = capture_build_off_thread(cap_str);
     JsonVal cdoc;
     if (!parse_json(cap_resp, cdoc) || !cdoc.boolean("ok", false))
     {
@@ -677,7 +677,7 @@ std::string handle_local_export(const std::string& body, int& out_status)
     std::ostringstream cap_req;
     cap_req << "{\"mode\":" << json_escape(mode) << ",\"radius_cm\":" << fmt_num(radius_cm) << "}";
     std::string cap_str = cap_req.str();
-    std::string cap_resp = run_on_game_thread([b = std::move(cap_str)]() { return gt_handle_capture(b); }, 10000);
+    std::string cap_resp = capture_build_off_thread(cap_str);
     JsonVal cdoc;
     if (!parse_json(cap_resp, cdoc) || !cdoc.boolean("ok", false))
     {

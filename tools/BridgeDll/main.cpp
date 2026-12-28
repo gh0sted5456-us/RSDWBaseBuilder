@@ -47,7 +47,7 @@
 
 namespace
 {
-constexpr const char* BRIDGE_VERSION = "3.0.10";
+constexpr const char* BRIDGE_VERSION = "3.0.11";
 constexpr uint16_t BRIDGE_PORT = 47835;
 constexpr uint16_t COMPANION_DEFAULT_PORT = 47832;
 constexpr double PI = 3.14159265358979323846;
@@ -548,8 +548,23 @@ bool call_get_actor_loc_rot(RC::Unreal::UObject* actor, Vec3& out_loc, Rot3& out
     return true;
 }
 
+// Weakly cached singletons (always re-validated with is_valid_obj() in O(1) before use;
+// eliminates repeated GUObjectArray FindAllOf/FindFirstOf scans on every /health call!)
+RC::Unreal::UObject* g_cached_local_pc = nullptr;
+RC::Unreal::UObject* g_cached_gbm = nullptr;
+
+RC::Unreal::UObject* get_local_pawn(RC::Unreal::UObject* pc);
+
 RC::Unreal::UObject* get_local_player_controller()
 {
+    if (is_valid_obj(g_cached_local_pc) && call_bool_getter(g_cached_local_pc, L"IsLocalController", false))
+    {
+        if (is_valid_obj(get_local_pawn(g_cached_local_pc)))
+        {
+            return g_cached_local_pc;
+        }
+    }
+
     std::vector<RC::Unreal::UObject*> pcs;
     RC::Unreal::UObjectGlobals::FindAllOf(L"PlayerController", pcs);
 
@@ -569,9 +584,14 @@ RC::Unreal::UObject* get_local_player_controller()
             void* p2 = pc->GetValuePtrByPropertyNameInChain(L"Pawn");
             pawn = p2 ? *reinterpret_cast<RC::Unreal::UObject**>(p2) : nullptr;
         }
-        if (is_valid_obj(pawn)) return pc;
+        if (is_valid_obj(pawn))
+        {
+            g_cached_local_pc = pc;
+            return pc;
+        }
         if (!fallback) fallback = pc;
     }
+    g_cached_local_pc = fallback;
     return fallback;
 }
 
@@ -620,9 +640,11 @@ RC::Unreal::UObject* get_build_interaction_component(RC::Unreal::UObject* pc)
 
 RC::Unreal::UObject* get_global_building_manager()
 {
+    if (is_valid_obj(g_cached_gbm)) return g_cached_gbm;
     auto* gbm = RC::Unreal::UObjectGlobals::FindFirstOf(L"GlobalBuildingManager");
     if (!is_valid_obj(gbm)) return nullptr;
     if (gbm->GetFullName().find(L"Default__") != std::wstring::npos) return nullptr;
+    g_cached_gbm = gbm;
     return gbm;
 }
 
@@ -1170,6 +1192,7 @@ struct ActiveSpawnJob
     RC::Unreal::UObject* gbm = nullptr;
     std::vector<RC::Unreal::UObject*> invs;
     std::unordered_map<RC::Unreal::UObject*, std::vector<PieceReq>> reqs_cache;
+    std::unordered_map<RC::Unreal::UObject*, RC::Unreal::UObject*> item_mesh_cache;
     bool spawn_ghost = false;
     bool free_build = true;
     double manual_z_lift = 0.0;
@@ -1211,42 +1234,43 @@ void plan_bottom_up_delivery_waves(ActiveSpawnJob& job, bool is_retry_wave = fal
 
     const size_t total_n = job.entries.size() + job.actor_entries.size();
 
-    // Adaptive anti-spam pacing tuned to build size so UE5 stability & physics settle cleanly
+    // Smooth, micro-batched anti-stutter pacing tuned so every UE5 EngineTick stays <= 2.2ms
+    // (smaller steadier batches eliminate frame-time spikes while preserving fast total delivery!)
     if (job.spawn_ghost)
     {
-        job.batch_size = 10;
-        job.batch_interval_ms = 75;
-        job.wave_settle_ms = 140;
+        job.batch_size = 5;
+        job.batch_interval_ms = 48;
+        job.wave_settle_ms = 120;
     }
     else if (total_n <= 40)
     {
-        job.batch_size = 4;
-        job.batch_interval_ms = 110;
-        job.wave_settle_ms = 180;
+        job.batch_size = 2;
+        job.batch_interval_ms = 55;
+        job.wave_settle_ms = 150;
     }
     else if (total_n <= 180)
     {
-        job.batch_size = 5;
-        job.batch_interval_ms = 100;
-        job.wave_settle_ms = 200;
+        job.batch_size = 3;
+        job.batch_interval_ms = 55;
+        job.wave_settle_ms = 160;
     }
     else if (total_n <= 500)
     {
-        job.batch_size = 6;
-        job.batch_interval_ms = 90;
-        job.wave_settle_ms = 220;
+        job.batch_size = 3;
+        job.batch_interval_ms = 50;
+        job.wave_settle_ms = 175;
     }
     else
     {
-        job.batch_size = 8;
-        job.batch_interval_ms = 85;
-        job.wave_settle_ms = 220;
+        job.batch_size = 4;
+        job.batch_interval_ms = 50;
+        job.wave_settle_ms = 180;
     }
     if (is_retry_wave)
     {
-        job.batch_size = std::min(job.batch_size, 4);
-        job.batch_interval_ms = 120;
-        job.wave_settle_ms = 260;
+        job.batch_size = std::min(job.batch_size, 2);
+        job.batch_interval_ms = 80;
+        job.wave_settle_ms = 220;
     }
 
     // Compute footprint center & min Z across all pieces + decorative actors
@@ -1407,15 +1431,64 @@ struct BridgeStatus
     std::string wave_label;
     std::vector<std::string> missing_mods;
     std::vector<std::string> failed_samples;
-    std::string message = "Native DLL bridge ready (v3.0.10 zero-polling HTTP)";
+    std::string message = "Native DLL bridge ready (v3.0.11 zero-stutter HTTP)";
     int64_t updated_unix = 0;
+};
+
+struct PurgePieceTarget
+{
+    int32_t id = 0;
+    Vec3 loc{};
+};
+
+struct ActivePurgeJob
+{
+    RC::Unreal::UObject* pc = nullptr;
+    RC::Unreal::UObject* bmc = nullptr;
+    RC::Unreal::UObject* bic = nullptr;
+    RC::Unreal::UObject* gbm = nullptr;
+    RC::Unreal::UObject* cbm = nullptr;
+    bool has_ue_auth = false;
+    bool include_buildings = true;
+    bool include_ghosts = true;
+    double radius_cm = 1500.0;
+    int32_t before_total = -1;
+    size_t total_targets = 0;
+
+    std::vector<RC::Unreal::UObject*> prop_actors;
+    std::vector<RC::Unreal::UObject*> world_item_actors;
+    std::vector<RC::Unreal::UObject*> ghost_actors;
+    std::vector<PurgePieceTarget> piece_targets; // sorted highest-Z first
+    std::vector<RC::Unreal::UObject*> solid_actors;
+    std::unordered_set<int32_t> managed_ids;
+    std::unordered_set<RC::Unreal::UObject*> destroyed_ptrs;
+
+    size_t prop_idx = 0;
+    size_t wi_idx = 0;
+    size_t ghost_idx = 0;
+    size_t piece_idx = 0;
+    size_t solid_idx = 0;
+
+    size_t props_deleted = 0;
+    size_t world_items_deleted = 0;
+    size_t ghosts_deleted = 0;
+    size_t piece_calls_ok = 0;
+    size_t actors_deleted = 0;
+    bool aborted_on_exc = false;
+    int64_t last_step_ms = 0;
 };
 
 std::mutex g_status_mutex;
 BridgeStatus g_status;
 FailedRetryStash g_retry_stash;
 std::unique_ptr<ActiveSpawnJob> g_active_job;
+std::unique_ptr<ActivePurgeJob> g_active_purge;
 std::vector<RC::Unreal::UObject*> g_spawned_extra_actors;
+
+int64_t steady_now_ms();
+void invalidate_health_cache();
+void step_active_purge_on_game_thread();
+void finish_active_purge(const std::string& state, const std::string& override_msg = "");
 
 std::vector<std::string> summarize_failed_names(const std::vector<SpawnEntry>& pcs, const std::vector<SpawnActorEntry>& acts)
 {
@@ -1506,6 +1579,8 @@ struct GameThreadTask
 
 std::mutex g_queue_mutex;
 std::deque<std::unique_ptr<GameThreadTask>> g_task_queue;
+std::atomic<uint32_t> g_pending_task_count{ 0 };
+std::atomic<int64_t> g_next_job_tick_ms{ 0 };
 std::atomic<bool> g_has_pending_work{ false };
 std::atomic<bool> g_unreal_ready{ false };
 std::atomic<bool> g_engine_ticked{ false };
@@ -1514,7 +1589,10 @@ std::atomic<bool> g_f6_active{ false };
 
 void update_pending_flag_locked()
 {
-    g_has_pending_work.store(!g_task_queue.empty() || g_active_job != nullptr, std::memory_order_release);
+    g_pending_task_count.store((uint32_t)g_task_queue.size(), std::memory_order_release);
+    bool any = !g_task_queue.empty() || g_active_job != nullptr || g_active_purge != nullptr;
+    if (!any) g_next_job_tick_ms.store(0, std::memory_order_release);
+    g_has_pending_work.store(any, std::memory_order_release);
 }
 
 std::string run_on_game_thread(std::function<std::string()> fn, int timeout_ms = 4000)
@@ -1529,6 +1607,7 @@ std::string run_on_game_thread(std::function<std::string()> fn, int timeout_ms =
     {
         std::lock_guard<std::mutex> lock(g_queue_mutex);
         g_task_queue.push_back(std::move(task));
+        g_pending_task_count.store((uint32_t)g_task_queue.size(), std::memory_order_release);
         g_has_pending_work.store(true, std::memory_order_release);
     }
     if (fut.wait_for(std::chrono::milliseconds(timeout_ms)) == std::future_status::ready)
@@ -1539,14 +1618,18 @@ std::string run_on_game_thread(std::function<std::string()> fn, int timeout_ms =
 }
 
 void clear_destroy_fn_cache();
+void clear_piece_index_cache();
 
 void clear_all_ue_caches()
 {
+    g_cached_local_pc = nullptr;
+    g_cached_gbm = nullptr;
     g_spawn_fn_cache = {};
     g_inv_fns = {};
     g_req_layout = {};
     clear_destroy_fn_cache();
     clear_actor_spawn_caches();
+    clear_piece_index_cache();
 }
 
 void finish_active_job(const std::string& state, const std::string& message)
@@ -1840,6 +1923,7 @@ void step_active_job_on_game_thread()
     const size_t active_wave_idx = g_active_job->wave_idx;
     const auto batch_start = std::chrono::steady_clock::now();
 
+    // Keep game-thread frame time butter-smooth (<= 2.2 ms per EngineTick, never drops 60/120 FPS frames!)
     for (int step = 0; step < batch_limit; ++step)
     {
         // Never cross wave boundaries in the same batch tick — always let the completed wave settle first!
@@ -1847,13 +1931,14 @@ void step_active_job_on_game_thread()
         const auto& wave = g_active_job->waves[active_wave_idx];
         if (g_active_job->wave_cursor >= wave.end_idx) break;
 
-        // Keep game-thread frame time ultra-smooth (< 4.2 ms per tick)
         if (step > 0)
         {
             auto spent_us = std::chrono::duration_cast<std::chrono::microseconds>(
                                 std::chrono::steady_clock::now() - batch_start)
                                 .count();
-            if (spent_us >= 4200) break;
+            int64_t budget_us = wave.is_actor_wave ? 1800 : 2200;
+            if (spent_us >= budget_us) break;
+            if (wave.is_actor_wave && step >= 2) break;
         }
 
         if (!wave.is_actor_wave)
@@ -1889,7 +1974,7 @@ void step_active_job_on_game_thread()
             const auto ae = g_active_job->actor_entries[g_active_job->wave_cursor++];
             unsigned long exc = 0;
             RC::Unreal::UObject* spawned_actor = nullptr;
-            if (spawn_single_actor_or_item(g_active_job->pc, ae, exc, &spawned_actor))
+            if (spawn_single_actor_or_item(g_active_job->pc, ae, exc, &spawned_actor, &g_active_job->item_mesh_cache))
             {
                 if (is_valid_obj(spawned_actor)) g_spawned_extra_actors.push_back(spawned_actor);
                 g_active_job->dispatched += 1;
@@ -1903,6 +1988,7 @@ void step_active_job_on_game_thread()
                 g_active_job->failed_actors.push_back(ae);
                 if (exc != 0)
                 {
+                    g_active_job->failed += 0;
                     std::ostringstream msg;
                     msg << "Aborted safely after UE5 actor exception 0x" << std::hex << exc << std::dec
                         << " (" << g_active_job->dispatched << " spawned before abort)";
@@ -1919,8 +2005,16 @@ void step_active_job_on_game_thread()
 
     // Check if wave just completed (sets wave_settle pause or finishes job)
     bool just_settled_or_done = advance_or_finish();
-    if (!g_active_job) return;
+    if (!g_active_job)
+    {
+        invalidate_health_cache();
+        return;
+    }
     (void)just_settled_or_done;
+
+    // Schedule next EngineTick wake-up so intermediate frames skip g_queue_mutex completely!
+    int64_t next_gap = g_active_job->pending_wave_settle ? g_active_job->wave_settle_ms : g_active_job->batch_interval_ms;
+    g_next_job_tick_ms.store(steady_now_ms() + next_gap, std::memory_order_release);
 
     if (g_active_job)
     {
@@ -2596,6 +2690,7 @@ std::string handle_authority_unlock(const std::string& body, int& out_status)
     if (code == 1 || hcode == 1)
     {
         g_sm_local_pin_unlocked.store(true, std::memory_order_release);
+        invalidate_health_cache();
         std::string auth_json = run_on_game_thread(gt_handle_authority);
         JsonVal auth_doc;
         std::string auth_obj = "{}";
@@ -2637,6 +2732,7 @@ int64_t g_last_health_ms = 0;
 std::vector<std::string> g_cached_mod_roots;
 size_t g_cached_piece_data_count = 0;
 int64_t g_cached_mod_roots_ms = 0;
+std::string g_cached_mod_roots_map;
 
 int64_t steady_now_ms()
 {
@@ -2645,12 +2741,121 @@ int64_t steady_now_ms()
         .count();
 }
 
+void invalidate_health_cache()
+{
+    std::lock_guard<std::mutex> lk(g_health_cache_mutex);
+    g_last_health_ms = 0;
+}
+
+// Persistent BuildingPieceData index cache (eliminates 4,000+ GetFullName() + 4-map rebuilds
+// on every Summon and Capture! Validated via O(1) sample pointer check & map name.)
+struct PieceIndexCache
+{
+    bool valid = false;
+    int64_t built_ms = 0;
+    RC::Unreal::UObject* sample_ptr = nullptr;
+    std::unordered_map<std::string, std::pair<int32_t, RC::Unreal::UObject*>> by_path;
+    std::unordered_map<std::string, std::pair<int32_t, RC::Unreal::UObject*>> by_stem;
+    std::unordered_map<std::string, std::pair<int32_t, RC::Unreal::UObject*>> by_canonical_stem;
+    std::unordered_map<int32_t, RC::Unreal::UObject*> by_idx;
+    std::unordered_map<int32_t, std::string> pdn_by_idx;
+};
+
+PieceIndexCache g_piece_index_cache{};
+
+void clear_piece_index_cache()
+{
+    g_piece_index_cache = {};
+}
+
+std::string extract_asset_stem_lower_helper(const std::string& p)
+{
+    size_t slash = p.rfind('/');
+    std::string tail = (slash != std::string::npos) ? p.substr(slash + 1) : p;
+    size_t dot = tail.find('.');
+    if (dot != std::string::npos) tail = tail.substr(0, dot);
+    return to_lower_ascii(tail);
+}
+
+std::string canonical_piece_stem_lower_helper(const std::string& stem_low)
+{
+    if (stem_low.rfind("buildpiece_da_", 0) == 0) return stem_low.substr(14);
+    if (stem_low.rfind("buildpiece_", 0) == 0) return stem_low.substr(11);
+    if (stem_low.rfind("da_", 0) == 0) return stem_low.substr(3);
+    return stem_low;
+}
+
+void ensure_piece_index_cache(bool force = false)
+{
+    int64_t now_ms = steady_now_ms();
+    if (!force && g_piece_index_cache.valid && !g_piece_index_cache.by_idx.empty() &&
+        is_valid_obj(g_piece_index_cache.sample_ptr) && (now_ms - g_piece_index_cache.built_ms) < 120000)
+    {
+        return;
+    }
+    std::vector<RC::Unreal::UObject*> piece_assets;
+    RC::Unreal::UObjectGlobals::FindAllOf(L"BuildingPieceData", piece_assets);
+
+    PieceIndexCache next{};
+    next.by_path.reserve(piece_assets.size() * 2);
+    next.by_stem.reserve(piece_assets.size());
+    next.by_canonical_stem.reserve(piece_assets.size());
+    next.by_idx.reserve(piece_assets.size());
+    next.pdn_by_idx.reserve(piece_assets.size());
+    std::set<std::string> mod_roots;
+
+    for (auto* a : piece_assets)
+    {
+        if (!is_valid_obj(a)) continue;
+        std::wstring full_w = a->GetFullName();
+        if (full_w.find(L"Default__") != std::wstring::npos) continue;
+        std::string full = wide_to_utf8(full_w);
+        std::string root = extract_ue_mod_root(full);
+        if (!root.empty()) mod_roots.insert(root);
+
+        int32_t idx = -1;
+        if (auto* p = static_cast<int32_t*>(a->GetValuePtrByPropertyNameInChain(L"BuildingPieceDataIndex")))
+            idx = *p;
+        if (idx < 0) continue;
+        if (!next.sample_ptr) next.sample_ptr = a;
+        next.by_path[full] = { idx, a };
+        size_t sp = full.find(' ');
+        if (sp != std::string::npos) next.by_path[full.substr(sp + 1)] = { idx, a };
+        std::string stem = extract_asset_stem_lower_helper(full);
+        if (!stem.empty())
+        {
+            next.by_stem[stem] = { idx, a };
+            std::string canon = canonical_piece_stem_lower_helper(stem);
+            if (!canon.empty() && next.by_canonical_stem.find(canon) == next.by_canonical_stem.end())
+            {
+                next.by_canonical_stem[canon] = { idx, a };
+            }
+        }
+        next.by_idx[idx] = a;
+        next.pdn_by_idx[idx] = full;
+    }
+
+    next.valid = !next.by_idx.empty();
+    next.built_ms = now_ms;
+    g_piece_index_cache = std::move(next);
+
+    // Also update health mod roots cache for free (zero duplicate scans!)
+    g_cached_mod_roots.assign(mod_roots.begin(), mod_roots.end());
+    g_cached_piece_data_count = piece_assets.size();
+    g_cached_mod_roots_ms = now_ms;
+}
+
 std::string gt_handle_health()
 {
     auto* pc = get_local_player_controller();
     auto* pawn = get_local_pawn(pc);
     auto* bmc = get_build_mode_component(pc);
     bool in_world = is_valid_obj(pawn);
+    if (!in_world)
+    {
+        g_cached_local_pc = nullptr;
+        g_cached_gbm = nullptr;
+    }
     bool is_host = in_world && call_bool_getter(pc, L"HasAuthority", true);
     std::string player_name = in_world ? get_local_player_name(pc) : std::string();
     ServerAuthorityState auth = evaluate_server_authority(in_world, is_host, player_name);
@@ -2671,29 +2876,32 @@ std::string gt_handle_health()
     Rot3 rot{};
     if (in_world) call_get_actor_loc_rot(pawn, loc, rot);
 
-    // Cache the expensive 3,600+ object FindAllOf(L"BuildingPieceData") scan for 5 seconds
+    // Mounted paks/BuildingPieceData never change mid-session: cache for 120s (or until map change)
+    // instead of running a 3,600+ UObject GUObjectArray scan every 5 seconds on the game thread!
     int64_t now_ms = steady_now_ms();
-    if (g_cached_mod_roots_ms == 0 || (now_ms - g_cached_mod_roots_ms) >= 5000)
+    bool map_changed = (!map_name.empty() && map_name != g_cached_mod_roots_map);
+    if (map_changed)
     {
-        std::vector<RC::Unreal::UObject*> piece_assets;
-        RC::Unreal::UObjectGlobals::FindAllOf(L"BuildingPieceData", piece_assets);
-        std::set<std::string> mod_roots;
-        for (auto* a : piece_assets)
+        g_cached_mod_roots_map = map_name;
+        clear_piece_index_cache();
+    }
+    if (g_cached_mod_roots_ms == 0 || (g_cached_piece_data_count == 0 && (now_ms - g_cached_mod_roots_ms) >= 15000) ||
+        map_changed || (now_ms - g_cached_mod_roots_ms) >= 120000)
+    {
+        if (in_world)
         {
-            if (!is_valid_obj(a)) continue;
-            std::string root = extract_ue_mod_root(wide_to_utf8(a->GetFullName()));
-            if (!root.empty()) mod_roots.insert(root);
+            ensure_piece_index_cache(true);
         }
-        g_cached_mod_roots.assign(mod_roots.begin(), mod_roots.end());
-        g_cached_piece_data_count = piece_assets.size();
-        g_cached_mod_roots_ms = now_ms;
+        else
+        {
+            g_cached_mod_roots_ms = now_ms;
+        }
     }
 
     int32_t newest_id = in_world ? get_newest_piece_id() : -1;
     int32_t instanced_count = in_world ? count_global_building_pieces() : 0;
-    std::vector<RC::Unreal::UObject*> buildings;
-    if (in_world && instanced_count <= 0) RC::Unreal::UObjectGlobals::FindAllOf(L"BaseBuildingActor", buildings);
-    size_t building_count = instanced_count > 0 ? (size_t)instanced_count : buildings.size();
+    // Never run a full GUObjectArray FindAllOf(L"BaseBuildingActor") scan during /health polling!
+    size_t building_count = instanced_count > 0 ? (size_t)instanced_count : 0;
 
     std::ostringstream os;
     os << "{"
@@ -2734,46 +2942,80 @@ std::string gt_handle_health()
     return os.str();
 }
 
-std::string gt_handle_spawn(const std::string& body)
+struct ParsedSpawnPieceRec
 {
-    if (g_active_job)
-    {
-        return "{\"ok\":false,\"error\":\"Another spawn job is already running\"}";
-    }
+    std::string pdn;
+    std::string cls;
+    int32_t fallback_idx = -1;
+    double x = 0, y = 0, z = 0, pitch = 0, yaw = 0, roll = 0, sx = 1, sy = 1, sz = 1;
+};
+
+struct ParsedSpawnExtraActor
+{
+    bool is_world_item = false;
+    std::string actor_class;
+    std::string item_path;
+    std::string item_name;
+    int32_t count = 1;
+    double x = 0, y = 0, z = 0, pitch = 0, yaw = 0, roll = 0, sx = 1, sy = 1, sz = 1;
+};
+
+struct ParsedSpawnRequest
+{
+    std::string request_id = "dll-spawn";
+    std::string mode = "in_front_of_player";
+    std::string build_name;
+    bool spawn_ghost = false;
+    bool free_build = true;
+    bool allow_partial = false;
+    bool override_mod_check = false;
+    double forward_cm = 400.0;
+    double yaw_offset = 0.0;
+    double z_offset = 0.0;
+    std::vector<std::pair<std::string, std::string>> mod_root_overrides;
+    std::vector<ParsedSpawnPieceRec> parsed;
+    std::vector<ParsedSpawnExtraActor> parsed_extras;
+    Vec3 origin{};
+    double origin_yaw = 0.0;
+};
+
+// Runs completely OFF the UE5 game thread (on the HTTP worker thread) so parsing multi-MB build JSONs
+// causes ZERO frame-time stutter!
+bool parse_spawn_request_off_thread(const std::string& body, ParsedSpawnRequest& out, std::string& out_error_json)
+{
     JsonVal req;
     JsonParser parser{ body, 0 };
     if (!parser.parse_value(req) || req.type != JsonVal::Object)
     {
-        return "{\"ok\":false,\"error\":\"Invalid JSON body\"}";
+        out_error_json = "{\"ok\":false,\"error\":\"Invalid JSON body\"}";
+        return false;
     }
 
-    std::string request_id = req.str("request_id", "dll-spawn");
-    std::string mode = req.str("mode", "in_front_of_player");
-    std::string build_name = req.str("build_name", "");
-    bool spawn_ghost = req.boolean("ghost", false);
-    bool free_build = req.boolean("free_build", !spawn_ghost);
-    bool allow_partial = req.boolean("allow_partial", false);
-    bool override_mod_check = req.boolean("override_mod_check", false);
-    double forward_cm = req.num("forward_cm", 400.0);
-    double yaw_offset = req.num("yaw_offset", 0.0);
-    double z_offset = req.num("z_offset", 0.0);
+    out.request_id = req.str("request_id", "dll-spawn");
+    out.mode = req.str("mode", "in_front_of_player");
+    out.build_name = req.str("build_name", "");
+    out.spawn_ghost = req.boolean("ghost", false);
+    out.free_build = req.boolean("free_build", !out.spawn_ghost);
+    out.allow_partial = req.boolean("allow_partial", false);
+    out.override_mod_check = req.boolean("override_mod_check", false);
+    out.forward_cm = req.num("forward_cm", 400.0);
+    out.yaw_offset = req.num("yaw_offset", 0.0);
+    out.z_offset = req.num("z_offset", 0.0);
 
-    // Optional mod mount root overrides (e.g. when a pak or folder name changed: "/Game/Mods/Old" -> "/Game/Mods/New")
-    std::vector<std::pair<std::string, std::string>> mod_root_overrides;
     if (const JsonVal* ov = req.get("mod_root_overrides"); ov && ov->type == JsonVal::Object)
     {
         for (const auto& [from_k, to_v] : ov->obj)
         {
             if (to_v.type == JsonVal::String && !from_k.empty() && !to_v.s.empty())
             {
-                mod_root_overrides.emplace_back(from_k, to_v.s);
+                out.mod_root_overrides.emplace_back(from_k, to_v.s);
             }
         }
     }
 
     const JsonVal* build = req.get("build");
     if (!build || build->type != JsonVal::Object) build = &req;
-    if (build_name.empty()) build_name = build->str("name", "");
+    if (out.build_name.empty()) out.build_name = build->str("name", "");
     const JsonVal* pieces_arr = build->get("pieces");
     const JsonVal* items_arr = build->get("items");
     const JsonVal* actors_arr = build->get("actors");
@@ -2782,7 +3024,91 @@ std::string gt_handle_spawn(const std::string& body)
     bool has_actors = (actors_arr && actors_arr->type == JsonVal::Array && !actors_arr->arr.empty());
     if (!has_pieces && !has_items && !has_actors)
     {
-        return "{\"ok\":false,\"error\":\"Build JSON contains 0 pieces, items, or actors\"}";
+        out_error_json = "{\"ok\":false,\"error\":\"Build JSON contains 0 pieces, items, or actors\"}";
+        return false;
+    }
+
+    int64_t anchor_id = (int64_t)build->num("anchor_piece_id", -1);
+    bool has_anchor = false;
+    double sum_x = 0, sum_y = 0, min_z = 1e18;
+    size_t centroid_count = 0;
+
+    if (has_pieces)
+    {
+        out.parsed.reserve(pieces_arr->arr.size());
+        for (const auto& pv : pieces_arr->arr)
+        {
+            if (pv.type != JsonVal::Object) continue;
+            ParsedSpawnPieceRec r;
+            r.pdn = pv.str("piece_data_name", "");
+            r.cls = pv.str("class_name", "");
+            r.fallback_idx = (int32_t)pv.num("piece_data_index", -1);
+            r.x = pv.num("x", 0); r.y = pv.num("y", 0); r.z = pv.num("z", 0);
+            r.pitch = pv.num("pitch", 0); r.yaw = pv.num("yaw", 0); r.roll = pv.num("roll", 0);
+            r.sx = pv.num("scale_x", 1); r.sy = pv.num("scale_y", 1); r.sz = pv.num("scale_z", 1);
+            sum_x += r.x; sum_y += r.y; if (r.z < min_z) min_z = r.z; ++centroid_count;
+            if (anchor_id >= 0 && (int64_t)pv.num("piece_id", -2) == anchor_id)
+            {
+                has_anchor = true;
+                out.origin = { r.x, r.y, r.z };
+                out.origin_yaw = r.yaw;
+            }
+            out.parsed.push_back(std::move(r));
+        }
+    }
+
+    if (has_actors)
+    {
+        for (const auto& av : actors_arr->arr)
+        {
+            if (av.type != JsonVal::Object) continue;
+            ParsedSpawnExtraActor ea;
+            ea.is_world_item = false;
+            ea.actor_class = av.str("class_path", av.str("actor_class", av.str("class_name", "")));
+            ea.item_name = av.str("actor_name", ea.actor_class);
+            ea.x = av.num("x", 0); ea.y = av.num("y", 0); ea.z = av.num("z", 0);
+            ea.pitch = av.num("pitch", 0); ea.yaw = av.num("yaw", 0); ea.roll = av.num("roll", 0);
+            ea.sx = av.num("scale_x", 1); ea.sy = av.num("scale_y", 1); ea.sz = av.num("scale_z", 1);
+            if (!has_pieces) { sum_x += ea.x; sum_y += ea.y; if (ea.z < min_z) min_z = ea.z; ++centroid_count; }
+            out.parsed_extras.push_back(std::move(ea));
+        }
+    }
+    if (has_items)
+    {
+        for (const auto& iv : items_arr->arr)
+        {
+            if (iv.type != JsonVal::Object) continue;
+            ParsedSpawnExtraActor ea;
+            ea.is_world_item = true;
+            ea.actor_class = iv.str("actor_class", "/Game/Gameplay/WorldItems/BP_RuntimeSpawnedWorldItem.BP_RuntimeSpawnedWorldItem_C");
+            ea.item_path = iv.str("item_asset_path", "");
+            ea.item_name = iv.str("item_asset_name", iv.str("actor_name", ""));
+            ea.count = (int32_t)std::max(1.0, iv.num("count", 1.0));
+            ea.x = iv.num("x", 0); ea.y = iv.num("y", 0); ea.z = iv.num("z", 0);
+            ea.pitch = iv.num("pitch", 0); ea.yaw = iv.num("yaw", 0); ea.roll = iv.num("roll", 0);
+            ea.sx = iv.num("scale_x", 1); ea.sy = iv.num("scale_y", 1); ea.sz = iv.num("scale_z", 1);
+            if (!has_pieces) { sum_x += ea.x; sum_y += ea.y; if (ea.z < min_z) min_z = ea.z; ++centroid_count; }
+            out.parsed_extras.push_back(std::move(ea));
+        }
+    }
+
+    if (has_anchor)
+    {
+        if (min_z < 1e17) out.origin.z = min_z;
+    }
+    else if (centroid_count > 0)
+    {
+        out.origin = { sum_x / (double)centroid_count, sum_y / (double)centroid_count, min_z > 1e17 ? 0.0 : min_z };
+        out.origin_yaw = 0.0;
+    }
+    return true;
+}
+
+std::string gt_handle_spawn_parsed(const ParsedSpawnRequest& req)
+{
+    if (g_active_job || g_active_purge)
+    {
+        return "{\"ok\":false,\"error\":\"Another spawn or purge job is already running\"}";
     }
 
     auto* pc = get_local_player_controller();
@@ -2807,153 +3133,30 @@ std::string gt_handle_spawn(const std::string& body)
         return "{\"ok\":false,\"error\":\"Player is not in a world (BuildModeComponent unavailable)\"}";
     }
 
-    // Index all loaded BuildingPieceData assets by full path, lowercase asset stem (for renamed paks!), canonical stem (prefix-agnostic for BUILDPIECE_DA_ <-> DA_ patch renames!), AND numeric index
-    auto extract_asset_stem_lower = [](const std::string& p) -> std::string {
-        size_t slash = p.rfind('/');
-        std::string tail = (slash != std::string::npos) ? p.substr(slash + 1) : p;
-        size_t dot = tail.find('.');
-        if (dot != std::string::npos) tail = tail.substr(0, dot);
-        return to_lower_ascii(tail);
-    };
-    auto canonical_piece_stem_lower = [](const std::string& stem_low) -> std::string {
-        if (stem_low.rfind("buildpiece_da_", 0) == 0) return stem_low.substr(14);
-        if (stem_low.rfind("buildpiece_", 0) == 0) return stem_low.substr(11);
-        if (stem_low.rfind("da_", 0) == 0) return stem_low.substr(3);
-        return stem_low;
-    };
+    // Reuse cached BuildingPieceData index (zero 4,000+ UObject GUObjectArray rebuilds on every Summon!)
+    ensure_piece_index_cache(false);
+    const auto& by_path = g_piece_index_cache.by_path;
+    const auto& by_stem = g_piece_index_cache.by_stem;
+    const auto& by_canonical_stem = g_piece_index_cache.by_canonical_stem;
+    const auto& by_idx = g_piece_index_cache.by_idx;
+    const auto& extract_asset_stem_lower = extract_asset_stem_lower_helper;
+    const auto& canonical_piece_stem_lower = canonical_piece_stem_lower_helper;
 
-    std::vector<RC::Unreal::UObject*> piece_assets;
-    RC::Unreal::UObjectGlobals::FindAllOf(L"BuildingPieceData", piece_assets);
-    std::unordered_map<std::string, std::pair<int32_t, RC::Unreal::UObject*>> by_path;
-    std::unordered_map<std::string, std::pair<int32_t, RC::Unreal::UObject*>> by_stem;
-    std::unordered_map<std::string, std::pair<int32_t, RC::Unreal::UObject*>> by_canonical_stem;
-    std::unordered_map<int32_t, RC::Unreal::UObject*> by_idx;
-    by_path.reserve(piece_assets.size() * 2);
-    by_stem.reserve(piece_assets.size());
-    by_canonical_stem.reserve(piece_assets.size());
-    by_idx.reserve(piece_assets.size());
-    for (auto* a : piece_assets)
-    {
-        if (!is_valid_obj(a)) continue;
-        std::wstring full_w = a->GetFullName();
-        if (full_w.find(L"Default__") != std::wstring::npos) continue;
-        int32_t idx = -1;
-        if (auto* p = static_cast<int32_t*>(a->GetValuePtrByPropertyNameInChain(L"BuildingPieceDataIndex")))
-            idx = *p;
-        if (idx < 0) continue;
-        std::string full = wide_to_utf8(full_w);
-        by_path[full] = { idx, a };
-        size_t sp = full.find(' ');
-        if (sp != std::string::npos) by_path[full.substr(sp + 1)] = { idx, a };
-        std::string stem = extract_asset_stem_lower(full);
-        if (!stem.empty())
-        {
-            by_stem[stem] = { idx, a };
-            std::string canon = canonical_piece_stem_lower(stem);
-            if (!canon.empty() && by_canonical_stem.find(canon) == by_canonical_stem.end())
-            {
-                by_canonical_stem[canon] = { idx, a };
-            }
-        }
-        by_idx[idx] = a;
-    }
-
-    // Parse pieces, items & actors and compute anchor origin
-    int64_t anchor_id = (int64_t)build->num("anchor_piece_id", -1);
-    bool has_anchor = false;
-    Vec3 origin{};
-    double origin_yaw = 0.0;
-    double sum_x = 0, sum_y = 0, min_z = 1e18;
-    size_t centroid_count = 0;
-
-    struct ParsedRec
-    {
-        std::string pdn;
-        std::string cls;
-        int32_t fallback_idx = -1;
-        double x = 0, y = 0, z = 0, pitch = 0, yaw = 0, roll = 0, sx = 1, sy = 1, sz = 1;
-    };
-    std::vector<ParsedRec> parsed;
-    if (has_pieces)
-    {
-        parsed.reserve(pieces_arr->arr.size());
-        for (const auto& pv : pieces_arr->arr)
-        {
-            if (pv.type != JsonVal::Object) continue;
-            ParsedRec r;
-            r.pdn = pv.str("piece_data_name", "");
-            r.cls = pv.str("class_name", "");
-            r.fallback_idx = (int32_t)pv.num("piece_data_index", -1);
-            r.x = pv.num("x", 0); r.y = pv.num("y", 0); r.z = pv.num("z", 0);
-            r.pitch = pv.num("pitch", 0); r.yaw = pv.num("yaw", 0); r.roll = pv.num("roll", 0);
-            r.sx = pv.num("scale_x", 1); r.sy = pv.num("scale_y", 1); r.sz = pv.num("scale_z", 1);
-            sum_x += r.x; sum_y += r.y; if (r.z < min_z) min_z = r.z; ++centroid_count;
-            if (anchor_id >= 0 && (int64_t)pv.num("piece_id", -2) == anchor_id)
-            {
-                has_anchor = true;
-                origin = { r.x, r.y, r.z };
-                origin_yaw = r.yaw;
-            }
-            parsed.push_back(std::move(r));
-        }
-    }
-
-    struct ParsedExtraActor
-    {
-        bool is_world_item = false;
-        std::string actor_class;
-        std::string item_path;
-        std::string item_name;
-        int32_t count = 1;
-        double x = 0, y = 0, z = 0, pitch = 0, yaw = 0, roll = 0, sx = 1, sy = 1, sz = 1;
-    };
-    std::vector<ParsedExtraActor> parsed_extras;
-    if (has_actors)
-    {
-        for (const auto& av : actors_arr->arr)
-        {
-            if (av.type != JsonVal::Object) continue;
-            ParsedExtraActor ea;
-            ea.is_world_item = false;
-            ea.actor_class = av.str("class_path", av.str("actor_class", av.str("class_name", "")));
-            ea.item_name = av.str("actor_name", ea.actor_class);
-            ea.x = av.num("x", 0); ea.y = av.num("y", 0); ea.z = av.num("z", 0);
-            ea.pitch = av.num("pitch", 0); ea.yaw = av.num("yaw", 0); ea.roll = av.num("roll", 0);
-            ea.sx = av.num("scale_x", 1); ea.sy = av.num("scale_y", 1); ea.sz = av.num("scale_z", 1);
-            if (!has_pieces) { sum_x += ea.x; sum_y += ea.y; if (ea.z < min_z) min_z = ea.z; ++centroid_count; }
-            parsed_extras.push_back(std::move(ea));
-        }
-    }
-    if (has_items)
-    {
-        for (const auto& iv : items_arr->arr)
-        {
-            if (iv.type != JsonVal::Object) continue;
-            ParsedExtraActor ea;
-            ea.is_world_item = true;
-            ea.actor_class = iv.str("actor_class", "/Game/Gameplay/WorldItems/BP_RuntimeSpawnedWorldItem.BP_RuntimeSpawnedWorldItem_C");
-            ea.item_path = iv.str("item_asset_path", "");
-            ea.item_name = iv.str("item_asset_name", iv.str("actor_name", ""));
-            ea.count = (int32_t)std::max(1.0, iv.num("count", 1.0));
-            ea.x = iv.num("x", 0); ea.y = iv.num("y", 0); ea.z = iv.num("z", 0);
-            ea.pitch = iv.num("pitch", 0); ea.yaw = iv.num("yaw", 0); ea.roll = iv.num("roll", 0);
-            ea.sx = iv.num("scale_x", 1); ea.sy = iv.num("scale_y", 1); ea.sz = iv.num("scale_z", 1);
-            if (!has_pieces) { sum_x += ea.x; sum_y += ea.y; if (ea.z < min_z) min_z = ea.z; ++centroid_count; }
-            parsed_extras.push_back(std::move(ea));
-        }
-    }
-
-    if (has_anchor)
-    {
-        // Always ground the build's lowest piece (min_z) at target_loc.z rather than anchor.z,
-        // because community prefabs (e.g. OSRS Fountain 2) often pick a mid-height beam as anchor_piece_id!
-        if (min_z < 1e17) origin.z = min_z;
-    }
-    else if (centroid_count > 0)
-    {
-        origin = { sum_x / (double)centroid_count, sum_y / (double)centroid_count, min_z > 1e17 ? 0.0 : min_z };
-        origin_yaw = 0.0;
-    }
+    const std::string& request_id = req.request_id;
+    const std::string& mode = req.mode;
+    const std::string& build_name = req.build_name;
+    const bool spawn_ghost = req.spawn_ghost;
+    const bool free_build = req.free_build;
+    const bool allow_partial = req.allow_partial;
+    const bool override_mod_check = req.override_mod_check;
+    const double forward_cm = req.forward_cm;
+    const double yaw_offset = req.yaw_offset;
+    const double z_offset = req.z_offset;
+    const auto& mod_root_overrides = req.mod_root_overrides;
+    const auto& parsed = req.parsed;
+    const auto& parsed_extras = req.parsed_extras;
+    const Vec3 origin = req.origin;
+    const double origin_yaw = req.origin_yaw;
 
     bool relative = (mode == "at_player" || mode == "in_front_of_player");
     Vec3 target_loc{};
@@ -2975,7 +3178,6 @@ std::string gt_handle_spawn(const std::string& body)
         double ground_z = 0.0;
         if (trace_ground_z_at(pc, tx, ty, ploc.z, ground_z))
         {
-            // Embed lowest piece 6cm into traced ground surface so base walls/beams always get 100% ground stability!
             tz = ground_z - 6.0 + z_offset;
             std::wostringstream glog;
             glog << L"Ground trace hit at (" << (int)tx << L"," << (int)ty << L"): groundZ=" << (int)ground_z
@@ -3016,7 +3218,7 @@ std::string gt_handle_spawn(const std::string& body)
             size_t sp = r.pdn.find(' ');
             if (sp != std::string::npos) it = by_path.find(r.pdn.substr(sp + 1));
         }
-        // 2. User-specified mod_root_overrides prefix rewrite (e.g. renamed pak mount path)
+        // 2. User-specified mod_root_overrides prefix rewrite
         if (it == by_path.end() && !mod_root_overrides.empty())
         {
             std::string cand = r.pdn;
@@ -3028,24 +3230,7 @@ std::string gt_handle_spawn(const std::string& body)
                 {
                     std::string rewritten = to_root + cand.substr(from_root.size());
                     it = by_path.find(rewritten);
-                    // 3b. Class-name stem fallback (e.g. BP_T1_Wall_Large_C -> t1_wall_large) for legacy/community blueprints
-        if (it == by_path.end() && live_idx < 0 && !r.cls.empty())
-        {
-            std::string cstem = extract_asset_stem_lower(r.cls);
-            if (cstem.size() > 2 && cstem.rfind("_c") == cstem.size() - 2) cstem.resize(cstem.size() - 2);
-            if (cstem.rfind("bp_", 0) == 0) cstem = cstem.substr(3);
-            if (!cstem.empty())
-            {
-                auto cit = by_canonical_stem.find(cstem);
-                if (cit != by_canonical_stem.end())
-                {
-                    live_idx = cit->second.first;
-                    live_obj = cit->second.second;
-                    remapped = true;
-                }
-            }
-        }
-        if (it != by_path.end()) break;
+                    if (it != by_path.end()) break;
                 }
             }
         }
@@ -3107,8 +3292,6 @@ std::string gt_handle_spawn(const std::string& body)
                 job->skipped += 1;
                 continue;
             }
-            // Only fall back to raw numeric piece_data_index if no piece_data_name was provided;
-            // never silently substitute an unrelated vanilla piece from a stale catalog index (e.g. Zamorak Flag #461 for Wooden Barrel #707)!
             if (r.pdn.empty() && r.fallback_idx >= 0)
             {
                 live_idx = r.fallback_idx;
@@ -3148,15 +3331,17 @@ std::string gt_handle_spawn(const std::string& body)
         job->entries.push_back(e);
     }
 
-    // Bottom-up wave plan is computed right after resolving items[] and actors[] below
-    // so both building pieces and decorative props share the exact same elevation layers!
-    // Resolve items[] (BP_RuntimeSpawnedWorldItem_C + ItemData) and actors[] (e.g. scaled BP_T2_Door_C)
+    // Resolve items[] (pure StaticMeshActor + ItemData) and actors[] using O(1) StaticFindObjectByPath FIRST!
+    // Only build lazy FindAllOf stem fallback tables if a direct path lookup actually misses —
+    // eliminating the massive FindAllOf(L"BlueprintGeneratedClass") stutter on every decorative build!
     if (!parsed_extras.empty() && ensure_gps_spawn_fns_reflected())
     {
+        bool item_index_built = false;
         std::unordered_map<std::string, RC::Unreal::UObject*> item_by_path;
         std::unordered_map<std::string, RC::Unreal::UObject*> item_by_stem;
-        if (has_items)
-        {
+        auto ensure_item_index = [&]() {
+            if (item_index_built) return;
+            item_index_built = true;
             std::vector<RC::Unreal::UObject*> all_items;
             RC::Unreal::UObjectGlobals::FindAllOf(L"ItemData", all_items);
             item_by_path.reserve(all_items.size() * 2);
@@ -3173,42 +3358,64 @@ std::string gt_handle_spawn(const std::string& body)
                 std::string stem = extract_asset_stem_lower(full);
                 if (!stem.empty()) item_by_stem[stem] = it_obj;
             }
-        }
+        };
 
+        bool cls_index_built = false;
         std::unordered_map<std::string, RC::Unreal::UClass*> cls_by_path;
         std::unordered_map<std::string, RC::Unreal::UClass*> cls_by_stem;
-        std::vector<RC::Unreal::UObject*> all_bp_cls;
-        RC::Unreal::UObjectGlobals::FindAllOf(L"BlueprintGeneratedClass", all_bp_cls);
-        cls_by_path.reserve(all_bp_cls.size() * 2);
-        cls_by_stem.reserve(all_bp_cls.size());
-        for (auto* co : all_bp_cls)
-        {
-            if (!is_valid_obj(co)) continue;
-            std::string full = wide_to_utf8(co->GetFullName());
-            auto* uc = reinterpret_cast<RC::Unreal::UClass*>(co);
-            cls_by_path[full] = uc;
-            size_t sp = full.find(' ');
-            if (sp != std::string::npos) cls_by_path[full.substr(sp + 1)] = uc;
-            std::string stem = extract_asset_stem_lower(full);
-            if (!stem.empty()) cls_by_stem[stem] = uc;
-        }
+        auto ensure_cls_index = [&]() {
+            if (cls_index_built) return;
+            cls_index_built = true;
+            std::vector<RC::Unreal::UObject*> all_bp_cls;
+            RC::Unreal::UObjectGlobals::FindAllOf(L"BlueprintGeneratedClass", all_bp_cls);
+            cls_by_path.reserve(all_bp_cls.size() * 2);
+            cls_by_stem.reserve(all_bp_cls.size());
+            for (auto* co : all_bp_cls)
+            {
+                if (!is_valid_obj(co)) continue;
+                std::string full = wide_to_utf8(co->GetFullName());
+                auto* uc = reinterpret_cast<RC::Unreal::UClass*>(co);
+                cls_by_path[full] = uc;
+                size_t sp = full.find(' ');
+                if (sp != std::string::npos) cls_by_path[full.substr(sp + 1)] = uc;
+                std::string stem = extract_asset_stem_lower(full);
+                if (!stem.empty()) cls_by_stem[stem] = uc;
+            }
+        };
 
         std::unordered_map<std::string, RC::Unreal::UClass*> loaded_cls_cache;
         std::unordered_map<std::string, RC::Unreal::UObject*> loaded_item_cache;
+        auto* cached_sma_cls = reinterpret_cast<RC::Unreal::UClass*>(
+            RC::Unreal::FUObjectHashTables::StaticFindObjectByPath(nullptr, L"/Script/Engine.StaticMeshActor", false, false));
 
         auto resolve_actor_class = [&](const std::string& raw_cls) -> RC::Unreal::UClass* {
             if (raw_cls.empty()) return nullptr;
-            auto it = cls_by_path.find(raw_cls);
-            if (it != cls_by_path.end()) return it->second;
             size_t sp = raw_cls.find(' ');
             std::string clean = (sp != std::string::npos) ? raw_cls.substr(sp + 1) : raw_cls;
-            it = cls_by_path.find(clean);
-            if (it != cls_by_path.end()) return it->second;
-            std::string stem = extract_asset_stem_lower(clean);
-            auto sit = cls_by_stem.find(stem);
-            if (sit != cls_by_stem.end()) return sit->second;
             auto lit = loaded_cls_cache.find(clean);
             if (lit != loaded_cls_cache.end()) return lit->second;
+
+            // 1. O(1) hash lookup via StaticFindObjectByPath
+            if (!clean.empty() && clean[0] == '/')
+            {
+                if (auto* direct = RC::Unreal::FUObjectHashTables::StaticFindObjectByPath(nullptr, utf8_to_wide(clean).c_str(), false, false))
+                {
+                    if (is_valid_obj(direct))
+                    {
+                        auto* uc = reinterpret_cast<RC::Unreal::UClass*>(direct);
+                        loaded_cls_cache[clean] = uc;
+                        return uc;
+                    }
+                }
+            }
+            // 2. Lazy BlueprintGeneratedClass index fallback (only on miss!)
+            ensure_cls_index();
+            auto it = cls_by_path.find(clean);
+            if (it != cls_by_path.end()) { loaded_cls_cache[clean] = it->second; return it->second; }
+            std::string stem = extract_asset_stem_lower(clean);
+            auto sit = cls_by_stem.find(stem);
+            if (sit != cls_by_stem.end()) { loaded_cls_cache[clean] = sit->second; return sit->second; }
+
             RC::Unreal::UObject* loaded = load_asset_or_class_blocking(clean, true);
             auto* uc = reinterpret_cast<RC::Unreal::UClass*>(loaded);
             loaded_cls_cache[clean] = uc;
@@ -3218,23 +3425,38 @@ std::string gt_handle_spawn(const std::string& body)
         auto resolve_item_data = [&](const std::string& raw_path, const std::string& raw_name) -> RC::Unreal::UObject* {
             if (!raw_path.empty())
             {
-                auto it = item_by_path.find(raw_path);
-                if (it != item_by_path.end()) return it->second;
                 size_t sp = raw_path.find(' ');
                 std::string clean = (sp != std::string::npos) ? raw_path.substr(sp + 1) : raw_path;
-                it = item_by_path.find(clean);
-                if (it != item_by_path.end()) return it->second;
-                std::string stem = extract_asset_stem_lower(clean);
-                auto sit = item_by_stem.find(stem);
-                if (sit != item_by_stem.end()) return sit->second;
                 auto lit = loaded_item_cache.find(clean);
                 if (lit != loaded_item_cache.end()) return lit->second;
+
+                // 1. O(1) hash lookup via StaticFindObjectByPath
+                if (!clean.empty() && clean[0] == '/')
+                {
+                    if (auto* direct = RC::Unreal::FUObjectHashTables::StaticFindObjectByPath(nullptr, utf8_to_wide(clean).c_str(), false, false))
+                    {
+                        if (is_valid_obj(direct))
+                        {
+                            loaded_item_cache[clean] = direct;
+                            return direct;
+                        }
+                    }
+                }
+                // 2. Lazy ItemData index fallback (only on miss!)
+                ensure_item_index();
+                auto it = item_by_path.find(clean);
+                if (it != item_by_path.end()) { loaded_item_cache[clean] = it->second; return it->second; }
+                std::string stem = extract_asset_stem_lower(clean);
+                auto sit = item_by_stem.find(stem);
+                if (sit != item_by_stem.end()) { loaded_item_cache[clean] = sit->second; return sit->second; }
+
                 RC::Unreal::UObject* loaded = load_asset_or_class_blocking(clean, false);
                 loaded_item_cache[clean] = loaded;
                 if (is_valid_obj(loaded)) return loaded;
             }
             if (!raw_name.empty())
             {
+                ensure_item_index();
                 auto sit = item_by_stem.find(to_lower_ascii(raw_name));
                 if (sit != item_by_stem.end()) return sit->second;
             }
@@ -3244,7 +3466,7 @@ std::string gt_handle_spawn(const std::string& body)
         size_t resolved_items = 0, resolved_actors = 0;
         for (const auto& ea : parsed_extras)
         {
-            RC::Unreal::UClass* cls = resolve_actor_class(ea.actor_class);
+            RC::Unreal::UClass* cls = ea.is_world_item ? cached_sma_cls : resolve_actor_class(ea.actor_class);
             if (!is_valid_obj(cls))
             {
                 std::string mod_root = extract_ue_mod_root(ea.actor_class);
@@ -3372,7 +3594,9 @@ std::string gt_handle_spawn(const std::string& body)
              std::to_wstring((int)std::ceil(est_eta)) + L"s");
 
     g_active_job = std::move(job);
+    g_next_job_tick_ms.store(0, std::memory_order_release);
     g_has_pending_work.store(true, std::memory_order_release);
+    invalidate_health_cache();
 
     std::ostringstream os;
     os << "{\"ok\":true,\"request_id\":" << json_escape(request_id)
@@ -3389,70 +3613,87 @@ std::string gt_handle_spawn(const std::string& body)
     return os.str();
 }
 
-std::string gt_handle_capture(const std::string& body)
+std::string spawn_build_off_thread(const std::string& body)
 {
-    double radius_cm = 5000.0;
-    std::string mode = "connected";
-    bool include_ghosts = false;
-    size_t max_pieces = 4000;
-    if (!body.empty())
+    auto parsed_req = std::make_shared<ParsedSpawnRequest>();
+    std::string err_json;
+    if (!parse_spawn_request_off_thread(body, *parsed_req, err_json))
     {
-        JsonVal req;
-        JsonParser p{ body, 0 };
-        if (p.parse_value(req) && req.type == JsonVal::Object)
-        {
-            radius_cm = req.num("radius_cm", 5000.0);
-            mode = req.str("mode", "connected");
-            include_ghosts = req.boolean("include_ghosts", false);
-            double mp = req.num("max_pieces", 4000.0);
-            if (mp >= 1 && mp <= 16000) max_pieces = (size_t)mp;
-        }
+        return err_json;
     }
+    return run_on_game_thread([req = std::move(parsed_req)]() {
+        return gt_handle_spawn_parsed(*req);
+    }, 10000);
+}
 
-    auto* pc = get_local_player_controller();
-    auto* pawn = get_local_pawn(pc);
+std::string gt_handle_spawn(const std::string& body)
+{
+    ParsedSpawnRequest parsed_req;
+    std::string err_json;
+    if (!parse_spawn_request_off_thread(body, parsed_req, err_json))
+    {
+        return err_json;
+    }
+    return gt_handle_spawn_parsed(parsed_req);
+}
+
+struct CapturedWorldItemRaw
+{
+    std::string item_name;
+    std::string item_path;
+    std::string cls_full;
+    Vec3 loc{};
+    Rot3 rot{};
+    Vec3 scale{ 1.0, 1.0, 1.0 };
+};
+
+struct RawCaptureSnapshot
+{
+    bool ok = false;
+    std::string error;
     Vec3 ploc{};
-    Rot3 prot{};
-    if (!call_get_actor_loc_rot(pawn, ploc, prot))
-    {
-        return "{\"ok\":false,\"error\":\"Player pawn unavailable for capture (enter a world first)\"}";
-    }
-
-    // Index all loaded BuildingPieceData assets by BuildingPieceDataIndex -> full name
-    std::vector<RC::Unreal::UObject*> piece_assets;
-    RC::Unreal::UObjectGlobals::FindAllOf(L"BuildingPieceData", piece_assets);
-    std::unordered_map<int32_t, std::string> pdn_by_idx;
-    pdn_by_idx.reserve(piece_assets.size());
-    for (auto* a : piece_assets)
-    {
-        if (!is_valid_obj(a)) continue;
-        std::wstring full_w = a->GetFullName();
-        if (full_w.find(L"Default__") != std::wstring::npos) continue;
-        if (auto* ip = static_cast<int32_t*>(a->GetValuePtrByPropertyNameInChain(L"BuildingPieceDataIndex")))
-        {
-            if (*ip >= 0) pdn_by_idx[*ip] = wide_to_utf8(full_w);
-        }
-    }
-
-    // 1. Read ALL instanced building pieces from GlobalBuildingManager.BuildingPieces
-    std::vector<CapturedWorldPiece> all_world;
-    std::unordered_map<int32_t, size_t> id_to_pos;
     int32_t map_total_alloc = 0;
     int32_t map_raw_read = 0;
+    std::vector<CapturedWorldPiece> all_world;
+    std::vector<CapturedWorldPiece> actor_candidates;
+    std::vector<CapturedWorldItemRaw> item_candidates;
+};
+
+// Minimal game-thread snapshot: ONLY reads UE5 UObject/TMap data using cached BuildingPieceData index,
+// then releases the game thread immediately so BFS, O(N) spatial grid proximity & multi-MB JSON serialization
+// execute 100% off-thread with ZERO game stutter!
+void gt_collect_raw_capture(double radius_cm, const std::string& mode, bool include_ghosts, RawCaptureSnapshot& out)
+{
+    auto* pc = get_local_player_controller();
+    auto* pawn = get_local_pawn(pc);
+    Rot3 prot{};
+    if (!call_get_actor_loc_rot(pawn, out.ploc, prot))
+    {
+        out.ok = false;
+        out.error = "Player pawn unavailable for capture (enter a world first)";
+        return;
+    }
+
+    ensure_piece_index_cache(false);
+    const auto& pdn_by_idx = g_piece_index_cache.pdn_by_idx;
+
+    // 1. Read instanced building pieces from GlobalBuildingManager.BuildingPieces
     auto* gbm = get_global_building_manager();
     if (is_valid_obj(gbm) && ensure_building_map_reflected(gbm))
     {
         void* map_ptr = gbm->GetValuePtrByPropertyNameInChain(L"BuildingPieces");
-        std::vector<RawCapturedPod> pods(32768);
-        int32_t n = seh_read_building_map_pods(map_ptr, &g_bm_layout, pods.data(), (int32_t)pods.size(), &map_total_alloc);
-        map_raw_read = n;
+        int32_t alloc_hint = 0;
+        seh_read_building_map_pods(map_ptr, &g_bm_layout, nullptr, 0, &alloc_hint);
+        int32_t cap = std::min<int32_t>(std::max<int32_t>(alloc_hint, 1), 65536);
+        std::vector<RawCapturedPod> pods((size_t)cap);
+        int32_t n = seh_read_building_map_pods(map_ptr, &g_bm_layout, pods.data(), cap, &out.map_total_alloc);
+        out.map_raw_read = n;
         if (n > 0)
         {
-            all_world.reserve((size_t)n);
-            id_to_pos.reserve((size_t)n);
+            out.all_world.reserve((size_t)n);
             for (int32_t i = 0; i < n; ++i)
             {
-                const auto& pod = pods[i];
+                const auto& pod = pods[(size_t)i];
                 if (pod.is_ghost && !include_ghosts) continue;
                 auto it = pdn_by_idx.find(pod.data_idx);
                 if (it == pdn_by_idx.end()) continue;
@@ -3464,139 +3705,28 @@ std::string gt_handle_capture(const std::string& body)
                 wp.yaw = pod.yaw;
                 wp.is_ghosted = (pod.is_ghost != 0);
                 wp.piece_data_name = it->second;
-                for (int32_t k = 0; k < pod.nb_count; ++k) wp.neighbors.push_back(pod.nb[k]);
-                id_to_pos[wp.id] = all_world.size();
-                all_world.push_back(std::move(wp));
+                wp.neighbors.assign(pod.nb, pod.nb + pod.nb_count);
+                out.all_world.push_back(std::move(wp));
             }
         }
     }
 
-    // 2. Select pieces by mode ("connected" BFS flood-fill from nearest piece OR "radius")
-    std::vector<CapturedWorldPiece> selected;
-    size_t instanced_selected = 0;
-
-    if (mode == "connected" && !all_world.empty())
-    {
-        // Find nearest piece within 25m of player (dz weighted 0.5x like Builder's_Plans)
-        int32_t start_id = -1;
-        double best_d2 = 2500.0 * 2500.0;
-        for (const auto& wp : all_world)
-        {
-            double dx = wp.x - ploc.x, dy = wp.y - ploc.y, dz = (wp.z - ploc.z) * 0.5;
-            double d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < best_d2) { best_d2 = d2; start_id = wp.id; }
-        }
-        if (start_id >= 0)
-        {
-            std::unordered_set<int32_t> visited;
-            std::deque<int32_t> q;
-            visited.insert(start_id);
-            q.push_back(start_id);
-
-            auto drain_bfs = [&]() {
-                while (!q.empty() && visited.size() < max_pieces)
-                {
-                    int32_t cur = q.front();
-                    q.pop_front();
-                    auto it = id_to_pos.find(cur);
-                    if (it == id_to_pos.end()) continue;
-                    for (int32_t nb : all_world[it->second].neighbors)
-                    {
-                        if (visited.size() >= max_pieces) break;
-                        if (id_to_pos.count(nb) && visited.insert(nb).second) q.push_back(nb);
-                    }
-                }
-            };
-            drain_bfs();
-
-            // 2 proximity passes (<= 300 cm) to include nearby unlinked props/fences/chests belonging to the build
-            for (int pass = 0; pass < 2 && visited.size() < max_pieces; ++pass)
-            {
-                std::vector<Vec3> cur_pts;
-                cur_pts.reserve(visited.size());
-                for (int32_t id : visited)
-                {
-                    const auto& wp = all_world[id_to_pos[id]];
-                    cur_pts.push_back({ wp.x, wp.y, wp.z });
-                }
-                bool added_any = false;
-                for (const auto& wp : all_world)
-                {
-                    if (visited.size() >= max_pieces) break;
-                    if (visited.count(wp.id)) continue;
-                    for (const auto& pt : cur_pts)
-                    {
-                        if (std::abs(wp.x - pt.x) <= 300.0 && std::abs(wp.y - pt.y) <= 300.0 && std::abs(wp.z - pt.z) <= 300.0)
-                        {
-                            if (visited.insert(wp.id).second)
-                            {
-                                q.push_back(wp.id);
-                                added_any = true;
-                            }
-                            break;
-                        }
-                    }
-                }
-                if (!added_any) break;
-                drain_bfs();
-            }
-
-            selected.reserve(visited.size());
-            for (int32_t id : visited)
-            {
-                selected.push_back(all_world[id_to_pos[id]]);
-            }
-            instanced_selected = selected.size();
-        }
-    }
-
-    // Radius capture (or fallback if connected found nothing within 25m and radius_cm > 0)
-    if (selected.empty() && !all_world.empty() && (mode != "connected" || radius_cm > 0.0))
-    {
-        double r2 = radius_cm * radius_cm;
-        for (const auto& wp : all_world)
-        {
-            if (selected.size() >= max_pieces) break;
-            if (radius_cm > 0.0)
-            {
-                double dx = wp.x - ploc.x, dy = wp.y - ploc.y, dz = wp.z - ploc.z;
-                if (dx * dx + dy * dy + dz * dz > r2) continue;
-            }
-            selected.push_back(wp);
-        }
-        instanced_selected = selected.size();
-    }
-
-    // 3. Also append any BaseBuildingActor pieces in range not already captured by GlobalBuildingManager
-    size_t actor_added = 0;
+    // 2. Read nearby BaseBuildingActors
     std::vector<RC::Unreal::UObject*> actors;
     RC::Unreal::UObjectGlobals::FindAllOf(L"BaseBuildingActor", actors);
     double actor_r = (mode == "connected") ? 1000.0 : radius_cm;
     double actor_r2 = actor_r * actor_r;
     for (auto* a : actors)
     {
-        if (selected.size() >= max_pieces) break;
         if (!is_valid_obj(a)) continue;
         Vec3 loc{};
         Rot3 rot{};
         if (!call_get_actor_loc_rot(a, loc, rot)) continue;
         if (actor_r > 0.0)
         {
-            double dx = loc.x - ploc.x, dy = loc.y - ploc.y, dz = loc.z - ploc.z;
+            double dx = loc.x - out.ploc.x, dy = loc.y - out.ploc.y, dz = loc.z - out.ploc.z;
             if (dx * dx + dy * dy + dz * dz > actor_r2) continue;
         }
-        // Skip duplicates within 5cm of an already-captured instanced piece
-        bool dup = false;
-        for (const auto& s : selected)
-        {
-            if (std::abs(s.x - loc.x) < 5.0 && std::abs(s.y - loc.y) < 5.0 && std::abs(s.z - loc.z) < 5.0)
-            {
-                dup = true;
-                break;
-            }
-        }
-        if (dup) continue;
-
         std::string cls_name;
         if (auto* cls = a->GetClassPrivate()) cls_name = wide_to_utf8(cls->GetFullName());
         std::string pdn;
@@ -3613,82 +3743,29 @@ std::string gt_handle_capture(const std::string& body)
         if (pdn.empty() && cls_name.empty()) continue;
 
         CapturedWorldPiece wp;
-        wp.id = (int32_t)(1000000 + actor_added + 1);
         wp.piece_data_index = pd_idx;
         wp.x = loc.x; wp.y = loc.y; wp.z = loc.z;
         wp.pitch = rot.pitch; wp.yaw = rot.yaw; wp.roll = rot.roll;
         wp.piece_data_name = pdn;
         wp.class_name = cls_name;
         wp.from_actor = true;
-        selected.push_back(std::move(wp));
-        ++actor_added;
+        out.actor_candidates.push_back(std::move(wp));
     }
 
-    if (selected.empty())
-    {
-        std::string err = (mode == "connected")
-            ? "No building pieces found within 10m of your character. Stand closer to a build or choose a wider Radius capture."
-            : "No building pieces found within the selected capture radius.";
-        return "{\"ok\":false,\"error\":" + json_escape(err) + "}";
-    }
-
-    // Pick lowest-Z piece closest to centroid as anchor_piece_id
-    double cx = 0, cy = 0, min_z = 1e18;
-    for (const auto& s : selected) { cx += s.x; cy += s.y; if (s.z < min_z) min_z = s.z; }
-    cx /= (double)selected.size();
-    cy /= (double)selected.size();
-    int32_t anchor_id = 1;
-    double best_anchor_score = 1e30;
-
-    std::ostringstream pieces_os;
-    for (size_t i = 0; i < selected.size(); ++i)
-    {
-        const auto& s = selected[i];
-        int32_t out_id = (int32_t)(i + 1);
-        double score = (s.z - min_z) * 10.0 + std::hypot(s.x - cx, s.y - cy);
-        if (score < best_anchor_score) { best_anchor_score = score; anchor_id = out_id; }
-
-        if (i > 0) pieces_os << ",";
-        pieces_os << "{"
-                  << "\"piece_id\":" << out_id << ","
-                  << "\"class_name\":" << json_escape(s.class_name) << ","
-                  << "\"piece_data_name\":" << json_escape(s.piece_data_name) << ","
-                  << "\"piece_data_index\":" << s.piece_data_index << ","
-                  << "\"x\":" << fmt_num(s.x) << ",\"y\":" << fmt_num(s.y) << ",\"z\":" << fmt_num(s.z) << ","
-                  << "\"pitch\":" << fmt_num(s.pitch) << ",\"yaw\":" << fmt_num(s.yaw) << ",\"roll\":" << fmt_num(s.roll) << ","
-                  << "\"scale_x\":1,\"scale_y\":1,\"scale_z\":1,\"stability\":3000,"
-                  << "\"is_ghosted\":" << (s.is_ghosted ? "true" : "false")
-                  << "}";
-    }
-
-    // 4. Also capture nearby decorative BP_RuntimeSpawnedWorldItem_C world items (e.g. sculpted fountains / cabinets)
-    std::ostringstream items_os;
-    size_t captured_items = 0;
-    double bb_min_x = 1e18, bb_max_x = -1e18, bb_min_y = 1e18, bb_max_y = -1e18, bb_min_z = 1e18, bb_max_z = -1e18;
-    for (const auto& s : selected)
-    {
-        if (s.x < bb_min_x) bb_min_x = s.x; if (s.x > bb_max_x) bb_max_x = s.x;
-        if (s.y < bb_min_y) bb_min_y = s.y; if (s.y > bb_max_y) bb_max_y = s.y;
-        if (s.z < bb_min_z) bb_min_z = s.z; if (s.z > bb_max_z) bb_max_z = s.z;
-    }
+    // 3. Read nearby BP_RuntimeSpawnedWorldItem_C decorative world items
+    double item_r = (mode == "connected") ? 8000.0 : radius_cm;
+    double item_r2 = item_r * item_r;
     std::vector<RC::Unreal::UObject*> world_items;
     RC::Unreal::UObjectGlobals::FindAllOf(L"BP_RuntimeSpawnedWorldItem_C", world_items);
     for (auto* wi : world_items)
     {
-        if (captured_items >= 1500 || !is_valid_obj(wi)) continue;
+        if (out.item_candidates.size() >= 2000 || !is_valid_obj(wi)) continue;
         Vec3 loc{}; Rot3 rot{};
         if (!call_get_actor_loc_rot(wi, loc, rot)) continue;
-        if (mode == "connected")
+        if (item_r > 0.0)
         {
-            if (loc.x < bb_min_x - 300.0 || loc.x > bb_max_x + 300.0 ||
-                loc.y < bb_min_y - 300.0 || loc.y > bb_max_y + 300.0 ||
-                loc.z < bb_min_z - 300.0 || loc.z > bb_max_z + 300.0)
-                continue;
-        }
-        else if (radius_cm > 0.0)
-        {
-            double dx = loc.x - ploc.x, dy = loc.y - ploc.y, dz = loc.z - ploc.z;
-            if (dx * dx + dy * dy + dz * dz > radius_cm * radius_cm) continue;
+            double dx = loc.x - out.ploc.x, dy = loc.y - out.ploc.y, dz = loc.z - out.ploc.z;
+            if (dx * dx + dy * dy + dz * dz > item_r2) continue;
         }
         RC::Unreal::UObject* item_data = nullptr;
         if (void* mp = wi->GetValuePtrByPropertyNameInChain(L"MagneticComponentGrantItem"))
@@ -3724,28 +3801,245 @@ std::string gt_handle_capture(const std::string& body)
         if (!is_valid_obj(item_data)) continue;
         std::string item_full = wide_to_utf8(item_data->GetFullName());
         size_t sp = item_full.find(' ');
-        std::string item_path = (sp != std::string::npos) ? item_full.substr(sp + 1) : item_full;
-        std::string item_name = wide_to_utf8(item_data->GetName());
-        std::string cls_full = wi->GetClassPrivate() ? wide_to_utf8(wi->GetClassPrivate()->GetFullName()) : "";
-        Vec3 sc{ 1.0, 1.0, 1.0 };
-        call_get_actor_scale3d(wi, sc);
+        CapturedWorldItemRaw item_raw;
+        item_raw.item_path = (sp != std::string::npos) ? item_full.substr(sp + 1) : item_full;
+        item_raw.item_name = wide_to_utf8(item_data->GetName());
+        item_raw.cls_full = wi->GetClassPrivate() ? wide_to_utf8(wi->GetClassPrivate()->GetFullName()) : "";
+        item_raw.loc = loc;
+        item_raw.rot = rot;
+        call_get_actor_scale3d(wi, item_raw.scale);
+        out.item_candidates.push_back(std::move(item_raw));
+    }
+
+    out.ok = true;
+}
+
+std::string build_capture_json_from_snapshot(RawCaptureSnapshot& snap, double radius_cm, const std::string& mode, size_t max_pieces)
+{
+    if (!snap.ok)
+    {
+        return "{\"ok\":false,\"error\":" + json_escape(snap.error.empty() ? "Capture failed" : snap.error) + "}";
+    }
+
+    const Vec3 ploc = snap.ploc;
+    auto& all_world = snap.all_world;
+    std::unordered_map<int32_t, size_t> id_to_pos;
+    id_to_pos.reserve(all_world.size());
+    for (size_t i = 0; i < all_world.size(); ++i) id_to_pos[all_world[i].id] = i;
+
+    std::vector<CapturedWorldPiece> selected;
+    size_t instanced_selected = 0;
+
+    if (mode == "connected" && !all_world.empty())
+    {
+        int32_t start_id = -1;
+        double best_d2 = 2500.0 * 2500.0;
+        for (const auto& wp : all_world)
+        {
+            double dx = wp.x - ploc.x, dy = wp.y - ploc.y, dz = (wp.z - ploc.z) * 0.5;
+            double d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < best_d2) { best_d2 = d2; start_id = wp.id; }
+        }
+        if (start_id >= 0)
+        {
+            std::unordered_set<int32_t> visited;
+            std::deque<int32_t> q;
+            visited.insert(start_id);
+            q.push_back(start_id);
+
+            auto drain_bfs = [&]() {
+                while (!q.empty() && visited.size() < max_pieces)
+                {
+                    int32_t cur = q.front();
+                    q.pop_front();
+                    auto it = id_to_pos.find(cur);
+                    if (it == id_to_pos.end()) continue;
+                    for (int32_t nb : all_world[it->second].neighbors)
+                    {
+                        if (visited.size() >= max_pieces) break;
+                        if (id_to_pos.count(nb) && visited.insert(nb).second) q.push_back(nb);
+                    }
+                }
+            };
+            drain_bfs();
+
+            // O(N) 300cm spatial hash-grid proximity pass (replaces old O(N^2) nested loop!)
+            auto pack_cell = [](int64_t cx, int64_t cy, int64_t cz) -> uint64_t {
+                return (uint64_t(cx + 524288) & 0x1FFFFFull) |
+                       ((uint64_t(cy + 524288) & 0x1FFFFFull) << 21) |
+                       ((uint64_t(cz + 524288) & 0x1FFFFFull) << 42);
+            };
+            for (int pass = 0; pass < 2 && visited.size() < max_pieces; ++pass)
+            {
+                std::unordered_map<uint64_t, std::vector<Vec3>> grid;
+                grid.reserve(visited.size());
+                for (int32_t id : visited)
+                {
+                    const auto& wp = all_world[id_to_pos[id]];
+                    int64_t gx = (int64_t)std::floor(wp.x / 300.0);
+                    int64_t gy = (int64_t)std::floor(wp.y / 300.0);
+                    int64_t gz = (int64_t)std::floor(wp.z / 300.0);
+                    grid[pack_cell(gx, gy, gz)].push_back({ wp.x, wp.y, wp.z });
+                }
+                bool added_any = false;
+                for (const auto& wp : all_world)
+                {
+                    if (visited.size() >= max_pieces) break;
+                    if (visited.count(wp.id)) continue;
+                    int64_t gx = (int64_t)std::floor(wp.x / 300.0);
+                    int64_t gy = (int64_t)std::floor(wp.y / 300.0);
+                    int64_t gz = (int64_t)std::floor(wp.z / 300.0);
+                    bool near_any = false;
+                    for (int64_t dx = -1; dx <= 1 && !near_any; ++dx)
+                    {
+                        for (int64_t dy = -1; dy <= 1 && !near_any; ++dy)
+                        {
+                            for (int64_t dz = -1; dz <= 1 && !near_any; ++dz)
+                            {
+                                auto git = grid.find(pack_cell(gx + dx, gy + dy, gz + dz));
+                                if (git == grid.end()) continue;
+                                for (const auto& pt : git->second)
+                                {
+                                    if (std::abs(wp.x - pt.x) <= 300.0 && std::abs(wp.y - pt.y) <= 300.0 && std::abs(wp.z - pt.z) <= 300.0)
+                                    {
+                                        near_any = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (near_any && visited.insert(wp.id).second)
+                    {
+                        q.push_back(wp.id);
+                        added_any = true;
+                    }
+                }
+                if (!added_any) break;
+                drain_bfs();
+            }
+
+            selected.reserve(visited.size());
+            for (int32_t id : visited)
+            {
+                selected.push_back(all_world[id_to_pos[id]]);
+            }
+            instanced_selected = selected.size();
+        }
+    }
+
+    if (selected.empty() && !all_world.empty() && (mode != "connected" || radius_cm > 0.0))
+    {
+        double r2 = radius_cm * radius_cm;
+        for (const auto& wp : all_world)
+        {
+            if (selected.size() >= max_pieces) break;
+            if (radius_cm > 0.0)
+            {
+                double dx = wp.x - ploc.x, dy = wp.y - ploc.y, dz = wp.z - ploc.z;
+                if (dx * dx + dy * dy + dz * dz > r2) continue;
+            }
+            selected.push_back(wp);
+        }
+        instanced_selected = selected.size();
+    }
+
+    size_t actor_added = 0;
+    for (auto& a : snap.actor_candidates)
+    {
+        if (selected.size() >= max_pieces) break;
+        bool dup = false;
+        for (const auto& s : selected)
+        {
+            if (std::abs(s.x - a.x) < 5.0 && std::abs(s.y - a.y) < 5.0 && std::abs(s.z - a.z) < 5.0)
+            {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) continue;
+        a.id = (int32_t)(1000000 + actor_added + 1);
+        selected.push_back(std::move(a));
+        ++actor_added;
+    }
+
+    if (selected.empty())
+    {
+        std::string err = (mode == "connected")
+            ? "No building pieces found within 10m of your character. Stand closer to a build or choose a wider Radius capture."
+            : "No building pieces found within the selected capture radius.";
+        return "{\"ok\":false,\"error\":" + json_escape(err) + "}";
+    }
+
+    double cx = 0, cy = 0, min_z = 1e18;
+    for (const auto& s : selected) { cx += s.x; cy += s.y; if (s.z < min_z) min_z = s.z; }
+    cx /= (double)selected.size();
+    cy /= (double)selected.size();
+    int32_t anchor_id = 1;
+    double best_anchor_score = 1e30;
+
+    std::ostringstream pieces_os;
+    for (size_t i = 0; i < selected.size(); ++i)
+    {
+        const auto& s = selected[i];
+        int32_t out_id = (int32_t)(i + 1);
+        double score = (s.z - min_z) * 10.0 + std::hypot(s.x - cx, s.y - cy);
+        if (score < best_anchor_score) { best_anchor_score = score; anchor_id = out_id; }
+
+        if (i > 0) pieces_os << ",";
+        pieces_os << "{"
+                  << "\"piece_id\":" << out_id << ","
+                  << "\"class_name\":" << json_escape(s.class_name) << ","
+                  << "\"piece_data_name\":" << json_escape(s.piece_data_name) << ","
+                  << "\"piece_data_index\":" << s.piece_data_index << ","
+                  << "\"x\":" << fmt_num(s.x) << ",\"y\":" << fmt_num(s.y) << ",\"z\":" << fmt_num(s.z) << ","
+                  << "\"pitch\":" << fmt_num(s.pitch) << ",\"yaw\":" << fmt_num(s.yaw) << ",\"roll\":" << fmt_num(s.roll) << ","
+                  << "\"scale_x\":1,\"scale_y\":1,\"scale_z\":1,\"stability\":3000,"
+                  << "\"is_ghosted\":" << (s.is_ghosted ? "true" : "false")
+                  << "}";
+    }
+
+    std::ostringstream items_os;
+    size_t captured_items = 0;
+    double bb_min_x = 1e18, bb_max_x = -1e18, bb_min_y = 1e18, bb_max_y = -1e18, bb_min_z = 1e18, bb_max_z = -1e18;
+    for (const auto& s : selected)
+    {
+        if (s.x < bb_min_x) bb_min_x = s.x; if (s.x > bb_max_x) bb_max_x = s.x;
+        if (s.y < bb_min_y) bb_min_y = s.y; if (s.y > bb_max_y) bb_max_y = s.y;
+        if (s.z < bb_min_z) bb_min_z = s.z; if (s.z > bb_max_z) bb_max_z = s.z;
+    }
+    for (const auto& wi : snap.item_candidates)
+    {
+        if (captured_items >= 1500) break;
+        if (mode == "connected")
+        {
+            if (wi.loc.x < bb_min_x - 300.0 || wi.loc.x > bb_max_x + 300.0 ||
+                wi.loc.y < bb_min_y - 300.0 || wi.loc.y > bb_max_y + 300.0 ||
+                wi.loc.z < bb_min_z - 300.0 || wi.loc.z > bb_max_z + 300.0)
+                continue;
+        }
+        else if (radius_cm > 0.0)
+        {
+            double dx = wi.loc.x - ploc.x, dy = wi.loc.y - ploc.y, dz = wi.loc.z - ploc.z;
+            if (dx * dx + dy * dy + dz * dz > radius_cm * radius_cm) continue;
+        }
         if (captured_items > 0) items_os << ",";
         items_os << "{"
-                 << "\"actor_name\":" << json_escape(item_name) << ","
-                 << "\"actor_class\":" << json_escape(cls_full) << ","
-                 << "\"item_asset_name\":" << json_escape(item_name) << ","
-                 << "\"item_asset_path\":" << json_escape(item_path) << ","
+                 << "\"actor_name\":" << json_escape(wi.item_name) << ","
+                 << "\"actor_class\":" << json_escape(wi.cls_full) << ","
+                 << "\"item_asset_name\":" << json_escape(wi.item_name) << ","
+                 << "\"item_asset_path\":" << json_escape(wi.item_path) << ","
                  << "\"item_source\":\"ItemData\",\"count\":1,"
-                 << "\"x\":" << fmt_num(loc.x) << ",\"y\":" << fmt_num(loc.y) << ",\"z\":" << fmt_num(loc.z) << ","
-                 << "\"pitch\":" << fmt_num(rot.pitch) << ",\"yaw\":" << fmt_num(rot.yaw) << ",\"roll\":" << fmt_num(rot.roll) << ","
-                 << "\"scale_x\":" << fmt_num(sc.x) << ",\"scale_y\":" << fmt_num(sc.y) << ",\"scale_z\":" << fmt_num(sc.z)
+                 << "\"x\":" << fmt_num(wi.loc.x) << ",\"y\":" << fmt_num(wi.loc.y) << ",\"z\":" << fmt_num(wi.loc.z) << ","
+                 << "\"pitch\":" << fmt_num(wi.rot.pitch) << ",\"yaw\":" << fmt_num(wi.rot.yaw) << ",\"roll\":" << fmt_num(wi.rot.roll) << ","
+                 << "\"scale_x\":" << fmt_num(wi.scale.x) << ",\"scale_y\":" << fmt_num(wi.scale.y) << ",\"scale_z\":" << fmt_num(wi.scale.z)
                  << "}";
         ++captured_items;
     }
 
     log_info(L"Captured " + std::to_wstring(selected.size()) + L" piece(s) + " + std::to_wstring(captured_items) +
              L" item(s) (instanced=" + std::to_wstring(instanced_selected) + L"/" + std::to_wstring(all_world.size()) +
-             L" mapAlloc=" + std::to_wstring(map_total_alloc) + L" rawRead=" + std::to_wstring(map_raw_read) +
+             L" mapAlloc=" + std::to_wstring(snap.map_total_alloc) + L" rawRead=" + std::to_wstring(snap.map_raw_read) +
              L", actors=" + std::to_wstring(actor_added) +
              L", mode=" + utf8_to_wide(mode) + L")");
 
@@ -3767,6 +4061,59 @@ std::string gt_handle_capture(const std::string& body)
         << "\"items\":[" << items_os.str() << "],\"actors\":[]"
         << "}}";
     return out.str();
+}
+
+std::string capture_build_off_thread(const std::string& body)
+{
+    double radius_cm = 5000.0;
+    std::string mode = "connected";
+    bool include_ghosts = false;
+    size_t max_pieces = 4000;
+    if (!body.empty())
+    {
+        JsonVal req;
+        JsonParser p{ body, 0 };
+        if (p.parse_value(req) && req.type == JsonVal::Object)
+        {
+            radius_cm = req.num("radius_cm", 5000.0);
+            mode = req.str("mode", "connected");
+            include_ghosts = req.boolean("include_ghosts", false);
+            double mp = req.num("max_pieces", 4000.0);
+            if (mp >= 1 && mp <= 16000) max_pieces = (size_t)mp;
+        }
+    }
+
+    auto snap = std::make_shared<RawCaptureSnapshot>();
+    std::string gt_res = run_on_game_thread([snap, radius_cm, mode, include_ghosts]() {
+        gt_collect_raw_capture(radius_cm, mode, include_ghosts, *snap);
+        return std::string("{\"ok\":true}");
+    }, 10000);
+    if (gt_res.find("\"ok\":false") != std::string::npos) return gt_res;
+    return build_capture_json_from_snapshot(*snap, radius_cm, mode, max_pieces);
+}
+
+std::string gt_handle_capture(const std::string& body)
+{
+    double radius_cm = 5000.0;
+    std::string mode = "connected";
+    bool include_ghosts = false;
+    size_t max_pieces = 4000;
+    if (!body.empty())
+    {
+        JsonVal req;
+        JsonParser p{ body, 0 };
+        if (p.parse_value(req) && req.type == JsonVal::Object)
+        {
+            radius_cm = req.num("radius_cm", 5000.0);
+            mode = req.str("mode", "connected");
+            include_ghosts = req.boolean("include_ghosts", false);
+            double mp = req.num("max_pieces", 4000.0);
+            if (mp >= 1 && mp <= 16000) max_pieces = (size_t)mp;
+        }
+    }
+    RawCaptureSnapshot snap;
+    gt_collect_raw_capture(radius_cm, mode, include_ghosts, snap);
+    return build_capture_json_from_snapshot(snap, radius_cm, mode, max_pieces);
 }
 
 std::string gt_handle_retry_failed(const std::string& body)
@@ -3833,21 +4180,11 @@ std::string gt_handle_retry_failed(const std::string& body)
         if (!job->invs.empty()) ensure_inv_fns_reflected(job->invs[0]);
     }
 
-    // Re-resolve BuildingPieceData UObject* safely by piece_data_index (zero stale pointer risk!)
+    // Re-resolve BuildingPieceData UObject* safely by piece_data_index using cached index
     if (!stash.entries.empty())
     {
-        std::vector<RC::Unreal::UObject*> piece_assets;
-        RC::Unreal::UObjectGlobals::FindAllOf(L"BuildingPieceData", piece_assets);
-        std::unordered_map<int32_t, RC::Unreal::UObject*> by_idx;
-        by_idx.reserve(piece_assets.size());
-        for (auto* a : piece_assets)
-        {
-            if (!is_valid_obj(a)) continue;
-            if (auto* ip = static_cast<int32_t*>(a->GetValuePtrByPropertyNameInChain(L"BuildingPieceDataIndex")))
-            {
-                by_idx[*ip] = a;
-            }
-        }
+        ensure_piece_index_cache(false);
+        const auto& by_idx = g_piece_index_cache.by_idx;
         for (auto e : stash.entries)
         {
             auto it = by_idx.find(e.piece_data_index);
@@ -3945,7 +4282,9 @@ std::string gt_handle_retry_failed(const std::string& body)
              std::to_wstring(total_waves) + L" wave(s), z_lift=" + std::to_wstring(z_lift_cm));
 
     g_active_job = std::move(job);
+    g_next_job_tick_ms.store(0, std::memory_order_release);
     g_has_pending_work.store(true, std::memory_order_release);
+    invalidate_health_cache();
 
     std::ostringstream os;
     os << "{\"ok\":true,\"request_id\":" << json_escape(st.request_id)
@@ -4880,6 +5219,7 @@ std::string gt_handle_clear_props(const std::string& body)
     st.dispatched = deleted;
     st.message = msg;
     set_status(std::move(st));
+    invalidate_health_cache();
 
     std::ostringstream os;
     os << "{\"ok\":true,\"deleted\":" << deleted
@@ -4935,7 +5275,6 @@ std::string gt_handle_purge_area(const std::string& body)
     if (is_valid_obj(cbm) && cbm->GetFullName().find(L"Default__") != std::wstring::npos) cbm = nullptr;
 
     // 1. Collect instanced GlobalBuildingManager.BuildingPieces in range (separating solid vs ghosted, keeping XYZ!)
-    struct PurgePieceTarget { int32_t id; Vec3 loc; };
     std::vector<PurgePieceTarget> piece_ids_in_range;
     std::vector<PurgePieceTarget> ghost_piece_ids_in_range;
     if ((include_buildings || include_ghosts) && is_valid_obj(gbm) && ensure_building_map_reflected(gbm))
@@ -5091,6 +5430,84 @@ std::string gt_handle_purge_area(const std::string& body)
     }
 
     // Execute purge!
+    // For larger purges (> 12 targets), run progressively across EngineTick frames (<= 2.0ms per frame)
+    // so purging hundreds of pieces NEVER freezes the game!
+    std::vector<PurgePieceTarget> all_ids_to_destroy;
+    if (include_buildings) all_ids_to_destroy.insert(all_ids_to_destroy.end(), piece_ids_in_range.begin(), piece_ids_in_range.end());
+    if (include_ghosts) all_ids_to_destroy.insert(all_ids_to_destroy.end(), ghost_piece_ids_in_range.begin(), ghost_piece_ids_in_range.end());
+
+    // Destroy top-down (highest Z first) so removing roofs/upper floors never triggers stability cascade glitches!
+    std::sort(all_ids_to_destroy.begin(), all_ids_to_destroy.end(), [](const PurgePieceTarget& a, const PurgePieceTarget& b) {
+        return a.loc.z > b.loc.z;
+    });
+    if (all_ids_to_destroy.size() > 2500) all_ids_to_destroy.resize(2500);
+
+    if (include_ghosts && is_valid_obj(bmc))
+    {
+        call_void_noarg(bmc, L"Server_DestroyPreviewPiece");
+    }
+
+    const size_t total_exec_targets = prop_actors.size() + world_item_actors.size() + ghost_actors.size() +
+                                      all_ids_to_destroy.size() + (include_buildings ? solid_building_actors.size() : 0);
+
+    if (total_exec_targets > 12 && !g_active_job && !g_active_purge)
+    {
+        auto pjob = std::make_unique<ActivePurgeJob>();
+        pjob->pc = pc;
+        pjob->bmc = bmc;
+        pjob->bic = bic;
+        pjob->gbm = gbm;
+        pjob->cbm = cbm;
+        pjob->has_ue_auth = call_bool_getter(pc, L"HasAuthority", false);
+        pjob->include_buildings = include_buildings;
+        pjob->include_ghosts = include_ghosts;
+        pjob->radius_cm = radius_cm;
+        pjob->before_total = all_ids_to_destroy.empty() ? -1 : count_global_building_pieces();
+        pjob->total_targets = total_exec_targets;
+        pjob->prop_actors = std::move(prop_actors);
+        pjob->world_item_actors = std::move(world_item_actors);
+        pjob->ghost_actors = std::move(ghost_actors);
+        pjob->piece_targets = std::move(all_ids_to_destroy);
+        if (include_buildings) pjob->solid_actors = std::move(solid_building_actors);
+        for (const auto& pt : piece_ids_in_range) pjob->managed_ids.insert(pt.id);
+        for (const auto& gt : ghost_piece_ids_in_range) pjob->managed_ids.insert(gt.id);
+
+        std::string start_msg = "Purging " + std::to_string(total_exec_targets) + " object(s) within " +
+                                std::to_string((int)std::round(radius_cm / 100.0)) + "m (frame-budgeted)…";
+        double est_eta = ((double)total_exec_targets / 6.0) * 0.035;
+
+        BridgeStatus st;
+        st.command = "purge_area";
+        st.state = "purging";
+        st.total = total_exec_targets;
+        st.dispatched = 0;
+        st.eta_seconds = est_eta;
+        st.message = start_msg;
+        set_status(std::move(st));
+
+        g_active_purge = std::move(pjob);
+        g_next_job_tick_ms.store(0, std::memory_order_release);
+        g_has_pending_work.store(true, std::memory_order_release);
+        invalidate_health_cache();
+
+        std::string active_sig = g_build_interact_fns.valid ? g_build_interact_fns.summary : g_destroy_fn_cache.summary;
+        std::ostringstream os;
+        os << "{\"ok\":true,\"dry_run\":false,\"async\":true,\"state\":\"purging\""
+           << ",\"radius_cm\":" << fmt_num(radius_cm)
+           << ",\"buildings_count\":" << buildings_count
+           << ",\"actors_count\":" << actors_count
+           << ",\"props_count\":" << props_count
+           << ",\"world_items_count\":" << world_items_count
+           << ",\"ghosts_count\":" << (ghosts_count + ghost_piece_ids_in_range.size())
+           << ",\"total\":" << total_exec_targets
+           << ",\"deleted\":0"
+           << ",\"eta_seconds\":" << fmt_num(est_eta)
+           << ",\"destroy_fn_sig\":" << json_escape(active_sig)
+           << ",\"message\":" << json_escape(start_msg)
+           << "}";
+        return os.str();
+    }
+
     size_t buildings_deleted = 0;
     size_t actors_deleted = 0;
     size_t props_deleted = 0;
@@ -5111,7 +5528,6 @@ std::string gt_handle_purge_area(const std::string& body)
             }
         }
     }
-    // Prune destroyed pointers from g_spawned_extra_actors
     if (!g_spawned_extra_actors.empty())
     {
         std::vector<RC::Unreal::UObject*> kept;
@@ -5136,11 +5552,7 @@ std::string gt_handle_purge_area(const std::string& body)
         }
     }
 
-    // C. Destroy ghost building actors in range (via Server_InteractActor(Destroy) AND K2_DestroyActor, plus Server_DestroyPreviewPiece!)
-    if (include_ghosts && is_valid_obj(bmc))
-    {
-        call_void_noarg(bmc, L"Server_DestroyPreviewPiece");
-    }
+    // C. Destroy ghost building actors in range
     for (auto* a : ghost_actors)
     {
         if (!is_valid_obj(a) || destroyed_ptrs.count(a)) continue;
@@ -5164,30 +5576,18 @@ std::string gt_handle_purge_area(const std::string& body)
         }
     }
 
-    // D. Destroy instanced player building pieces (& instanced ghosts) in range via Dominion's REAL
-    //    UBuildInteractionComponent::Server_Interact(Destroy) RPC (works on Solo/Host AND Dedicated Servers!)
-    //    Falls back to reflected GBM/BMC destroy if BuildInteractionComponent isn't available.
-    std::vector<PurgePieceTarget> all_ids_to_destroy;
-    if (include_buildings) all_ids_to_destroy.insert(all_ids_to_destroy.end(), piece_ids_in_range.begin(), piece_ids_in_range.end());
-    if (include_ghosts) all_ids_to_destroy.insert(all_ids_to_destroy.end(), ghost_piece_ids_in_range.begin(), ghost_piece_ids_in_range.end());
-
-    // Destroy top-down (highest Z first) so removing roofs/upper floors never triggers stability cascade glitches!
-    std::sort(all_ids_to_destroy.begin(), all_ids_to_destroy.end(), [](const PurgePieceTarget& a, const PurgePieceTarget& b) {
-        return a.loc.z > b.loc.z;
-    });
-
+    // D. Destroy instanced player building pieces (& instanced ghosts)
     if (!all_ids_to_destroy.empty())
     {
         int32_t before_total = count_global_building_pieces();
-        size_t max_batch = std::min<size_t>(all_ids_to_destroy.size(), 2500);
         size_t calls_ok = 0;
 
         if (is_valid_obj(bic) && g_build_interact_fns.valid && is_valid_obj(g_build_interact_fns.fn_interact))
         {
-            for (size_t i = 0; i < max_batch; ++i)
+            for (const auto& pt : all_ids_to_destroy)
             {
                 unsigned long exc = 0;
-                if (destroy_piece_via_build_interaction(bic, all_ids_to_destroy[i].id, all_ids_to_destroy[i].loc, exc))
+                if (destroy_piece_via_build_interaction(bic, pt.id, pt.loc, exc))
                 {
                     ++calls_ok;
                 }
@@ -5200,10 +5600,10 @@ std::string gt_handle_purge_area(const std::string& body)
         }
         else if (g_destroy_fn_cache.valid && !g_destroy_fn_cache.takes_actor_param)
         {
-            for (size_t i = 0; i < max_batch; ++i)
+            for (const auto& pt : all_ids_to_destroy)
             {
                 unsigned long exc = 0;
-                if (destroy_instanced_piece_by_id(pc, bmc, gbm, cbm, all_ids_to_destroy[i].id, exc))
+                if (destroy_instanced_piece_by_id(pc, bmc, gbm, cbm, pt.id, exc))
                 {
                     ++calls_ok;
                 }
@@ -5226,10 +5626,7 @@ std::string gt_handle_purge_area(const std::string& body)
         }
     }
 
-    // E. Destroy any remaining solid BaseBuildingActors (placed props, crafting stations, Astral Gates, RuneSchema stations!)
-    //    1. Authoritative Server_Interact(BuildingPieceID, Destroy) / Server_InteractActor(Destroy, StructHandle)
-    //    2. If a standalone BaseBuildingActor is NOT managed by GlobalBuildingManager.BuildingPieces (no instanced HISM mesh!)
-    //       and we have host/server authority, fall back to K2_DestroyActor() so standalone props/stations always clean up!
+    // E. Destroy any remaining solid BaseBuildingActors
     if (include_buildings && !solid_building_actors.empty())
     {
         std::unordered_set<int32_t> managed_ids;
@@ -5256,7 +5653,6 @@ std::string gt_handle_purge_area(const std::string& body)
                 else if (exc != 0) break;
             }
 
-            // Standalone/unmanaged BaseBuildingActor (not an instanced BuildingPieces entry) — safe to K2_DestroyActor on host/server
             bool is_instanced_gbm_piece = (pid > 0 && managed_ids.count(pid) > 0);
             if (has_ue_auth && !is_instanced_gbm_piece && is_valid_obj(a))
             {
@@ -5273,6 +5669,8 @@ std::string gt_handle_purge_area(const std::string& body)
             }
         }
     }
+
+    invalidate_health_cache();
 
     size_t total_deleted = buildings_deleted + actors_deleted + props_deleted + world_items_deleted + ghosts_deleted;
     std::ostringstream msg;
@@ -5469,7 +5867,243 @@ std::string gt_handle_delete_ghosts()
     st.dispatched = deleted;
     st.message = "Removed " + std::to_string(deleted) + " ghost piece(s)";
     set_status(std::move(st));
+    invalidate_health_cache();
     return "{\"ok\":true,\"deleted\":" + std::to_string(deleted) + "}";
+}
+
+void finish_active_purge(const std::string& state, const std::string& override_msg)
+{
+    if (!g_active_purge) return;
+    auto pj = std::move(g_active_purge);
+
+    if (!g_spawned_extra_actors.empty())
+    {
+        std::vector<RC::Unreal::UObject*> kept;
+        for (auto* a : g_spawned_extra_actors)
+        {
+            if (is_valid_obj(a) && !pj->destroyed_ptrs.count(a)) kept.push_back(a);
+        }
+        g_spawned_extra_actors = std::move(kept);
+    }
+
+    size_t buildings_deleted = pj->piece_calls_ok;
+    if (pj->before_total >= 0)
+    {
+        int32_t after_total = count_global_building_pieces();
+        if (after_total >= 0 && pj->before_total > after_total)
+        {
+            buildings_deleted = (size_t)(pj->before_total - after_total);
+        }
+    }
+    size_t total_deleted = buildings_deleted + pj->actors_deleted + pj->props_deleted +
+                           pj->world_items_deleted + pj->ghosts_deleted;
+
+    std::string final_msg = override_msg;
+    if (final_msg.empty())
+    {
+        std::ostringstream msg;
+        msg << "Purged " << total_deleted << " object(s) within " << (int)std::round(pj->radius_cm / 100.0) << "m";
+        std::vector<std::string> parts;
+        if (buildings_deleted > 0) parts.push_back(std::to_string(buildings_deleted) + " building pcs");
+        if (pj->actors_deleted > 0) parts.push_back(std::to_string(pj->actors_deleted) + " building actors");
+        if (pj->props_deleted > 0) parts.push_back(std::to_string(pj->props_deleted) + " phantom props");
+        if (pj->world_items_deleted > 0) parts.push_back(std::to_string(pj->world_items_deleted) + " world items");
+        if (pj->ghosts_deleted > 0) parts.push_back(std::to_string(pj->ghosts_deleted) + " ghosts");
+        if (!parts.empty())
+        {
+            msg << " (";
+            for (size_t i = 0; i < parts.size(); ++i) { if (i) msg << ", "; msg << parts[i]; }
+            msg << ")";
+        }
+        final_msg = msg.str();
+    }
+
+    log_info(utf8_to_wide(final_msg));
+
+    BridgeStatus st;
+    st.command = "purge_area";
+    st.state = state;
+    st.total = pj->total_targets;
+    st.dispatched = total_deleted;
+    st.eta_seconds = 0.0;
+    st.message = final_msg;
+    set_status(std::move(st));
+    invalidate_health_cache();
+}
+
+void step_active_purge_on_game_thread()
+{
+    if (!g_active_purge) return;
+    int64_t now_ms = steady_now_ms();
+    if (g_active_purge->last_step_ms != 0 && (now_ms - g_active_purge->last_step_ms) < 35)
+    {
+        return;
+    }
+    g_active_purge->last_step_ms = now_ms;
+
+    auto& pj = *g_active_purge;
+    if (!is_valid_obj(pj.pc))
+    {
+        finish_active_purge("failed", "Purge stopped — PlayerController became invalid");
+        return;
+    }
+
+    const auto step_start = std::chrono::steady_clock::now();
+    constexpr int64_t BUDGET_US = 2000; // Strict <= 2.0ms per EngineTick frame!
+    int ops = 0;
+    constexpr int MAX_OPS_PER_TICK = 8;
+
+    auto over_budget = [&]() -> bool {
+        if (ops >= MAX_OPS_PER_TICK) return true;
+        if (ops == 0) return false;
+        auto spent = std::chrono::duration_cast<std::chrono::microseconds>(
+                         std::chrono::steady_clock::now() - step_start)
+                         .count();
+        return spent >= BUDGET_US;
+    };
+
+    // A. Phantom decorative props
+    while (!over_budget() && pj.prop_idx < pj.prop_actors.size())
+    {
+        auto* a = pj.prop_actors[pj.prop_idx++];
+        if (!is_valid_obj(a) || pj.destroyed_ptrs.count(a)) continue;
+        if (auto* fn = a->GetFunctionByNameInChain(L"K2_DestroyActor"))
+        {
+            if (safe_process_event(a, fn, nullptr))
+            {
+                pj.destroyed_ptrs.insert(a);
+                ++pj.props_deleted;
+                ++ops;
+            }
+        }
+    }
+
+    // B. World items
+    while (!over_budget() && pj.prop_idx >= pj.prop_actors.size() && pj.wi_idx < pj.world_item_actors.size())
+    {
+        auto* a = pj.world_item_actors[pj.wi_idx++];
+        if (!is_valid_obj(a) || pj.destroyed_ptrs.count(a)) continue;
+        if (auto* fn = a->GetFunctionByNameInChain(L"K2_DestroyActor"))
+        {
+            if (safe_process_event(a, fn, nullptr))
+            {
+                pj.destroyed_ptrs.insert(a);
+                ++pj.world_items_deleted;
+                ++ops;
+            }
+        }
+    }
+
+    // C. Ghost actors
+    while (!over_budget() && pj.wi_idx >= pj.world_item_actors.size() && pj.ghost_idx < pj.ghost_actors.size())
+    {
+        auto* a = pj.ghost_actors[pj.ghost_idx++];
+        if (!is_valid_obj(a) || pj.destroyed_ptrs.count(a)) continue;
+        bool did = false;
+        if (is_valid_obj(pj.bic) && g_build_interact_fns.valid && is_valid_obj(g_build_interact_fns.fn_interact_actor))
+        {
+            unsigned long exc = 0;
+            if (destroy_actor_via_build_interaction(pj.bic, a, exc)) did = true;
+        }
+        if (is_valid_obj(a))
+        {
+            if (auto* fn = a->GetFunctionByNameInChain(L"K2_DestroyActor"))
+            {
+                if (safe_process_event(a, fn, nullptr)) did = true;
+            }
+        }
+        if (did)
+        {
+            pj.destroyed_ptrs.insert(a);
+            ++pj.ghosts_deleted;
+            ++ops;
+        }
+    }
+
+    // D. Instanced building pieces (top-down)
+    while (!over_budget() && pj.ghost_idx >= pj.ghost_actors.size() && pj.piece_idx < pj.piece_targets.size())
+    {
+        const auto& pt = pj.piece_targets[pj.piece_idx++];
+        unsigned long exc = 0;
+        bool ok = false;
+        if (is_valid_obj(pj.bic) && g_build_interact_fns.valid && is_valid_obj(g_build_interact_fns.fn_interact))
+        {
+            ok = destroy_piece_via_build_interaction(pj.bic, pt.id, pt.loc, exc);
+        }
+        else if (g_destroy_fn_cache.valid && !g_destroy_fn_cache.takes_actor_param)
+        {
+            ok = destroy_instanced_piece_by_id(pj.pc, pj.bmc, pj.gbm, pj.cbm, pt.id, exc);
+        }
+        if (ok)
+        {
+            ++pj.piece_calls_ok;
+            ++ops;
+        }
+        else if (exc != 0)
+        {
+            pj.aborted_on_exc = true;
+            pj.piece_idx = pj.piece_targets.size();
+            break;
+        }
+    }
+
+    // E. Solid BaseBuildingActors
+    while (!over_budget() && pj.piece_idx >= pj.piece_targets.size() && pj.solid_idx < pj.solid_actors.size())
+    {
+        auto* a = pj.solid_actors[pj.solid_idx++];
+        if (!is_valid_obj(a) || pj.destroyed_ptrs.count(a)) continue;
+        bool did = false;
+        int32_t pid = read_building_actor_piece_id(a);
+        if (is_valid_obj(pj.bic) && g_build_interact_fns.valid)
+        {
+            unsigned long exc = 0;
+            if (destroy_actor_via_build_interaction(pj.bic, a, exc)) did = true;
+            else if (exc != 0) { pj.solid_idx = pj.solid_actors.size(); break; }
+        }
+        else if (g_destroy_fn_cache.valid && g_destroy_fn_cache.takes_actor_param)
+        {
+            unsigned long exc = 0;
+            if (destroy_building_actor_authoritative(pj.pc, pj.bmc, pj.gbm, pj.cbm, a, exc)) did = true;
+            else if (exc != 0) { pj.solid_idx = pj.solid_actors.size(); break; }
+        }
+        bool is_instanced_gbm_piece = (pid > 0 && pj.managed_ids.count(pid) > 0);
+        if (pj.has_ue_auth && !is_instanced_gbm_piece && is_valid_obj(a))
+        {
+            if (auto* fn = a->GetFunctionByNameInChain(L"K2_DestroyActor"))
+            {
+                if (safe_process_event(a, fn, nullptr)) did = true;
+            }
+        }
+        if (did)
+        {
+            pj.destroyed_ptrs.insert(a);
+            ++pj.actors_deleted;
+            ++ops;
+        }
+    }
+
+    bool done = (pj.prop_idx >= pj.prop_actors.size() &&
+                 pj.wi_idx >= pj.world_item_actors.size() &&
+                 pj.ghost_idx >= pj.ghost_actors.size() &&
+                 pj.piece_idx >= pj.piece_targets.size() &&
+                 pj.solid_idx >= pj.solid_actors.size());
+    if (done)
+    {
+        finish_active_purge("complete");
+        return;
+    }
+
+    size_t processed = pj.prop_idx + pj.wi_idx + pj.ghost_idx + pj.piece_idx + pj.solid_idx;
+    size_t rem = (pj.total_targets > processed) ? (pj.total_targets - processed) : 0;
+    BridgeStatus st;
+    st.command = "purge_area";
+    st.state = "purging";
+    st.total = pj.total_targets;
+    st.dispatched = pj.props_deleted + pj.world_items_deleted + pj.ghosts_deleted + pj.piece_calls_ok + pj.actors_deleted;
+    st.eta_seconds = ((double)rem / 6.0) * 0.035;
+    st.message = "Purging area (" + std::to_string(processed) + " / " + std::to_string(pj.total_targets) + ")…";
+    set_status(std::move(st));
+    g_next_job_tick_ms.store(steady_now_ms() + 35, std::memory_order_release);
 }
 
 std::string gt_handle_cancel()
@@ -5477,6 +6111,10 @@ std::string gt_handle_cancel()
     if (g_active_job)
     {
         finish_active_job("cancelled", "Cancelled by user");
+    }
+    else if (g_active_purge)
+    {
+        finish_active_purge("cancelled", "Purge cancelled by user");
     }
     else
     {
@@ -5486,6 +6124,7 @@ std::string gt_handle_cancel()
         st.message = "No active delivery";
         set_status(std::move(st));
     }
+    invalidate_health_cache();
     return "{\"ok\":true}";
 }
 
@@ -6119,7 +6758,7 @@ std::string dispatch_bridge_request_internal(const std::string& method, const st
         int64_t now_ms = steady_now_ms();
         {
             std::lock_guard<std::mutex> lk(g_health_cache_mutex);
-            if (!g_last_health_json.empty() && (now_ms - g_last_health_ms) < 250)
+            if (!g_last_health_json.empty() && (now_ms - g_last_health_ms) < 1500)
             {
                 return g_last_health_json;
             }
@@ -6147,7 +6786,7 @@ std::string dispatch_bridge_request_internal(const std::string& method, const st
     }
     if (method == "POST" && path == "/spawn")
     {
-        return run_on_game_thread([b = body]() { return gt_handle_spawn(b); }, 10000);
+        return spawn_build_off_thread(body);
     }
     if (method == "POST" && path == "/retry-failed")
     {
@@ -6155,7 +6794,7 @@ std::string dispatch_bridge_request_internal(const std::string& method, const st
     }
     if (method == "POST" && path == "/capture")
     {
-        return run_on_game_thread([b = body]() { return gt_handle_capture(b); }, 10000);
+        return capture_build_off_thread(body);
     }
     if (method == "POST" && path == "/delete-ghosts")
     {
@@ -6456,7 +7095,7 @@ DWORD WINAPI http_server_thread_proc(LPVOID)
     g_listen_sock.store(s, std::memory_order_release);
     if (!g_shutting_down.load(std::memory_order_acquire))
     {
-        log_info(L"Zero-polling concurrent HTTP bridge v3.0.10 listening on http://127.0.0.1:47835");
+        log_info(L"Zero-stutter concurrent HTTP bridge v3.0.11 listening on http://127.0.0.1:47835");
     }
 
     while (!g_shutting_down.load(std::memory_order_acquire))
@@ -6506,17 +7145,17 @@ class RSDWBuilderBridgeMod final : public RC::CppUserModBase
     RSDWBuilderBridgeMod() : RC::CppUserModBase()
     {
         ModName = L"RSDWBuilderBridge";
-        ModVersion = L"3.0.10";
-        ModDescription = L"Zero-polling native HTTP, Settings Menu App & UE5 EngineTick bridge for RSDW Base Builder";
+        ModVersion = L"3.0.11";
+        ModDescription = L"Zero-stutter native HTTP, Settings Menu App & frame-budgeted UE5 EngineTick bridge for RSDW Base Builder";
         ModAuthors = L"gh0sted5456-us";
         ModIntendedSDKVersion = L"4.0.0";
 
         register_on_unreal_init([](RC::CppUserModBase*) {
             g_unreal_ready.store(true, std::memory_order_release);
             // Hook UGameEngine::Tick (post) instead of ProcessEvent:
-            // * Guaranteed on Game Thread AFTER GameThreadId is initialized (zero "GetGameThreadId called too early" errors!)
+            // * Guaranteed on Game Thread AFTER GameThreadId is initialized
             // * Zero ProcessEvent re-entrancy when calling Server_SpawnBuilding / AddItemByData
-            // * Single atomic check once per frame (~60 Hz, 0.0% idle CPU)
+            // * Single atomic check once per frame (0.0% idle CPU, zero mutex locks between batches!)
             RC::Unreal::Hook::RegisterEngineTickPostCallback([](RC::Unreal::UEngine*, float) {
                 try
                 {
@@ -6526,6 +7165,13 @@ class RSDWBuilderBridgeMod final : public RC::CppUserModBase
                         g_engine_ticked.store(true, std::memory_order_release);
                     }
                     if (!g_has_pending_work.load(std::memory_order_relaxed)) return;
+
+                    // Zero-mutex fast path between active spawn/purge micro-batches!
+                    if (g_pending_task_count.load(std::memory_order_relaxed) == 0)
+                    {
+                        int64_t next_tick = g_next_job_tick_ms.load(std::memory_order_relaxed);
+                        if (next_tick > 0 && steady_now_ms() < next_tick) return;
+                    }
 
                     static thread_local bool s_in_callback = false;
                     if (s_in_callback) return;
@@ -6538,12 +7184,14 @@ class RSDWBuilderBridgeMod final : public RC::CppUserModBase
                     } guard(s_in_callback);
 
                     std::unique_ptr<GameThreadTask> task;
+                    if (g_pending_task_count.load(std::memory_order_acquire) > 0)
                     {
                         std::lock_guard<std::mutex> lock(g_queue_mutex);
                         if (!g_task_queue.empty())
                         {
                             task = std::move(g_task_queue.front());
                             g_task_queue.pop_front();
+                            g_pending_task_count.store((uint32_t)g_task_queue.size(), std::memory_order_release);
                         }
                     }
                     if (task)
@@ -6561,7 +7209,12 @@ class RSDWBuilderBridgeMod final : public RC::CppUserModBase
                     {
                         step_active_job_on_game_thread();
                     }
+                    else if (g_active_purge)
+                    {
+                        step_active_purge_on_game_thread();
+                    }
 
+                    if (!g_active_job && !g_active_purge)
                     {
                         std::lock_guard<std::mutex> lock(g_queue_mutex);
                         update_pending_flag_locked();
@@ -6572,7 +7225,7 @@ class RSDWBuilderBridgeMod final : public RC::CppUserModBase
                     // Never allow any C++ exception to escape into UE4SS hook manager!
                 }
             });
-            log_info(L"Unreal initialized — native zero-polling v2.6.0 EngineTick dispatcher active.");
+            log_info(L"Unreal initialized — native zero-stutter v3.0.11 frame-budgeted EngineTick dispatcher active.");
         });
 
         g_shutting_down.store(false, std::memory_order_release);
@@ -6587,6 +7240,7 @@ class RSDWBuilderBridgeMod final : public RC::CppUserModBase
         g_unreal_ready.store(false, std::memory_order_release);
         g_has_pending_work.store(false, std::memory_order_release);
         g_active_job.reset();
+        g_active_purge.reset();
         close_listen_socket_once();
         if (g_sm_stop_event) SetEvent(g_sm_stop_event);
         if (g_http_thread)

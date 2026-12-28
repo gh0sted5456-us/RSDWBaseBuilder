@@ -31,6 +31,9 @@ struct ReflectedGameplayStaticsSpawnFns
     TransformLayout finish_tf_layout{};
     int32_t finish_scale_method_off = -1;
     int32_t finish_ret_off = -1;
+
+    // Cached /Script/Engine.StaticMeshActor class pointer (zero repeated path lookups per decorative prop!)
+    RC::Unreal::UClass* static_mesh_actor_cls = nullptr;
 };
 
 ReflectedGameplayStaticsSpawnFns g_gps_spawn_fns{};
@@ -489,12 +492,17 @@ struct SpawnActorEntry
     std::string debug_name;
 };
 
-bool spawn_single_actor_or_item(RC::Unreal::UObject* pc, const SpawnActorEntry& e, unsigned long& out_exc, RC::Unreal::UObject** out_actor = nullptr)
+bool spawn_single_actor_or_item(
+    RC::Unreal::UObject* pc,
+    const SpawnActorEntry& e,
+    unsigned long& out_exc,
+    RC::Unreal::UObject** out_actor = nullptr,
+    std::unordered_map<RC::Unreal::UObject*, RC::Unreal::UObject*>* item_mesh_cache = nullptr)
 {
     out_exc = 0;
     if (out_actor) *out_actor = nullptr;
     if (!is_valid_obj(pc) || !ensure_gps_spawn_fns_reflected()) return false;
-    const auto& g = g_gps_spawn_fns;
+    auto& g = g_gps_spawn_fns;
 
     // For decorative `items[]`, spawn pure `/Script/Engine.StaticMeshActor` instead of `BP_RuntimeSpawnedWorldItem_C`!
     // That gives the exact 3D mesh at exact rot/scale with ZERO WorldItemRuntimeCache / MagneticComponent /
@@ -503,13 +511,32 @@ bool spawn_single_actor_or_item(RC::Unreal::UObject* pc, const SpawnActorEntry& 
     RC::Unreal::UObject* item_static_mesh = nullptr;
     if (e.is_world_item)
     {
-        auto* sma = RC::Unreal::FUObjectHashTables::StaticFindObjectByPath(
-            nullptr, L"/Script/Engine.StaticMeshActor", false, false);
-        if (!is_valid_obj(sma)) return false;
-        spawn_cls = reinterpret_cast<RC::Unreal::UClass*>(sma);
+        if (!is_valid_obj(g.static_mesh_actor_cls))
+        {
+            auto* sma = RC::Unreal::FUObjectHashTables::StaticFindObjectByPath(
+                nullptr, L"/Script/Engine.StaticMeshActor", false, false);
+            g.static_mesh_actor_cls = is_valid_obj(sma) ? reinterpret_cast<RC::Unreal::UClass*>(sma) : nullptr;
+        }
+        if (!is_valid_obj(g.static_mesh_actor_cls)) return false;
+        spawn_cls = g.static_mesh_actor_cls;
         if (is_valid_obj(e.item_data))
         {
-            item_static_mesh = load_soft_object_property_blocking(e.item_data, L"StaticMesh");
+            if (item_mesh_cache)
+            {
+                auto it = item_mesh_cache->find(e.item_data);
+                if (it != item_mesh_cache->end() && is_valid_obj(it->second))
+                {
+                    item_static_mesh = it->second;
+                }
+            }
+            if (!is_valid_obj(item_static_mesh))
+            {
+                item_static_mesh = load_soft_object_property_blocking(e.item_data, L"StaticMesh");
+                if (item_mesh_cache && is_valid_obj(item_static_mesh))
+                {
+                    (*item_mesh_cache)[e.item_data] = item_static_mesh;
+                }
+            }
         }
         if (!is_valid_obj(item_static_mesh)) return false;
     }

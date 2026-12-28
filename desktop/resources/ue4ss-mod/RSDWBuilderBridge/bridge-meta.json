@@ -1,6 +1,6 @@
 {
   "name": "RSDW Base Builder Live Bridge",
-  "version": "3.0.10",
+  "version": "3.0.11",
   "bridgeType": "native_dll",
   "port": 47835,
   "companionApiDefaultPort": 47832,

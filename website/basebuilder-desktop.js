@@ -1350,12 +1350,12 @@ export async function initDesktopUi(bridge) {
   // otherwise bridge communication is strictly on-demand push/request and immediately goes quiet.
   function syncLivePollLifecycle() {
     const liveModalOpen = !managerBackdrop.hidden && activeTab === "live";
-    const activelySpawning = liveState?.status?.state === "spawning";
+    const activelySpawning = liveState?.status?.state === "spawning" || liveState?.status?.state === "purging";
     const shouldPoll = Boolean((liveModalOpen || activelySpawning) && !document.hidden);
     if (shouldPoll && !livePollTimer) {
       livePollTimer = window.setInterval(() => {
         const stillOpen = !managerBackdrop.hidden && activeTab === "live";
-        const stillSpawning = liveState?.status?.state === "spawning";
+        const stillSpawning = liveState?.status?.state === "spawning" || liveState?.status?.state === "purging";
         if (!stillOpen && !stillSpawning) {
           clearInterval(livePollTimer);
           livePollTimer = 0;
