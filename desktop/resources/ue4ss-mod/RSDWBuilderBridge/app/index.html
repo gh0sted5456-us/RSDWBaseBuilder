@@ -2223,6 +2223,7 @@
         const d = await apiJson("/debug-purge");
         const lines = [
           `Destroy RPC: ${d.build_interact_sig || d.selected_destroy_fn || "(none)"}`,
+          `Native Remove: ${d.gbm_native_remove_sig || "(not probed)"}`,
           `BIC DetectionRange: ${d.bic_detection_range >= 0 ? Math.round(d.bic_detection_range) + " cm" : "(n/a)"}`,
           `Nearby Classes (20m): ${(d.nearby_actor_classes_20m || []).join(", ") || "(none)"}`,
           `Non-Map StaticMeshActors: ${(d.nearby_non_uaid_static_meshes || []).join(", ") || "(none)"}`,

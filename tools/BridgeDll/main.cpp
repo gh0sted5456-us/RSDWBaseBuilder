@@ -47,7 +47,7 @@
 
 namespace
 {
-constexpr const char* BRIDGE_VERSION = "3.0.12";
+constexpr const char* BRIDGE_VERSION = "3.0.13";
 constexpr uint16_t BRIDGE_PORT = 47835;
 constexpr uint16_t COMPANION_DEFAULT_PORT = 47832;
 constexpr double PI = 3.14159265358979323846;
@@ -4636,37 +4636,322 @@ bool send_single_build_interact_destroy(RC::Unreal::UObject* bic, int32_t target
     return ok;
 }
 
-bool destroy_piece_via_build_interaction(RC::Unreal::UObject* bic, int32_t piece_id, const Vec3& loc, const Vec3& ploc, unsigned long& out_exc, bool* out_confirmed = nullptr)
+// ----------------------------------------------------------------------------
+// Self-Verified Native AGlobalBuildingManager::RemoveBuildingPiece(uint32 PieceID)
+// * Exact authoritative C++ method called internally by Dragonwilds' RequestDestroy:
+//     1. Verifies ROLE_Authority (AActor::Role == 3)
+//     2. Finds PieceID in AGlobalBuildingManager::BuildingPieces TMap
+//     3. Removes visual ISMC instance &/or ABaseBuildingActor from CellBuildingManager & Proxy
+//     4. Replicates EReplicationStreamMessageID::RemovePiece to all clients
+//     5. Updates StabilitySystem & unregisters from BuildingSubsystems
+//     6. Removes PieceID from BuildingPieces TMap & save state
+// * Bypasses UBuildingSubsystem::FindBuildingActor / 30m reach / stuck bIsDestroyed
+//   so untargetable phantom/floating modded pieces are ALWAYS cleanly removed!
+// * Located via cross-build (Steam Win64 + Xbox WinGDK) AOB scan in main module .text
+//   and mathematically verified against LIVE UE5 reflected BuildingPieces, Role & stride offsets!
+// ----------------------------------------------------------------------------
+using GbmRemovePieceFn = void(__fastcall*)(void* gbm, uint32_t piece_id);
+
+struct NativeGbmRemoveCache
+{
+    bool probed = false;
+    bool valid = false;
+    GbmRemovePieceFn fn = nullptr;
+    uint32_t rva = 0;
+    std::string summary;
+};
+
+NativeGbmRemoveCache g_gbm_remove_cache{};
+
+void* seh_find_gbm_remove_piece_in_module(uint32_t bp_off, int32_t role_off, uint32_t elem_stride, uint32_t* out_rva, int* out_match_count)
+{
+    if (out_rva) *out_rva = 0;
+    if (out_match_count) *out_match_count = 0;
+    __try
+    {
+        HMODULE mod = GetModuleHandleW(nullptr);
+        if (!mod) return nullptr;
+        const uint8_t* base = reinterpret_cast<const uint8_t*>(mod);
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE) return nullptr;
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+        if (nt->Signature != IMAGE_NT_SIGNATURE) return nullptr;
+
+        const auto* sec = IMAGE_FIRST_SECTION(nt);
+        const uint8_t* text_ptr = nullptr;
+        size_t text_len = 0;
+        for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i)
+        {
+            if (std::memcmp(sec[i].Name, ".text", 5) == 0)
+            {
+                text_ptr = base + sec[i].VirtualAddress;
+                text_len = sec[i].Misc.VirtualSize;
+                if (sec[i].SizeOfRawData > 0 && sec[i].SizeOfRawData < text_len)
+                    text_len = sec[i].SizeOfRawData;
+                break;
+            }
+        }
+        if (!text_ptr || text_len < 0x150) return nullptr;
+
+        // Anchor on cmp byte ptr [rcx+role_off], 3 -> mov rdi, rcx -> mov esi, edx -> TMap::Find(BuildingPieces)
+        // Handles both exact Steam Win64 prologue (+0x00) and minor WinGDK prologue variations safely!
+        static constexpr int16_t kBody[] = {
+            0x80, 0xB9, -1, -1, 0x00, 0x00, 0x03,     // +00 (fn+0a): cmp byte ptr [rcx+role_off], 3
+            0x48, 0x8B, 0xF9,                         // +07 (fn+11): mov rdi, rcx
+            0x8B, 0xF2,                               // +0a (fn+14): mov esi, edx
+            0x0F, 0x85, -1, -1, 0x00, 0x00,           // +0c (fn+16): jne exit
+            0x8B, 0x81, -1, -1, 0x00, 0x00,           // +12 (fn+1c): mov eax, [rcx+bp_off+8]
+            0x4C, 0x89, 0x74, 0x24, -1,               // +18 (fn+22): mov [rsp+XX], r14
+            0x3B, 0x81, -1, -1, 0x00, 0x00,           // +1d (fn+27): cmp eax, [rcx+bp_off+0x34]
+            0x0F, 0x84, -1, -1, 0x00, 0x00,           // +23 (fn+2d): je exit
+            0x48, 0x8B, 0x91, -1, -1, 0x00, 0x00,     // +29 (fn+33): mov rdx, [rcx+bp_off+0x40]
+            0x48, 0x8D, 0x81, -1, -1, 0x00, 0x00,     // +30 (fn+3a): lea rax, [rcx+bp_off+0x38]
+            0x8B, 0x89, -1, -1, 0x00, 0x00,           // +37 (fn+41): mov ecx, [rcx+bp_off+0x48]
+            0x48, 0x85, 0xD2,                         // +3d (fn+47): test rdx, rdx
+            0x48, 0x0F, 0x44, 0xD0,                   // +40 (fn+4a): cmove rdx, rax
+            0xFF, 0xC9,                               // +44 (fn+4e): dec ecx
+            0x48, 0x23, 0xCE,                         // +46 (fn+50): and rcx, rsi
+            0x8B, 0x04, 0x8A,                         // +49 (fn+53): mov eax, [rdx+rcx*4]
+            0x83, 0xF8, 0xFF,                         // +4c (fn+56): cmp eax, -1
+            0x0F, 0x84, -1, -1, 0x00, 0x00,           // +4f (fn+59): je exit
+            0x48, 0x8B, 0x97, -1, -1, 0x00, 0x00,     // +55 (fn+5f): mov rdx, [rdi+bp_off]
+        };
+        constexpr size_t kBodyLen = sizeof(kBody) / sizeof(kBody[0]);
+        const size_t scan_end = text_len - 0x160;
+        const uint8_t* matched = nullptr;
+        int matches = 0;
+
+        for (size_t i = 16; i < scan_end; ++i)
+        {
+            if (text_ptr[i] != 0x80 || text_ptr[i + 1] != 0xB9 || text_ptr[i + 6] != 0x03 ||
+                text_ptr[i + 7] != 0x48 || text_ptr[i + 8] != 0x8B || text_ptr[i + 9] != 0xF9)
+                continue;
+
+            bool ok = true;
+            for (size_t j = 10; j < kBodyLen; ++j)
+            {
+                if (kBody[j] >= 0 && text_ptr[i + j] != (uint8_t)kBody[j])
+                {
+                    ok = false;
+                    break;
+                }
+            }
+            if (!ok) continue;
+
+            const uint8_t* b = text_ptr + i;
+            uint32_t m_role = 0, m_num = 0, m_free = 0, m_sec = 0, m_inl = 0, m_hsz = 0, m_data = 0;
+            std::memcpy(&m_role, b + 0x02, 4);
+            std::memcpy(&m_num, b + 0x14, 4);
+            std::memcpy(&m_free, b + 0x1f, 4);
+            std::memcpy(&m_sec, b + 0x2c, 4);
+            std::memcpy(&m_inl, b + 0x33, 4);
+            std::memcpy(&m_hsz, b + 0x39, 4);
+            std::memcpy(&m_data, b + 0x58, 4);
+
+            if (m_data != bp_off || m_num != bp_off + 8 || m_free != bp_off + 0x34 ||
+                m_inl != bp_off + 0x38 || m_sec != bp_off + 0x40 || m_hsz != bp_off + 0x48)
+                continue;
+
+            if (role_off >= 0)
+            {
+                if (m_role != (uint32_t)role_off) continue;
+            }
+            else
+            {
+                if (m_role < 0x100 || m_role > 0x300) continue;
+            }
+
+            // Verify imul rcx, rax, <elem_stride> (48 69 C8 <u32>) in [b+0x5a .. b+0x88]
+            bool found_stride = false;
+            for (size_t k = 0x5a; k < 0x88; ++k)
+            {
+                if (b[k] == 0x48 && b[k + 1] == 0x69 && b[k + 2] == 0xC8)
+                {
+                    uint32_t s = 0;
+                    std::memcpy(&s, b + k + 3, 4);
+                    if (s == elem_stride) { found_stride = true; break; }
+                }
+            }
+            if (!found_stride) continue;
+
+            // Verify tail BuildingPieces.Remove call: lea rcx, [rdi + bp_off] (48 8D 8F <u32>) in [b+0xD0 .. b+0x150]
+            bool found_remove = false;
+            for (size_t k = 0xD0; k < 0x150; ++k)
+            {
+                if (b[k] == 0x48 && b[k + 1] == 0x8D && b[k + 2] == 0x8F)
+                {
+                    uint32_t off = 0;
+                    std::memcpy(&off, b + k + 3, 4);
+                    if (off == bp_off && b[k + 7] == 0xE8) { found_remove = true; break; }
+                }
+            }
+            if (!found_remove) continue;
+
+            // Resolve function entry point: check exact 10-byte MSVC prologue first, then 0xCC padding walkback!
+            const uint8_t* fn_entry = nullptr;
+            if (b[-10] == 0x48 && b[-9] == 0x89 && b[-8] == 0x74 && b[-7] == 0x24 &&
+                b[-5] == 0x57 && b[-4] == 0x48 && b[-3] == 0x83 && b[-2] == 0xEC)
+            {
+                fn_entry = b - 10;
+            }
+            else
+            {
+                for (int back = 4; back <= 16; ++back)
+                {
+                    if (b[-back - 1] == 0xCC && (b[-back] == 0x48 || b[-back] == 0x40 || b[-back] == 0x57 || b[-back] == 0x56))
+                    {
+                        fn_entry = b - back;
+                        break;
+                    }
+                }
+            }
+            if (!fn_entry) continue;
+
+            matched = fn_entry;
+            ++matches;
+        }
+
+        if (out_match_count) *out_match_count = matches;
+        if (matches == 1 && matched)
+        {
+            if (out_rva) *out_rva = (uint32_t)(matched - base);
+            return const_cast<uint8_t*>(matched);
+        }
+        return nullptr;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return nullptr;
+    }
+}
+
+bool ensure_gbm_remove_piece_resolved(RC::Unreal::UObject* gbm)
+{
+    if (g_gbm_remove_cache.probed) return g_gbm_remove_cache.valid && g_gbm_remove_cache.fn != nullptr;
+    if (!is_valid_obj(gbm) || !ensure_building_map_reflected(gbm)) return false;
+
+    auto* bp_prop = gbm->GetPropertyByNameInChain(L"BuildingPieces");
+    if (!bp_prop) return false;
+    int32_t bp_off = bp_prop->GetOffset_Internal();
+    if (bp_off <= 0 || g_bm_layout.elem_stride <= 0) return false;
+
+    int32_t role_off = -1;
+    if (auto* rp = gbm->GetPropertyByNameInChain(L"Role"))
+    {
+        role_off = rp->GetOffset_Internal();
+    }
+
+    g_gbm_remove_cache.probed = true;
+    uint32_t rva = 0;
+    int matches = 0;
+    void* addr = seh_find_gbm_remove_piece_in_module((uint32_t)bp_off, role_off, (uint32_t)g_bm_layout.elem_stride, &rva, &matches);
+    if (addr && matches == 1)
+    {
+        g_gbm_remove_cache.fn = reinterpret_cast<GbmRemovePieceFn>(addr);
+        g_gbm_remove_cache.rva = rva;
+        g_gbm_remove_cache.valid = true;
+        std::ostringstream s;
+        s << "AGlobalBuildingManager::RemoveBuildingPiece (+0x" << std::hex << rva
+          << ", bp=0x" << bp_off << ", stride=0x" << g_bm_layout.elem_stride << std::dec << ")";
+        g_gbm_remove_cache.summary = s.str();
+        log_info(L"Resolved native " + utf8_to_wide(g_gbm_remove_cache.summary));
+        return true;
+    }
+
+    std::ostringstream s;
+    s << "not matched (matches=" << matches << ", bp=0x" << std::hex << bp_off
+      << ", role=0x" << role_off << ", stride=0x" << g_bm_layout.elem_stride << std::dec << ")";
+    g_gbm_remove_cache.summary = s.str();
+    log_info(L"Native AGlobalBuildingManager::RemoveBuildingPiece " + utf8_to_wide(g_gbm_remove_cache.summary));
+    return false;
+}
+
+bool seh_call_gbm_remove_piece(GbmRemovePieceFn fn, void* gbm, uint32_t piece_id, unsigned long* out_exc)
+{
+    if (out_exc) *out_exc = 0;
+    if (!fn || !gbm) return false;
+    __try
+    {
+        fn(gbm, piece_id);
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        if (out_exc) *out_exc = GetExceptionCode();
+        return false;
+    }
+}
+
+bool destroy_piece_via_native_gbm_remove(RC::Unreal::UObject* gbm, int32_t piece_id, unsigned long& out_exc, bool* out_confirmed = nullptr)
+{
+    out_exc = 0;
+    if (out_confirmed) *out_confirmed = false;
+    if (piece_id < 0 || !is_valid_obj(gbm) || !ensure_gbm_remove_piece_resolved(gbm)) return false;
+
+    int32_t before_n = count_global_building_pieces();
+    bool ok = seh_call_gbm_remove_piece(g_gbm_remove_cache.fn, gbm, (uint32_t)piece_id, &out_exc);
+    if (!ok || out_exc != 0) return false;
+
+    if (before_n >= 0)
+    {
+        int32_t after_n = count_global_building_pieces();
+        if (after_n >= 0 && after_n < before_n)
+        {
+            if (out_confirmed) *out_confirmed = true;
+            return true;
+        }
+        return false;
+    }
+    if (out_confirmed) *out_confirmed = true;
+    return true;
+}
+
+bool destroy_piece_via_build_interaction(RC::Unreal::UObject* bic, RC::Unreal::UObject* gbm, bool has_ue_auth,
+                                         int32_t piece_id, const Vec3& loc, const Vec3& ploc,
+                                         unsigned long& out_exc, bool* out_confirmed = nullptr)
 {
     out_exc = 0;
     if (out_confirmed) *out_confirmed = false;
     int32_t before_n = count_global_building_pieces();
 
-    // Attempt 1: Register(piece_id, piece_id) + Interact(piece_id, Destroy, piece_loc)
-    bool ok = send_single_build_interact_destroy(bic, piece_id, piece_id, loc, out_exc);
-    if (out_exc != 0) return false;
-    if (before_n >= 0)
+    // Attempt 1: Official Server_RegisterTargetPiece + Server_Interact(PieceID, Destroy, loc)
+    bool ok = false;
+    if (is_valid_obj(bic) && g_build_interact_fns.valid && is_valid_obj(g_build_interact_fns.fn_interact))
     {
-        int32_t after1 = count_global_building_pieces();
-        if (after1 >= 0 && after1 < before_n)
+        ok = send_single_build_interact_destroy(bic, piece_id, piece_id, loc, out_exc);
+        if (out_exc != 0) return false;
+        if (before_n >= 0)
+        {
+            int32_t after1 = count_global_building_pieces();
+            if (after1 >= 0 && after1 < before_n)
+            {
+                if (out_confirmed) *out_confirmed = true;
+                return true;
+            }
+        }
+    }
+
+    // Attempt 2 (Host/Standalone/Server Authority): Self-verified native AGlobalBuildingManager::RemoveBuildingPiece(PieceID)!
+    // Cleanly removes untargetable / phantom / out-of-reach / stuck-flag pieces from ISMC, Actors, Proxy, Stability & Save Map!
+    if (has_ue_auth && is_valid_obj(gbm) && ensure_gbm_remove_piece_resolved(gbm))
+    {
+        bool native_confirmed = false;
+        bool native_ok = destroy_piece_via_native_gbm_remove(gbm, piece_id, out_exc, &native_confirmed);
+        if (out_exc != 0) return false;
+        if (native_ok && native_confirmed)
         {
             if (out_confirmed) *out_confirmed = true;
             return true;
         }
-        // Attempt 2: Retry with InTargetID=0 & player-proximate TargetedPieceLocation (bypasses strict distance check!)
+    }
+
+    // Attempt 3 (Remote Client fallback): Retry Server_Interact with InTargetID=0 & player-proximate location
+    if (before_n >= 0 && is_valid_obj(bic) && g_build_interact_fns.valid && is_valid_obj(g_build_interact_fns.fn_interact))
+    {
         ok = send_single_build_interact_destroy(bic, 0, piece_id, ploc, out_exc) || ok;
         if (out_exc != 0) return false;
         int32_t after2 = count_global_building_pieces();
         if (after2 >= 0 && after2 < before_n)
-        {
-            if (out_confirmed) *out_confirmed = true;
-            return true;
-        }
-        // Attempt 3: Register(piece_id, piece_id) + Interact(piece_id, Destroy, ploc)
-        ok = send_single_build_interact_destroy(bic, piece_id, piece_id, ploc, out_exc) || ok;
-        if (out_exc != 0) return false;
-        int32_t after3 = count_global_building_pieces();
-        if (after3 >= 0 && after3 < before_n)
         {
             if (out_confirmed) *out_confirmed = true;
             return true;
@@ -4689,22 +4974,23 @@ int32_t read_building_actor_piece_id(RC::Unreal::UObject* actor)
     return -1;
 }
 
-bool destroy_actor_via_build_interaction(RC::Unreal::UObject* bic, RC::Unreal::UObject* actor, const Vec3& ploc, unsigned long& out_exc)
+bool destroy_actor_via_build_interaction(RC::Unreal::UObject* bic, RC::Unreal::UObject* gbm, bool has_ue_auth,
+                                         RC::Unreal::UObject* actor, const Vec3& ploc, unsigned long& out_exc)
 {
     out_exc = 0;
     const auto& bi = g_build_interact_fns;
-    if (!is_valid_obj(bic) || !is_valid_obj(actor) || !bi.valid) return false;
+    if (!is_valid_obj(actor)) return false;
 
     int32_t pid = read_building_actor_piece_id(actor);
     Vec3 aloc{};
     Rot3 arot{};
     bool has_loc = call_get_actor_loc_rot(actor, aloc, arot);
 
-    // 1. If the BaseBuildingActor carries a valid BuildingPieceID, call Server_Interact(PieceID, Destroy) first!
-    if (pid > 0 && is_valid_obj(bi.fn_interact) && bi.int_type_off >= 0)
+    // 1. If the BaseBuildingActor carries a valid BuildingPieceID, destroy via BuildInteraction / native GBM::RemoveBuildingPiece first!
+    if (pid > 0)
     {
         bool confirmed = false;
-        if (destroy_piece_via_build_interaction(bic, pid, has_loc ? aloc : ploc, ploc, out_exc, &confirmed) && confirmed)
+        if (destroy_piece_via_build_interaction(bic, gbm, has_ue_auth, pid, has_loc ? aloc : ploc, ploc, out_exc, &confirmed) && confirmed)
         {
             return true;
         }
@@ -4712,7 +4998,7 @@ bool destroy_actor_via_build_interaction(RC::Unreal::UObject* bic, RC::Unreal::U
     }
 
     // 2. Also call Server_InteractActor(Destroy, BaseBuildingActor / BuildingPieceHandle{InterfaceProperty PieceResolver, Context})
-    if (!is_valid_obj(bi.fn_interact_actor) || bi.ia_type_off < 0 || bi.ia_sz == 0 || bi.ia_sz > 512)
+    if (!is_valid_obj(bic) || !bi.valid || !is_valid_obj(bi.fn_interact_actor) || bi.ia_type_off < 0 || bi.ia_sz == 0 || bi.ia_sz > 512)
         return false;
 
     alignas(32) uint8_t buf[512]{};
@@ -5654,16 +5940,17 @@ std::string gt_handle_purge_area(const std::string& body)
     // Temporarily boost UBuildInteractionComponent::DetectionRange during sync purge too!
     double orig_sync_range = -1.0;
     bool boosted_sync_range = save_and_boost_bic_detection_range(bic, radius_cm + 20000.0, orig_sync_range);
+    bool has_ue_auth = call_bool_getter(pc, L"HasAuthority", false);
 
     // C. Destroy ghost building actors in range
     for (auto* a : ghost_actors)
     {
         if (!is_valid_obj(a) || destroyed_ptrs.count(a)) continue;
         bool did = false;
-        if (is_valid_obj(bic) && g_build_interact_fns.valid && is_valid_obj(g_build_interact_fns.fn_interact_actor))
+        if ((is_valid_obj(bic) && g_build_interact_fns.valid) || (has_ue_auth && is_valid_obj(gbm)))
         {
             unsigned long exc = 0;
-            if (destroy_actor_via_build_interaction(bic, a, ploc, exc)) did = true;
+            if (destroy_actor_via_build_interaction(bic, gbm, has_ue_auth, a, ploc, exc)) did = true;
         }
         if (is_valid_obj(a))
         {
@@ -5683,23 +5970,24 @@ std::string gt_handle_purge_area(const std::string& body)
     if (!all_ids_to_destroy.empty())
     {
         int32_t before_total = count_global_building_pieces();
-        size_t calls_ok = 0;
+        size_t calls_confirmed = 0;
+        bool can_use_interact_or_native =
+            (is_valid_obj(bic) && g_build_interact_fns.valid && is_valid_obj(g_build_interact_fns.fn_interact)) ||
+            (has_ue_auth && is_valid_obj(gbm) && ensure_gbm_remove_piece_resolved(gbm));
 
-        if (is_valid_obj(bic) && g_build_interact_fns.valid && is_valid_obj(g_build_interact_fns.fn_interact))
+        if (can_use_interact_or_native)
         {
             for (const auto& pt : all_ids_to_destroy)
             {
                 unsigned long exc = 0;
                 bool confirmed = false;
-                if (destroy_piece_via_build_interaction(bic, pt.id, pt.loc, ploc, exc, &confirmed))
+                destroy_piece_via_build_interaction(bic, gbm, has_ue_auth, pt.id, pt.loc, ploc, exc, &confirmed);
+                if (exc != 0)
                 {
-                    ++calls_ok;
-                }
-                else if (exc != 0)
-                {
-                    log_info(L"Purge via Server_Interact aborted early after SEH exception");
+                    log_info(L"Purge building piece aborted early after SEH exception");
                     break;
                 }
+                if (confirmed) ++calls_confirmed;
             }
         }
         else if (g_destroy_fn_cache.valid && !g_destroy_fn_cache.takes_actor_param)
@@ -5709,7 +5997,7 @@ std::string gt_handle_purge_area(const std::string& body)
                 unsigned long exc = 0;
                 if (destroy_instanced_piece_by_id(pc, bmc, gbm, cbm, pt.id, exc))
                 {
-                    ++calls_ok;
+                    ++calls_confirmed;
                 }
                 else if (exc != 0)
                 {
@@ -5720,13 +6008,21 @@ std::string gt_handle_purge_area(const std::string& body)
         }
 
         int32_t after_total = count_global_building_pieces();
-        if (before_total >= 0 && after_total >= 0 && before_total > after_total)
+        if (before_total >= 0 && after_total >= 0)
         {
-            buildings_deleted = (size_t)(before_total - after_total);
+            // Never report false deletions when before_total == after_total!
+            buildings_deleted = (before_total > after_total) ? (size_t)(before_total - after_total) : 0;
+            if (buildings_deleted < all_ids_to_destroy.size())
+            {
+                log_info(L"Purge summary: targeted=" + std::to_wstring(all_ids_to_destroy.size()) +
+                         L" actuallyRemoved=" + std::to_wstring(buildings_deleted) +
+                         L" (before=" + std::to_wstring(before_total) + L", after=" + std::to_wstring(after_total) +
+                         L", nativeRemove=" + (g_gbm_remove_cache.valid ? L"yes" : L"no") + L")");
+            }
         }
         else
         {
-            buildings_deleted = calls_ok;
+            buildings_deleted = calls_confirmed;
         }
     }
 
@@ -5736,18 +6032,16 @@ std::string gt_handle_purge_area(const std::string& body)
         std::unordered_set<int32_t> managed_ids;
         for (const auto& pt : piece_ids_in_range) managed_ids.insert(pt.id);
         for (const auto& gt : ghost_piece_ids_in_range) managed_ids.insert(gt.id);
-        bool has_ue_auth = call_bool_getter(pc, L"HasAuthority", false);
 
         for (auto* a : solid_building_actors)
         {
             if (!is_valid_obj(a) || destroyed_ptrs.count(a)) continue;
             bool did = false;
-            int32_t pid = read_building_actor_piece_id(a);
 
-            if (is_valid_obj(bic) && g_build_interact_fns.valid)
+            if ((is_valid_obj(bic) && g_build_interact_fns.valid) || (has_ue_auth && is_valid_obj(gbm)))
             {
                 unsigned long exc = 0;
-                if (destroy_actor_via_build_interaction(bic, a, ploc, exc)) did = true;
+                if (destroy_actor_via_build_interaction(bic, gbm, has_ue_auth, a, ploc, exc)) did = true;
                 else if (exc != 0) break;
             }
             else if (g_destroy_fn_cache.valid && g_destroy_fn_cache.takes_actor_param)
@@ -5856,6 +6150,7 @@ std::string gt_handle_debug_purge()
     clear_destroy_fn_cache();
     ensure_build_interact_reflected(bic);
     ensure_destroy_fn_reflected(pc, bmc, gbm, sample_ba);
+    ensure_gbm_remove_piece_resolved(gbm);
 
     // Inspect all StaticMeshActors & WorldItems within 25m of player so we can see exact properties of phantom props!
     std::vector<std::string> nearby_sm;
@@ -5917,6 +6212,8 @@ std::string gt_handle_debug_purge()
     os << "{\"ok\":true"
        << ",\"has_bic\":" << (is_valid_obj(bic) ? "true" : "false")
        << ",\"bic_detection_range\":" << fmt_num(bic_det_range)
+       << ",\"gbm_native_remove_valid\":" << (g_gbm_remove_cache.valid ? "true" : "false")
+       << ",\"gbm_native_remove_sig\":" << json_escape(g_gbm_remove_cache.summary)
        << ",\"build_interact_valid\":" << (g_build_interact_fns.valid ? "true" : "false")
        << ",\"build_interact_sig\":" << json_escape(g_build_interact_fns.summary)
        << ",\"selected_destroy_fn\":" << json_escape(g_build_interact_fns.valid ? g_build_interact_fns.summary : g_destroy_fn_cache.summary)
@@ -5998,9 +6295,9 @@ void finish_active_purge(const std::string& state, const std::string& override_m
     if (pj->before_total >= 0)
     {
         int32_t after_total = count_global_building_pieces();
-        if (after_total >= 0 && pj->before_total > after_total)
+        if (after_total >= 0)
         {
-            buildings_deleted = (size_t)(pj->before_total - after_total);
+            buildings_deleted = (pj->before_total > after_total) ? (size_t)(pj->before_total - after_total) : 0;
         }
     }
     size_t total_deleted = buildings_deleted + pj->actors_deleted + pj->props_deleted +
@@ -6108,10 +6405,10 @@ void step_active_purge_on_game_thread()
         auto* a = pj.ghost_actors[pj.ghost_idx++];
         if (!is_valid_obj(a) || pj.destroyed_ptrs.count(a)) continue;
         bool did = false;
-        if (is_valid_obj(pj.bic) && g_build_interact_fns.valid && is_valid_obj(g_build_interact_fns.fn_interact_actor))
+        if ((is_valid_obj(pj.bic) && g_build_interact_fns.valid) || (pj.has_ue_auth && is_valid_obj(pj.gbm)))
         {
             unsigned long exc = 0;
-            if (destroy_actor_via_build_interaction(pj.bic, a, pj.ploc, exc)) did = true;
+            if (destroy_actor_via_build_interaction(pj.bic, pj.gbm, pj.has_ue_auth, a, pj.ploc, exc)) did = true;
         }
         if (is_valid_obj(a))
         {
@@ -6128,21 +6425,22 @@ void step_active_purge_on_game_thread()
         }
     }
 
-    // D. Instanced building pieces (top-down, verified with automatic retry pass for stubborn pieces!)
+    // D. Instanced building pieces (top-down, verified with automatic native GBM::RemoveBuildingPiece fallback & retry!)
     while (!over_budget() && pj.ghost_idx >= pj.ghost_actors.size() && pj.piece_idx < pj.piece_targets.size())
     {
         const auto& pt = pj.piece_targets[pj.piece_idx++];
         unsigned long exc = 0;
-        bool ok = false;
         bool confirmed = false;
-        if (is_valid_obj(pj.bic) && g_build_interact_fns.valid && is_valid_obj(g_build_interact_fns.fn_interact))
+        bool can_use_interact_or_native =
+            (is_valid_obj(pj.bic) && g_build_interact_fns.valid && is_valid_obj(g_build_interact_fns.fn_interact)) ||
+            (pj.has_ue_auth && is_valid_obj(pj.gbm) && ensure_gbm_remove_piece_resolved(pj.gbm));
+        if (can_use_interact_or_native)
         {
-            ok = destroy_piece_via_build_interaction(pj.bic, pt.id, pt.loc, pj.ploc, exc, &confirmed);
+            destroy_piece_via_build_interaction(pj.bic, pj.gbm, pj.has_ue_auth, pt.id, pt.loc, pj.ploc, exc, &confirmed);
         }
         else if (g_destroy_fn_cache.valid && !g_destroy_fn_cache.takes_actor_param)
         {
-            ok = destroy_instanced_piece_by_id(pj.pc, pj.bmc, pj.gbm, pj.cbm, pt.id, exc);
-            confirmed = ok;
+            confirmed = destroy_instanced_piece_by_id(pj.pc, pj.bmc, pj.gbm, pj.cbm, pt.id, exc);
         }
         if (exc != 0)
         {
@@ -6168,10 +6466,10 @@ void step_active_purge_on_game_thread()
         auto* a = pj.solid_actors[pj.solid_idx++];
         if (!is_valid_obj(a) || pj.destroyed_ptrs.count(a)) continue;
         bool did = false;
-        if (is_valid_obj(pj.bic) && g_build_interact_fns.valid)
+        if ((is_valid_obj(pj.bic) && g_build_interact_fns.valid) || (pj.has_ue_auth && is_valid_obj(pj.gbm)))
         {
             unsigned long exc = 0;
-            if (destroy_actor_via_build_interaction(pj.bic, a, pj.ploc, exc)) did = true;
+            if (destroy_actor_via_build_interaction(pj.bic, pj.gbm, pj.has_ue_auth, a, pj.ploc, exc)) did = true;
             else if (exc != 0) { pj.solid_idx = pj.solid_actors.size(); break; }
         }
         else if (g_destroy_fn_cache.valid && g_destroy_fn_cache.takes_actor_param)
