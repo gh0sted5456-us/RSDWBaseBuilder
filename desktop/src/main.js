@@ -64,7 +64,7 @@ const {
   getDefaultSaveGamesDir,
 } = require("./world-save");
 const { createUpdateManager } = require("./updater");
-const { checkCompanionUpdate, downloadAndInstallCompanionUpdate } = require("./companion-updater");
+const { checkCompanionUpdate, downloadAndInstallCompanionUpdate, resolveBestCompanionSource } = require("./companion-updater");
 const { getForkChangelog } = require("./github-changelog");
 const {
   listRsdwBuildsCatalog,
@@ -216,6 +216,20 @@ function invalidateGameInstallsCache() {
   cachedGameInstalls = null;
   cachedGameInstallsAt = 0;
   invalidateWorldMapCache();
+}
+
+function getEffectiveBridgeEnvPaths(baseEnv) {
+  try {
+    const best = resolveBestCompanionSource(baseEnv);
+    if (best?.isCachedOverride && best.dir) {
+      return {
+        ...baseEnv,
+        overrideBridgeModDir: best.dir,
+        ...(best.pakDir ? { overrideBridgePakDir: best.pakDir } : {}),
+      };
+    }
+  } catch {}
+  return baseEnv;
 }
 
 function resolvePaths() {
@@ -1009,7 +1023,7 @@ function registerIpcHandlers(envPaths) {
     invalidateGameInstallsCache();
     try {
       const cfgNow = loadConfig();
-      syncInstalledBridgeMods({ installs: [info], envPaths, installMissing: true, pakMode: cfgNow.bridgePakMode || "auto" });
+      syncInstalledBridgeMods({ installs: [info], envPaths: getEffectiveBridgeEnvPaths(envPaths), installMissing: true, pakMode: cfgNow.bridgePakMode || "auto" });
     } catch {}
     return info;
   });
@@ -1614,12 +1628,12 @@ function registerIpcHandlers(envPaths) {
   ipcMain.handle("rsdw:live-bridge-health", async (_evt, { force = false } = {}) => {
     const cfg = loadConfig();
     const installs = getCachedGameInstalls(cfg.gameInstallPath || "", { force });
-    return getBridgeHealthReport({ installs, envPaths, forceProcessScan: force, pakMode: cfg.bridgePakMode || "auto" });
+    return getBridgeHealthReport({ installs, envPaths: getEffectiveBridgeEnvPaths(envPaths), forceProcessScan: force, pakMode: cfg.bridgePakMode || "auto" });
   });
   ipcMain.handle("rsdw:companion-api-info", async () => {
     const cfg = loadConfig();
     const installs = getCachedGameInstalls(cfg.gameInstallPath || "");
-    const status = getUe4ssBridgeInstallStatus(installs, envPaths, { pakMode: cfg.bridgePakMode || "auto" });
+    const status = getUe4ssBridgeInstallStatus(installs, getEffectiveBridgeEnvPaths(envPaths), { pakMode: cfg.bridgePakMode || "auto" });
     return {
       ok: true,
       apiVersion: COMPANION_API_VERSION,
@@ -1641,23 +1655,24 @@ function registerIpcHandlers(envPaths) {
     const normalized = normalizeBridgePakMode(pakMode);
     const saved = saveConfig({ bridgePakMode: normalized });
     const installs = getCachedGameInstalls(saved.gameInstallPath || "", { force: true });
-    const synced = syncInstalledBridgeMods({ installs, envPaths, installMissing: false, pakMode: normalized });
+    const synced = syncInstalledBridgeMods({ installs, envPaths: getEffectiveBridgeEnvPaths(envPaths), installMissing: false, pakMode: normalized });
     invalidateGameInstallsCache();
     return { ok: true, bridgePakMode: normalized, synced };
   });
   ipcMain.handle("rsdw:install-bridge-all", () => {
     const cfg = loadConfig();
     const pakMode = cfg.bridgePakMode || "auto";
+    const effEnv = getEffectiveBridgeEnvPaths(envPaths);
     const installs = getCachedGameInstalls(cfg.gameInstallPath || "", { force: true });
-    const status = getUe4ssBridgeInstallStatus(installs, envPaths, { pakMode });
+    const status = getUe4ssBridgeInstallStatus(installs, effEnv, { pakMode });
     const ue4ssDirs = status.targets.filter((t) => t.ue4ssFound && t.modsDir);
     if (!ue4ssDirs.length) {
       throw new Error("No UE4SS Mods folders detected. Browse to your RuneScape: Dragonwilds install in Game & Paks first.");
     }
     const deployed = [];
-    let version = "2.7.0";
+    let version = "3.0.11";
     for (const t of ue4ssDirs) {
-      const r = installUe4ssBridgeMod(t.modsDir, envPaths, { pakMode });
+      const r = installUe4ssBridgeMod(t.modsDir, effEnv, { pakMode });
       version = r.version || version;
       deployed.push(...r.installedTo);
     }
@@ -1674,12 +1689,12 @@ function registerIpcHandlers(envPaths) {
   ipcMain.handle("rsdw:live-bridge-installs", () => {
     const cfg = loadConfig();
     const installs = getCachedGameInstalls(cfg.gameInstallPath || "");
-    return getUe4ssBridgeInstallStatus(installs, envPaths, { pakMode: cfg.bridgePakMode || "auto" });
+    return getUe4ssBridgeInstallStatus(installs, getEffectiveBridgeEnvPaths(envPaths), { pakMode: cfg.bridgePakMode || "auto" });
   });
   ipcMain.handle("rsdw:live-bridge-install", (_evt, targetPath) => {
     const cfg = loadConfig();
     invalidateGameInstallsCache();
-    return installUe4ssBridgeMod(targetPath, envPaths, { pakMode: cfg.bridgePakMode || "auto" });
+    return installUe4ssBridgeMod(targetPath, getEffectiveBridgeEnvPaths(envPaths), { pakMode: cfg.bridgePakMode || "auto" });
   });
   ipcMain.handle("rsdw:live-bridge-uninstall", (_evt, targetPath) => {
     invalidateGameInstallsCache();
@@ -2756,7 +2771,7 @@ async function createMainWindow() {
         try {
           const cfg = loadConfig();
           const installs = getCachedGameInstalls(cfg.gameInstallPath || "");
-          const synced = syncInstalledBridgeMods({ installs, envPaths, installMissing: true, pakMode: cfg.bridgePakMode || "auto" });
+          const synced = syncInstalledBridgeMods({ installs, envPaths: getEffectiveBridgeEnvPaths(envPaths), installMissing: true, pakMode: cfg.bridgePakMode || "auto" });
           if (synced.updated.length) {
             invalidateGameInstallsCache();
           }

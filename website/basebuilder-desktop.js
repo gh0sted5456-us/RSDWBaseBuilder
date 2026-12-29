@@ -699,7 +699,7 @@ export async function initDesktopUi(bridge) {
     updateBtn.type = "button";
     updateBtn.className = "desktop-update-pill";
     updateBtn.hidden = true;
-    updateBtn.innerHTML = `<span id="desktop-update-label">Update Available</span>`;
+    updateBtn.innerHTML = `<span id="desktop-update-label">Update Available</span><span id="desktop-update-dismiss" class="desktop-update-dismiss" role="button" tabindex="0" title="Dismiss update notification for this session" aria-label="Dismiss update notification">&times;</span>`;
     updateLabel = updateBtn.querySelector("#desktop-update-label");
     actionsBar.prepend(updateBtn);
 
@@ -1532,6 +1532,16 @@ export async function initDesktopUi(bridge) {
   window.addEventListener("rsdw-scene-changed", () => syncDiscordPresence());
   window.addEventListener("rsdw-console-toggled", syncNavHighlight);
 
+  let dismissedUpdateVersion = "";
+  function compareSemverClient(a, b) {
+    const pa = String(a || "0.0.0").replace(/^v/i, "").split(".").map((n) => Number.parseInt(n, 10) || 0);
+    const pb = String(b || "0.0.0").replace(/^v/i, "").split(".").map((n) => Number.parseInt(n, 10) || 0);
+    for (let i = 0; i < Math.max(pa.length, pb.length, 3); i++) {
+      if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0) ? 1 : -1;
+    }
+    return 0;
+  }
+
   function syncHeader() {
     const enabledCount = installedKits.filter((k) => k.enabled).length;
     if (countBadge) countBadge.textContent = String(enabledCount);
@@ -1541,15 +1551,22 @@ export async function initDesktopUi(bridge) {
     refreshHighlightOptions();
 
     if (updateBtn && updateLabel) {
-      if (updateState?.status === "available") {
+      const availVer = String(updateState?.availableVersion || "").replace(/^v/i, "").trim();
+      const curVer = String(appInfo?.appVersion || updateState?.currentVersion || "").replace(/^v/i, "").trim();
+      const isNewer = Boolean(availVer && (!curVer || compareSemverClient(availVer, curVer) > 0));
+      const dismissEl = updateBtn.querySelector("#desktop-update-dismiss");
+      if (updateState?.status === "available" && isNewer && dismissedUpdateVersion !== availVer) {
         updateBtn.hidden = false;
-        updateLabel.textContent = `Update v${updateState.availableVersion}`;
+        updateLabel.textContent = `Update v${availVer}`;
+        if (dismissEl) dismissEl.hidden = false;
       } else if (updateState?.status === "downloading") {
         updateBtn.hidden = false;
         updateLabel.textContent = `Downloading ${updateState.percent || 0}%`;
-      } else if (updateState?.status === "downloaded") {
+        if (dismissEl) dismissEl.hidden = true;
+      } else if (updateState?.status === "downloaded" && isNewer) {
         updateBtn.hidden = false;
         updateLabel.textContent = "Restart to Update";
+        if (dismissEl) dismissEl.hidden = true;
       } else {
         updateBtn.hidden = true;
       }
@@ -1877,10 +1894,18 @@ export async function initDesktopUi(bridge) {
     });
   }
 
-  updateBtn?.addEventListener("click", () => {
+  updateBtn?.addEventListener("click", (e) => {
+    if (e.target?.closest?.("#desktop-update-dismiss")) {
+      e.preventDefault();
+      e.stopPropagation();
+      dismissedUpdateVersion = String(updateState?.availableVersion || "").replace(/^v/i, "").trim();
+      syncHeader();
+      return;
+    }
     if (updateState?.status === "downloaded") {
       api.installUpdate();
     } else {
+      settingsSubTab = "updates";
       openManager("offline");
     }
   });
@@ -4523,7 +4548,7 @@ export async function initDesktopUi(bridge) {
       companionUpdateState.installedVersion ||
       bh?.installs?.targets?.find((t) => t.installed)?.installedVersion ||
       bh?.installs?.bundled?.version ||
-      "3.0.4";
+      "3.0.11";
     const compStatusLabel =
       companionUpdateState.status === "checking"
         ? "Checking GitHub…"
@@ -4547,7 +4572,7 @@ export async function initDesktopUi(bridge) {
           <div>
             <h3>Desktop App Updates</h3>
             <div class="rsdw-muted">
-              Installed: <strong>v${escapeHtml(appInfo?.appVersion || "1.0.4")}</strong> &bull;
+              Installed: <strong>v${escapeHtml(appInfo?.appVersion || "1.0.19")}</strong> &bull;
               ${escapeHtml(pInfo.osLabel || updateState?.osLabel || "Desktop")} (${escapeHtml(pInfo.packageFormat || updateState?.packageFormat || "Installed")}) &bull;
               <strong>${escapeHtml(updStatusLabel)}</strong>
             </div>

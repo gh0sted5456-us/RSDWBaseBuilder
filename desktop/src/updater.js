@@ -81,6 +81,19 @@ function createUpdateManager({ sendToRenderer, appDataRoot = "", onBeforeInstall
       const relUrl = ver
         ? `https://github.com/gh0sted5456-us/RSDWBaseBuilder/releases/tag/v${ver}`
         : "https://github.com/gh0sted5456-us/RSDWBaseBuilder/releases/latest";
+      if (!ver || compareSemver(ver, app.getVersion()) <= 0) {
+        appendUpdaterLog(`Ignoring non-newer update-available event: installed=v${app.getVersion()} feed=v${ver}`);
+        broadcast({
+          status: "not-available",
+          latestVersion: ver || app.getVersion(),
+          availableVersion: "",
+          releaseUrl: relUrl,
+          downloadUrl: "",
+          downloadAssetName: "",
+          error: "",
+        });
+        return;
+      }
       appendUpdaterLog(`Update available: v${ver}`);
       broadcast({
         status: "available",

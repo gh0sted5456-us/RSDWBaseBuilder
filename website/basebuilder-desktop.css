@@ -11095,7 +11095,7 @@ html.is-desktop[data-theme="light"] .desktop-profile-popover__item:hover {
    UNIFIED BUTTON ALIGNMENT & UNIFORM SIZING SYSTEM (ALL VIEWS & THEMES)
    Guarantees consistent heights, vertical centering, and clean row rhythm
    ========================================================================= */
-html.is-desktop .rsdw-btn {
+html.is-desktop .rsdw-btn:not([hidden]) {
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
@@ -11141,16 +11141,16 @@ html.is-desktop .rsdw-btn--xs.rsdw-btn--danger[data-hud-kick] {
 }
 
 /* Unified Titlebar Pills — all exact 28px height & baseline aligned */
-html.is-desktop .rsdw-actions {
+html.is-desktop .rsdw-actions:not([hidden]) {
   display: inline-flex !important;
   align-items: center !important;
   gap: 6px;
 }
-html.is-desktop .desktop-cmd-btn,
-html.is-desktop .desktop-theme-pill,
-html.is-desktop .desktop-profile-pill,
-html.is-desktop .desktop-health-pill,
-html.is-desktop .desktop-update-pill {
+html.is-desktop .desktop-cmd-btn:not([hidden]),
+html.is-desktop .desktop-theme-pill:not([hidden]),
+html.is-desktop .desktop-profile-pill:not([hidden]),
+html.is-desktop .desktop-health-pill:not([hidden]),
+html.is-desktop .desktop-update-pill:not([hidden]) {
   height: 28px !important;
   min-height: 28px !important;
   display: inline-flex !important;
@@ -11163,12 +11163,29 @@ html.is-desktop .desktop-update-pill {
   box-sizing: border-box;
   vertical-align: middle;
 }
+html.is-desktop .desktop-update-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-left: 2px;
+  margin-right: -3px;
+  border-radius: 4px;
+  font-size: 0.85rem;
+  line-height: 1;
+  opacity: 0.72;
+}
+html.is-desktop .desktop-update-dismiss:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.14);
+}
 
 /* Uniform Filter Chips, Segmented Controls & Studio Sub-Tabs (exact 30px height) */
-html.is-desktop .rsdw-chip,
-html.is-desktop .rsdw-studio-subnav button,
-html.is-desktop .rsdw-view-seg button,
-html.is-desktop .rsdw-home-stat {
+html.is-desktop .rsdw-chip:not([hidden]),
+html.is-desktop .rsdw-studio-subnav button:not([hidden]),
+html.is-desktop .rsdw-view-seg button:not([hidden]),
+html.is-desktop .rsdw-home-stat:not([hidden]) {
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
@@ -11290,9 +11307,15 @@ html.is-desktop .rsdw-coop-hud__form input {
   min-height: 28px;
   box-sizing: border-box;
 }
-html.is-desktop .rsdw-coop-hud__form .rsdw-btn {
+html.is-desktop .rsdw-coop-hud__form .rsdw-btn:not([hidden]) {
   height: 28px !important;
   min-height: 28px !important;
+}
+
+/* Global safeguard: [hidden] ALWAYS wins over any display:flex/inline-flex/grid utility */
+html.is-desktop [hidden],
+[hidden] {
+  display: none !important;
 }
 
 
