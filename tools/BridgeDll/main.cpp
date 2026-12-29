@@ -47,7 +47,7 @@
 
 namespace
 {
-constexpr const char* BRIDGE_VERSION = "3.0.11";
+constexpr const char* BRIDGE_VERSION = "3.0.12";
 constexpr uint16_t BRIDGE_PORT = 47835;
 constexpr uint16_t COMPANION_DEFAULT_PORT = 47832;
 constexpr double PI = 3.14159265358979323846;
@@ -1431,7 +1431,7 @@ struct BridgeStatus
     std::string wave_label;
     std::vector<std::string> missing_mods;
     std::vector<std::string> failed_samples;
-    std::string message = "Native DLL bridge ready (v3.0.11 zero-stutter HTTP)";
+    std::string message = "Native DLL bridge ready (v3.0.12 zero-stutter HTTP)";
     int64_t updated_unix = 0;
 };
 
@@ -1448,9 +1448,12 @@ struct ActivePurgeJob
     RC::Unreal::UObject* bic = nullptr;
     RC::Unreal::UObject* gbm = nullptr;
     RC::Unreal::UObject* cbm = nullptr;
+    Vec3 ploc{};
     bool has_ue_auth = false;
     bool include_buildings = true;
     bool include_ghosts = true;
+    bool boosted_range = false;
+    double orig_detection_range = 0.0;
     double radius_cm = 1500.0;
     int32_t before_total = -1;
     size_t total_targets = 0;
@@ -1459,6 +1462,7 @@ struct ActivePurgeJob
     std::vector<RC::Unreal::UObject*> world_item_actors;
     std::vector<RC::Unreal::UObject*> ghost_actors;
     std::vector<PurgePieceTarget> piece_targets; // sorted highest-Z first
+    std::vector<PurgePieceTarget> retry_piece_targets;
     std::vector<RC::Unreal::UObject*> solid_actors;
     std::unordered_set<int32_t> managed_ids;
     std::unordered_set<RC::Unreal::UObject*> destroyed_ptrs;
@@ -1468,6 +1472,7 @@ struct ActivePurgeJob
     size_t ghost_idx = 0;
     size_t piece_idx = 0;
     size_t solid_idx = 0;
+    int retry_pass = 0;
 
     size_t props_deleted = 0;
     size_t world_items_deleted = 0;
@@ -4494,7 +4499,7 @@ bool ensure_build_interact_reflected(RC::Unreal::UObject* bic)
                         if (!sf_first) sum << ",";
                         sf_first = false;
                         sum << scn << " " << sfn << "@0x" << std::hex << soff << std::dec;
-                        if (scn == "ObjectProperty" && g_build_interact_fns.ia_struct_actor_field < 0)
+                        if ((scn == "ObjectProperty" || scn == "InterfaceProperty") && g_build_interact_fns.ia_struct_actor_field < 0)
                             g_build_interact_fns.ia_struct_actor_field = soff;
                         else if ((scn == "IntProperty" || scn == "UInt32Property") && g_build_interact_fns.ia_struct_id_field < 0)
                             g_build_interact_fns.ia_struct_id_field = soff;
@@ -4526,29 +4531,81 @@ bool ensure_build_interact_reflected(RC::Unreal::UObject* bic)
     return g_build_interact_fns.valid;
 }
 
-bool destroy_piece_via_build_interaction(RC::Unreal::UObject* bic, int32_t piece_id, const Vec3& loc, unsigned long& out_exc)
+// Temporarily boost UBuildInteractionComponent::DetectionRange during Area Purge so
+// high/floating or distant pieces within the selected purge radius are NEVER rejected by Dominion's reach check!
+double read_bic_detection_range(RC::Unreal::UObject* bic)
+{
+    if (!is_valid_obj(bic)) return -1.0;
+    auto* prop = bic->GetPropertyByNameInChain(L"DetectionRange");
+    if (!prop) return -1.0;
+    void* ptr = bic->GetValuePtrByPropertyNameInChain(L"DetectionRange");
+    if (!ptr) return -1.0;
+    int32_t sz = prop->GetElementSize();
+    if (sz >= 8) return *static_cast<double*>(ptr);
+    if (sz >= 4) return (double)(*static_cast<float*>(ptr));
+    return -1.0;
+}
+
+bool save_and_boost_bic_detection_range(RC::Unreal::UObject* bic, double target_range_cm, double& out_orig)
+{
+    out_orig = -1.0;
+    if (!is_valid_obj(bic)) return false;
+    auto* prop = bic->GetPropertyByNameInChain(L"DetectionRange");
+    if (!prop) return false;
+    void* ptr = bic->GetValuePtrByPropertyNameInChain(L"DetectionRange");
+    if (!ptr) return false;
+    int32_t sz = prop->GetElementSize();
+    if (sz >= 8)
+    {
+        out_orig = *static_cast<double*>(ptr);
+        double boosted = std::max(out_orig, target_range_cm);
+        *static_cast<double*>(ptr) = boosted;
+        return true;
+    }
+    if (sz >= 4)
+    {
+        out_orig = (double)(*static_cast<float*>(ptr));
+        float boosted = (float)std::max(out_orig, target_range_cm);
+        *static_cast<float*>(ptr) = boosted;
+        return true;
+    }
+    return false;
+}
+
+void restore_bic_detection_range(RC::Unreal::UObject* bic, bool was_saved, double orig_val)
+{
+    if (!was_saved || orig_val < 0.0 || !is_valid_obj(bic)) return;
+    auto* prop = bic->GetPropertyByNameInChain(L"DetectionRange");
+    if (!prop) return;
+    void* ptr = bic->GetValuePtrByPropertyNameInChain(L"DetectionRange");
+    if (!ptr) return;
+    int32_t sz = prop->GetElementSize();
+    if (sz >= 8) *static_cast<double*>(ptr) = orig_val;
+    else if (sz >= 4) *static_cast<float*>(ptr) = (float)orig_val;
+}
+
+bool send_single_build_interact_destroy(RC::Unreal::UObject* bic, int32_t target_id, int32_t piece_id, const Vec3& interact_loc, unsigned long& out_exc)
 {
     out_exc = 0;
     const auto& bi = g_build_interact_fns;
     if (!is_valid_obj(bic) || !bi.valid || !is_valid_obj(bi.fn_interact) || bi.int_type_off < 0) return false;
 
-    // 1. Register target piece first if Server_RegisterTargetPiece is available
     if (is_valid_obj(bi.fn_register) && bi.reg_sz > 0 && bi.reg_sz <= 512 && bi.reg_id_off >= 0)
     {
         alignas(32) uint8_t rbuf[512]{};
         safe_init_fn_params(bi.fn_register, rbuf, bi.reg_sz);
-        std::memcpy(rbuf + bi.reg_id_off, &piece_id, sizeof(int32_t));
+        std::memcpy(rbuf + bi.reg_id_off, &target_id, sizeof(int32_t));
         if (bi.reg_id2_off >= 0) std::memcpy(rbuf + bi.reg_id2_off, &piece_id, sizeof(int32_t));
         if (bi.reg_loc_off >= 0)
         {
             if (bi.reg_loc_sz >= 24)
             {
-                double v[3] = { loc.x, loc.y, loc.z };
+                double v[3] = { interact_loc.x, interact_loc.y, interact_loc.z };
                 std::memcpy(rbuf + bi.reg_loc_off, v, 24);
             }
             else if (bi.reg_loc_sz >= 12)
             {
-                float v[3] = { (float)loc.x, (float)loc.y, (float)loc.z };
+                float v[3] = { (float)interact_loc.x, (float)interact_loc.y, (float)interact_loc.z };
                 std::memcpy(rbuf + bi.reg_loc_off, v, 12);
             }
         }
@@ -4557,7 +4614,6 @@ bool destroy_piece_via_build_interaction(RC::Unreal::UObject* bic, int32_t piece
         if (out_exc != 0) return false;
     }
 
-    // 2. Call Server_Interact(PieceID?, InteractionType=Destroy, Location?)
     alignas(32) uint8_t buf[512]{};
     safe_init_fn_params(bi.fn_interact, buf, bi.int_sz);
     if (bi.int_id_off >= 0) std::memcpy(buf + bi.int_id_off, &piece_id, sizeof(int32_t));
@@ -4566,17 +4622,56 @@ bool destroy_piece_via_build_interaction(RC::Unreal::UObject* bic, int32_t piece
     {
         if (bi.int_loc_sz >= 24)
         {
-            double v[3] = { loc.x, loc.y, loc.z };
+            double v[3] = { interact_loc.x, interact_loc.y, interact_loc.z };
             std::memcpy(buf + bi.int_loc_off, v, 24);
         }
         else if (bi.int_loc_sz >= 12)
         {
-            float v[3] = { (float)loc.x, (float)loc.y, (float)loc.z };
+            float v[3] = { (float)interact_loc.x, (float)interact_loc.y, (float)interact_loc.z };
             std::memcpy(buf + bi.int_loc_off, v, 12);
         }
     }
     bool ok = safe_process_event(bic, bi.fn_interact, buf, &out_exc);
     safe_destroy_fn_params(bi.fn_interact, buf, bi.int_sz);
+    return ok;
+}
+
+bool destroy_piece_via_build_interaction(RC::Unreal::UObject* bic, int32_t piece_id, const Vec3& loc, const Vec3& ploc, unsigned long& out_exc, bool* out_confirmed = nullptr)
+{
+    out_exc = 0;
+    if (out_confirmed) *out_confirmed = false;
+    int32_t before_n = count_global_building_pieces();
+
+    // Attempt 1: Register(piece_id, piece_id) + Interact(piece_id, Destroy, piece_loc)
+    bool ok = send_single_build_interact_destroy(bic, piece_id, piece_id, loc, out_exc);
+    if (out_exc != 0) return false;
+    if (before_n >= 0)
+    {
+        int32_t after1 = count_global_building_pieces();
+        if (after1 >= 0 && after1 < before_n)
+        {
+            if (out_confirmed) *out_confirmed = true;
+            return true;
+        }
+        // Attempt 2: Retry with InTargetID=0 & player-proximate TargetedPieceLocation (bypasses strict distance check!)
+        ok = send_single_build_interact_destroy(bic, 0, piece_id, ploc, out_exc) || ok;
+        if (out_exc != 0) return false;
+        int32_t after2 = count_global_building_pieces();
+        if (after2 >= 0 && after2 < before_n)
+        {
+            if (out_confirmed) *out_confirmed = true;
+            return true;
+        }
+        // Attempt 3: Register(piece_id, piece_id) + Interact(piece_id, Destroy, ploc)
+        ok = send_single_build_interact_destroy(bic, piece_id, piece_id, ploc, out_exc) || ok;
+        if (out_exc != 0) return false;
+        int32_t after3 = count_global_building_pieces();
+        if (after3 >= 0 && after3 < before_n)
+        {
+            if (out_confirmed) *out_confirmed = true;
+            return true;
+        }
+    }
     return ok;
 }
 
@@ -4594,7 +4689,7 @@ int32_t read_building_actor_piece_id(RC::Unreal::UObject* actor)
     return -1;
 }
 
-bool destroy_actor_via_build_interaction(RC::Unreal::UObject* bic, RC::Unreal::UObject* actor, unsigned long& out_exc)
+bool destroy_actor_via_build_interaction(RC::Unreal::UObject* bic, RC::Unreal::UObject* actor, const Vec3& ploc, unsigned long& out_exc)
 {
     out_exc = 0;
     const auto& bi = g_build_interact_fns;
@@ -4605,17 +4700,18 @@ bool destroy_actor_via_build_interaction(RC::Unreal::UObject* bic, RC::Unreal::U
     Rot3 arot{};
     bool has_loc = call_get_actor_loc_rot(actor, aloc, arot);
 
-    // 1. If the BaseBuildingActor carries a valid BuildingPieceID, call Server_Interact(PieceID, Destroy, Loc) first!
+    // 1. If the BaseBuildingActor carries a valid BuildingPieceID, call Server_Interact(PieceID, Destroy) first!
     if (pid > 0 && is_valid_obj(bi.fn_interact) && bi.int_type_off >= 0)
     {
-        if (destroy_piece_via_build_interaction(bic, pid, has_loc ? aloc : Vec3{}, out_exc))
+        bool confirmed = false;
+        if (destroy_piece_via_build_interaction(bic, pid, has_loc ? aloc : ploc, ploc, out_exc, &confirmed) && confirmed)
         {
             return true;
         }
         if (out_exc != 0) return false;
     }
 
-    // 2. Also call Server_InteractActor(Destroy, BaseBuildingActor / StructHandle)
+    // 2. Also call Server_InteractActor(Destroy, BaseBuildingActor / BuildingPieceHandle{InterfaceProperty PieceResolver, Context})
     if (!is_valid_obj(bi.fn_interact_actor) || bi.ia_type_off < 0 || bi.ia_sz == 0 || bi.ia_sz > 512)
         return false;
 
@@ -4631,6 +4727,7 @@ bool destroy_actor_via_build_interaction(RC::Unreal::UObject* bic, RC::Unreal::U
         bool populated = false;
         if (bi.ia_struct_actor_field >= 0 && bi.ia_struct_off + bi.ia_struct_actor_field + 8 <= (int32_t)bi.ia_sz)
         {
+            // Works for both ObjectProperty (8B) and FScriptInterface/InterfaceProperty (ObjectPointer@+0, InterfacePointer@+8)
             std::memcpy(buf + bi.ia_struct_off + bi.ia_struct_actor_field, &actor, sizeof(actor));
             populated = true;
         }
@@ -5458,10 +5555,12 @@ std::string gt_handle_purge_area(const std::string& body)
         pjob->bic = bic;
         pjob->gbm = gbm;
         pjob->cbm = cbm;
+        pjob->ploc = ploc;
         pjob->has_ue_auth = call_bool_getter(pc, L"HasAuthority", false);
         pjob->include_buildings = include_buildings;
         pjob->include_ghosts = include_ghosts;
         pjob->radius_cm = radius_cm;
+        pjob->boosted_range = save_and_boost_bic_detection_range(bic, radius_cm + 20000.0, pjob->orig_detection_range);
         pjob->before_total = all_ids_to_destroy.empty() ? -1 : count_global_building_pieces();
         pjob->total_targets = total_exec_targets;
         pjob->prop_actors = std::move(prop_actors);
@@ -5552,6 +5651,10 @@ std::string gt_handle_purge_area(const std::string& body)
         }
     }
 
+    // Temporarily boost UBuildInteractionComponent::DetectionRange during sync purge too!
+    double orig_sync_range = -1.0;
+    bool boosted_sync_range = save_and_boost_bic_detection_range(bic, radius_cm + 20000.0, orig_sync_range);
+
     // C. Destroy ghost building actors in range
     for (auto* a : ghost_actors)
     {
@@ -5560,7 +5663,7 @@ std::string gt_handle_purge_area(const std::string& body)
         if (is_valid_obj(bic) && g_build_interact_fns.valid && is_valid_obj(g_build_interact_fns.fn_interact_actor))
         {
             unsigned long exc = 0;
-            if (destroy_actor_via_build_interaction(bic, a, exc)) did = true;
+            if (destroy_actor_via_build_interaction(bic, a, ploc, exc)) did = true;
         }
         if (is_valid_obj(a))
         {
@@ -5587,7 +5690,8 @@ std::string gt_handle_purge_area(const std::string& body)
             for (const auto& pt : all_ids_to_destroy)
             {
                 unsigned long exc = 0;
-                if (destroy_piece_via_build_interaction(bic, pt.id, pt.loc, exc))
+                bool confirmed = false;
+                if (destroy_piece_via_build_interaction(bic, pt.id, pt.loc, ploc, exc, &confirmed))
                 {
                     ++calls_ok;
                 }
@@ -5643,7 +5747,7 @@ std::string gt_handle_purge_area(const std::string& body)
             if (is_valid_obj(bic) && g_build_interact_fns.valid)
             {
                 unsigned long exc = 0;
-                if (destroy_actor_via_build_interaction(bic, a, exc)) did = true;
+                if (destroy_actor_via_build_interaction(bic, a, ploc, exc)) did = true;
                 else if (exc != 0) break;
             }
             else if (g_destroy_fn_cache.valid && g_destroy_fn_cache.takes_actor_param)
@@ -5653,8 +5757,7 @@ std::string gt_handle_purge_area(const std::string& body)
                 else if (exc != 0) break;
             }
 
-            bool is_instanced_gbm_piece = (pid > 0 && managed_ids.count(pid) > 0);
-            if (has_ue_auth && !is_instanced_gbm_piece && is_valid_obj(a))
+            if (has_ue_auth && is_valid_obj(a))
             {
                 if (auto* fn = a->GetFunctionByNameInChain(L"K2_DestroyActor"))
                 {
@@ -5669,6 +5772,8 @@ std::string gt_handle_purge_area(const std::string& body)
             }
         }
     }
+
+    restore_bic_detection_range(bic, boosted_sync_range, orig_sync_range);
 
     invalidate_health_cache();
 
@@ -5807,9 +5912,11 @@ std::string gt_handle_debug_purge()
         }
     }
 
+    double bic_det_range = read_bic_detection_range(bic);
     std::ostringstream os;
     os << "{\"ok\":true"
        << ",\"has_bic\":" << (is_valid_obj(bic) ? "true" : "false")
+       << ",\"bic_detection_range\":" << fmt_num(bic_det_range)
        << ",\"build_interact_valid\":" << (g_build_interact_fns.valid ? "true" : "false")
        << ",\"build_interact_sig\":" << json_escape(g_build_interact_fns.summary)
        << ",\"selected_destroy_fn\":" << json_escape(g_build_interact_fns.valid ? g_build_interact_fns.summary : g_destroy_fn_cache.summary)
@@ -5875,6 +5982,7 @@ void finish_active_purge(const std::string& state, const std::string& override_m
 {
     if (!g_active_purge) return;
     auto pj = std::move(g_active_purge);
+    restore_bic_detection_range(pj->bic, pj->boosted_range, pj->orig_detection_range);
 
     if (!g_spawned_extra_actors.empty())
     {
@@ -6003,7 +6111,7 @@ void step_active_purge_on_game_thread()
         if (is_valid_obj(pj.bic) && g_build_interact_fns.valid && is_valid_obj(g_build_interact_fns.fn_interact_actor))
         {
             unsigned long exc = 0;
-            if (destroy_actor_via_build_interaction(pj.bic, a, exc)) did = true;
+            if (destroy_actor_via_build_interaction(pj.bic, a, pj.ploc, exc)) did = true;
         }
         if (is_valid_obj(a))
         {
@@ -6020,30 +6128,37 @@ void step_active_purge_on_game_thread()
         }
     }
 
-    // D. Instanced building pieces (top-down)
+    // D. Instanced building pieces (top-down, verified with automatic retry pass for stubborn pieces!)
     while (!over_budget() && pj.ghost_idx >= pj.ghost_actors.size() && pj.piece_idx < pj.piece_targets.size())
     {
         const auto& pt = pj.piece_targets[pj.piece_idx++];
         unsigned long exc = 0;
         bool ok = false;
+        bool confirmed = false;
         if (is_valid_obj(pj.bic) && g_build_interact_fns.valid && is_valid_obj(g_build_interact_fns.fn_interact))
         {
-            ok = destroy_piece_via_build_interaction(pj.bic, pt.id, pt.loc, exc);
+            ok = destroy_piece_via_build_interaction(pj.bic, pt.id, pt.loc, pj.ploc, exc, &confirmed);
         }
         else if (g_destroy_fn_cache.valid && !g_destroy_fn_cache.takes_actor_param)
         {
             ok = destroy_instanced_piece_by_id(pj.pc, pj.bmc, pj.gbm, pj.cbm, pt.id, exc);
+            confirmed = ok;
         }
-        if (ok)
-        {
-            ++pj.piece_calls_ok;
-            ++ops;
-        }
-        else if (exc != 0)
+        if (exc != 0)
         {
             pj.aborted_on_exc = true;
             pj.piece_idx = pj.piece_targets.size();
             break;
+        }
+        if (confirmed)
+        {
+            ++pj.piece_calls_ok;
+            ++ops;
+        }
+        else
+        {
+            if (pj.retry_pass == 0) pj.retry_piece_targets.push_back(pt);
+            ++ops;
         }
     }
 
@@ -6053,11 +6168,10 @@ void step_active_purge_on_game_thread()
         auto* a = pj.solid_actors[pj.solid_idx++];
         if (!is_valid_obj(a) || pj.destroyed_ptrs.count(a)) continue;
         bool did = false;
-        int32_t pid = read_building_actor_piece_id(a);
         if (is_valid_obj(pj.bic) && g_build_interact_fns.valid)
         {
             unsigned long exc = 0;
-            if (destroy_actor_via_build_interaction(pj.bic, a, exc)) did = true;
+            if (destroy_actor_via_build_interaction(pj.bic, a, pj.ploc, exc)) did = true;
             else if (exc != 0) { pj.solid_idx = pj.solid_actors.size(); break; }
         }
         else if (g_destroy_fn_cache.valid && g_destroy_fn_cache.takes_actor_param)
@@ -6066,8 +6180,7 @@ void step_active_purge_on_game_thread()
             if (destroy_building_actor_authoritative(pj.pc, pj.bmc, pj.gbm, pj.cbm, a, exc)) did = true;
             else if (exc != 0) { pj.solid_idx = pj.solid_actors.size(); break; }
         }
-        bool is_instanced_gbm_piece = (pid > 0 && pj.managed_ids.count(pid) > 0);
-        if (pj.has_ue_auth && !is_instanced_gbm_piece && is_valid_obj(a))
+        if (pj.has_ue_auth && is_valid_obj(a))
         {
             if (auto* fn = a->GetFunctionByNameInChain(L"K2_DestroyActor"))
             {
@@ -6087,6 +6200,15 @@ void step_active_purge_on_game_thread()
                  pj.ghost_idx >= pj.ghost_actors.size() &&
                  pj.piece_idx >= pj.piece_targets.size() &&
                  pj.solid_idx >= pj.solid_actors.size());
+    if (done && !pj.retry_piece_targets.empty() && pj.retry_pass < 1 && !pj.aborted_on_exc)
+    {
+        pj.retry_pass += 1;
+        pj.piece_targets = std::move(pj.retry_piece_targets);
+        pj.retry_piece_targets.clear();
+        pj.piece_idx = 0;
+        g_next_job_tick_ms.store(steady_now_ms() + 140, std::memory_order_release);
+        return;
+    }
     if (done)
     {
         finish_active_purge("complete");
@@ -7095,7 +7217,7 @@ DWORD WINAPI http_server_thread_proc(LPVOID)
     g_listen_sock.store(s, std::memory_order_release);
     if (!g_shutting_down.load(std::memory_order_acquire))
     {
-        log_info(L"Zero-stutter concurrent HTTP bridge v3.0.11 listening on http://127.0.0.1:47835");
+        log_info(L"Zero-stutter concurrent HTTP bridge v3.0.12 listening on http://127.0.0.1:47835");
     }
 
     while (!g_shutting_down.load(std::memory_order_acquire))
@@ -7145,7 +7267,7 @@ class RSDWBuilderBridgeMod final : public RC::CppUserModBase
     RSDWBuilderBridgeMod() : RC::CppUserModBase()
     {
         ModName = L"RSDWBuilderBridge";
-        ModVersion = L"3.0.11";
+        ModVersion = L"3.0.12";
         ModDescription = L"Zero-stutter native HTTP, Settings Menu App & frame-budgeted UE5 EngineTick bridge for RSDW Base Builder";
         ModAuthors = L"gh0sted5456-us";
         ModIntendedSDKVersion = L"4.0.0";
@@ -7225,7 +7347,7 @@ class RSDWBuilderBridgeMod final : public RC::CppUserModBase
                     // Never allow any C++ exception to escape into UE4SS hook manager!
                 }
             });
-            log_info(L"Unreal initialized — native zero-stutter v3.0.11 frame-budgeted EngineTick dispatcher active.");
+            log_info(L"Unreal initialized — native zero-stutter v3.0.12 frame-budgeted EngineTick dispatcher active.");
         });
 
         g_shutting_down.store(false, std::memory_order_release);
