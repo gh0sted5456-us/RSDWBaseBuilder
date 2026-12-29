@@ -47,7 +47,7 @@
 
 namespace
 {
-constexpr const char* BRIDGE_VERSION = "3.0.13";
+constexpr const char* BRIDGE_VERSION = "3.0.14";
 constexpr uint16_t BRIDGE_PORT = 47835;
 constexpr uint16_t COMPANION_DEFAULT_PORT = 47832;
 constexpr double PI = 3.14159265358979323846;
@@ -4663,10 +4663,52 @@ struct NativeGbmRemoveCache
 
 NativeGbmRemoveCache g_gbm_remove_cache{};
 
-void* seh_find_gbm_remove_piece_in_module(uint32_t bp_off, int32_t role_off, uint32_t elem_stride, uint32_t* out_rva, int* out_match_count)
+struct GbmScanDiag
 {
-    if (out_rva) *out_rva = 0;
-    if (out_match_count) *out_match_count = 0;
+    uint32_t text_size = 0;
+    uint32_t pdata_count = 0;
+    int role_hits = 0;
+    int tmap_hits = 0;
+    int lea_hits = 0;
+    int match_count = 0;
+    uint32_t matched_rva = 0;
+};
+
+static bool bytes_contain_u32(const uint8_t* buf, size_t len, uint32_t val)
+{
+    if (len < 4) return false;
+    uint8_t b0 = (uint8_t)(val & 0xFF);
+    uint8_t b1 = (uint8_t)((val >> 8) & 0xFF);
+    uint8_t b2 = (uint8_t)((val >> 16) & 0xFF);
+    uint8_t b3 = (uint8_t)((val >> 24) & 0xFF);
+    for (size_t i = 0; i + 4 <= len; ++i)
+    {
+        if (buf[i] == b0 && buf[i + 1] == b1 && buf[i + 2] == b2 && buf[i + 3] == b3)
+            return true;
+    }
+    return false;
+}
+
+static uint32_t find_pdata_fn_begin(const uint8_t* base, uint32_t pdata_rva, uint32_t pdata_count, uint32_t target_rva)
+{
+    if (pdata_rva == 0 || pdata_count == 0) return 0;
+    const auto* entries = reinterpret_cast<const uint32_t*>(base + pdata_rva);
+    uint32_t lo = 0, hi = pdata_count;
+    while (lo < hi)
+    {
+        uint32_t mid = lo + ((hi - lo) >> 1);
+        uint32_t beg = entries[mid * 3];
+        uint32_t end = entries[mid * 3 + 1];
+        if (target_rva < beg) hi = mid;
+        else if (target_rva >= end) lo = mid + 1;
+        else return beg;
+    }
+    return 0;
+}
+
+void* seh_find_gbm_remove_piece_in_module(uint32_t bp_off, int32_t role_off, uint32_t elem_stride, GbmScanDiag* out_diag)
+{
+    if (out_diag) *out_diag = {};
     __try
     {
         HMODULE mod = GetModuleHandleW(nullptr);
@@ -4679,142 +4721,146 @@ void* seh_find_gbm_remove_piece_in_module(uint32_t bp_off, int32_t role_off, uin
 
         const auto* sec = IMAGE_FIRST_SECTION(nt);
         const uint8_t* text_ptr = nullptr;
+        uint32_t text_rva = 0;
         size_t text_len = 0;
         for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i)
         {
-            if (std::memcmp(sec[i].Name, ".text", 5) == 0)
+            if (std::memcmp(sec[i].Name, ".text", 5) == 0 ||
+                ((sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0 && sec[i].Misc.VirtualSize > text_len))
             {
                 text_ptr = base + sec[i].VirtualAddress;
+                text_rva = sec[i].VirtualAddress;
                 text_len = sec[i].Misc.VirtualSize;
                 if (sec[i].SizeOfRawData > 0 && sec[i].SizeOfRawData < text_len)
                     text_len = sec[i].SizeOfRawData;
-                break;
+                if (std::memcmp(sec[i].Name, ".text", 5) == 0) break;
             }
         }
-        if (!text_ptr || text_len < 0x150) return nullptr;
+        if (!text_ptr || text_len < 0x200) return nullptr;
 
-        // Anchor on cmp byte ptr [rcx+role_off], 3 -> mov rdi, rcx -> mov esi, edx -> TMap::Find(BuildingPieces)
-        // Handles both exact Steam Win64 prologue (+0x00) and minor WinGDK prologue variations safely!
-        static constexpr int16_t kBody[] = {
-            0x80, 0xB9, -1, -1, 0x00, 0x00, 0x03,     // +00 (fn+0a): cmp byte ptr [rcx+role_off], 3
-            0x48, 0x8B, 0xF9,                         // +07 (fn+11): mov rdi, rcx
-            0x8B, 0xF2,                               // +0a (fn+14): mov esi, edx
-            0x0F, 0x85, -1, -1, 0x00, 0x00,           // +0c (fn+16): jne exit
-            0x8B, 0x81, -1, -1, 0x00, 0x00,           // +12 (fn+1c): mov eax, [rcx+bp_off+8]
-            0x4C, 0x89, 0x74, 0x24, -1,               // +18 (fn+22): mov [rsp+XX], r14
-            0x3B, 0x81, -1, -1, 0x00, 0x00,           // +1d (fn+27): cmp eax, [rcx+bp_off+0x34]
-            0x0F, 0x84, -1, -1, 0x00, 0x00,           // +23 (fn+2d): je exit
-            0x48, 0x8B, 0x91, -1, -1, 0x00, 0x00,     // +29 (fn+33): mov rdx, [rcx+bp_off+0x40]
-            0x48, 0x8D, 0x81, -1, -1, 0x00, 0x00,     // +30 (fn+3a): lea rax, [rcx+bp_off+0x38]
-            0x8B, 0x89, -1, -1, 0x00, 0x00,           // +37 (fn+41): mov ecx, [rcx+bp_off+0x48]
-            0x48, 0x85, 0xD2,                         // +3d (fn+47): test rdx, rdx
-            0x48, 0x0F, 0x44, 0xD0,                   // +40 (fn+4a): cmove rdx, rax
-            0xFF, 0xC9,                               // +44 (fn+4e): dec ecx
-            0x48, 0x23, 0xCE,                         // +46 (fn+50): and rcx, rsi
-            0x8B, 0x04, 0x8A,                         // +49 (fn+53): mov eax, [rdx+rcx*4]
-            0x83, 0xF8, 0xFF,                         // +4c (fn+56): cmp eax, -1
-            0x0F, 0x84, -1, -1, 0x00, 0x00,           // +4f (fn+59): je exit
-            0x48, 0x8B, 0x97, -1, -1, 0x00, 0x00,     // +55 (fn+5f): mov rdx, [rdi+bp_off]
-        };
-        constexpr size_t kBodyLen = sizeof(kBody) / sizeof(kBody[0]);
-        const size_t scan_end = text_len - 0x160;
-        const uint8_t* matched = nullptr;
-        int matches = 0;
+        uint32_t pdata_rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION].VirtualAddress;
+        uint32_t pdata_sz = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION].Size;
+        uint32_t pdata_cnt = pdata_sz / 12;
 
-        for (size_t i = 16; i < scan_end; ++i)
+        if (out_diag)
         {
-            if (text_ptr[i] != 0x80 || text_ptr[i + 1] != 0xB9 || text_ptr[i + 6] != 0x03 ||
-                text_ptr[i + 7] != 0x48 || text_ptr[i + 8] != 0x8B || text_ptr[i + 9] != 0xF9)
-                continue;
+            out_diag->text_size = (uint32_t)text_len;
+            out_diag->pdata_count = pdata_cnt;
+        }
 
-            bool ok = true;
-            for (size_t j = 10; j < kBodyLen; ++j)
+        // Register-independent scan across Win64 & WinGDK:
+        // 1. Find `cmp byte ptr [reg + role_off], 3` (`80 <modrm 0xB8..0xBF> <role_off:u32> 03`)
+        // 2. Resolve exact function start via PE .pdata RUNTIME_FUNCTION (or 0xCC padding walkback)
+        // 3. Find function end at `C3 CC` / `CC CC` (never crossing into the next function!)
+        // 4. Verify ALL 6 reflected BuildingPieces TMap lookup immediates + elem_stride + (elem_stride - 8)
+        // 5. Verify tail BuildingPieces.Remove: `LEA reg, [reg + bp_off]` (`8D <mod=10> <bp_off:u32>`) + CALL (`E8`)!
+        const uint32_t want_role = (role_off >= 0) ? (uint32_t)role_off : 0x170u;
+        const uint8_t r0 = (uint8_t)(want_role & 0xFF);
+        const uint8_t r1 = (uint8_t)((want_role >> 8) & 0xFF);
+        const uint8_t r2 = (uint8_t)((want_role >> 16) & 0xFF);
+        const uint8_t r3 = (uint8_t)((want_role >> 24) & 0xFF);
+
+        const uint8_t bp0 = (uint8_t)(bp_off & 0xFF);
+        const uint8_t bp1 = (uint8_t)((bp_off >> 8) & 0xFF);
+        const uint8_t bp2 = (uint8_t)((bp_off >> 16) & 0xFF);
+        const uint8_t bp3 = (uint8_t)((bp_off >> 24) & 0xFF);
+
+        const size_t scan_end = text_len - 0x200;
+        const uint8_t* matched = nullptr;
+        uint32_t last_fn_rva = 0;
+        int role_hits = 0, tmap_hits = 0, lea_hits = 0, matches = 0;
+
+        for (size_t i = 32; i < scan_end; ++i)
+        {
+            if (text_ptr[i] != 0x80 || (text_ptr[i + 1] & 0xF8) != 0xB8) continue;
+            if (text_ptr[i + 2] != r0 || text_ptr[i + 3] != r1 || text_ptr[i + 4] != r2 || text_ptr[i + 5] != r3) continue;
+            if (text_ptr[i + 6] != 0x03) continue;
+
+            ++role_hits;
+            uint32_t hit_rva = text_rva + (uint32_t)i;
+
+            // Resolve function entry via .pdata first, then 0xCC padding walkback
+            uint32_t fn_rva = 0;
+            uint32_t pb = find_pdata_fn_begin(base, pdata_rva, pdata_cnt, hit_rva);
+            if (pb >= text_rva && hit_rva >= pb && (hit_rva - pb) <= 48)
             {
-                if (kBody[j] >= 0 && text_ptr[i + j] != (uint8_t)kBody[j])
-                {
-                    ok = false;
-                    break;
-                }
-            }
-            if (!ok) continue;
-
-            const uint8_t* b = text_ptr + i;
-            uint32_t m_role = 0, m_num = 0, m_free = 0, m_sec = 0, m_inl = 0, m_hsz = 0, m_data = 0;
-            std::memcpy(&m_role, b + 0x02, 4);
-            std::memcpy(&m_num, b + 0x14, 4);
-            std::memcpy(&m_free, b + 0x1f, 4);
-            std::memcpy(&m_sec, b + 0x2c, 4);
-            std::memcpy(&m_inl, b + 0x33, 4);
-            std::memcpy(&m_hsz, b + 0x39, 4);
-            std::memcpy(&m_data, b + 0x58, 4);
-
-            if (m_data != bp_off || m_num != bp_off + 8 || m_free != bp_off + 0x34 ||
-                m_inl != bp_off + 0x38 || m_sec != bp_off + 0x40 || m_hsz != bp_off + 0x48)
-                continue;
-
-            if (role_off >= 0)
-            {
-                if (m_role != (uint32_t)role_off) continue;
-            }
-            else
-            {
-                if (m_role < 0x100 || m_role > 0x300) continue;
-            }
-
-            // Verify imul rcx, rax, <elem_stride> (48 69 C8 <u32>) in [b+0x5a .. b+0x88]
-            bool found_stride = false;
-            for (size_t k = 0x5a; k < 0x88; ++k)
-            {
-                if (b[k] == 0x48 && b[k + 1] == 0x69 && b[k + 2] == 0xC8)
-                {
-                    uint32_t s = 0;
-                    std::memcpy(&s, b + k + 3, 4);
-                    if (s == elem_stride) { found_stride = true; break; }
-                }
-            }
-            if (!found_stride) continue;
-
-            // Verify tail BuildingPieces.Remove call: lea rcx, [rdi + bp_off] (48 8D 8F <u32>) in [b+0xD0 .. b+0x150]
-            bool found_remove = false;
-            for (size_t k = 0xD0; k < 0x150; ++k)
-            {
-                if (b[k] == 0x48 && b[k + 1] == 0x8D && b[k + 2] == 0x8F)
-                {
-                    uint32_t off = 0;
-                    std::memcpy(&off, b + k + 3, 4);
-                    if (off == bp_off && b[k + 7] == 0xE8) { found_remove = true; break; }
-                }
-            }
-            if (!found_remove) continue;
-
-            // Resolve function entry point: check exact 10-byte MSVC prologue first, then 0xCC padding walkback!
-            const uint8_t* fn_entry = nullptr;
-            if (b[-10] == 0x48 && b[-9] == 0x89 && b[-8] == 0x74 && b[-7] == 0x24 &&
-                b[-5] == 0x57 && b[-4] == 0x48 && b[-3] == 0x83 && b[-2] == 0xEC)
-            {
-                fn_entry = b - 10;
+                fn_rva = pb;
             }
             else
             {
-                for (int back = 4; back <= 16; ++back)
+                for (size_t back = 1; back <= 32; ++back)
                 {
-                    if (b[-back - 1] == 0xCC && (b[-back] == 0x48 || b[-back] == 0x40 || b[-back] == 0x57 || b[-back] == 0x56))
+                    if (text_ptr[i - back - 1] == 0xCC)
                     {
-                        fn_entry = b - back;
+                        fn_rva = text_rva + (uint32_t)(i - back);
                         break;
                     }
                 }
             }
-            if (!fn_entry) continue;
+            if (fn_rva == 0 || fn_rva == last_fn_rva) continue;
+            const uint8_t* fn = base + fn_rva;
 
-            matched = fn_entry;
+            // Find function end (stop at ret+int3 or int3+int3 padding within 0x300 bytes)
+            size_t fn_len = 0;
+            size_t max_len = std::min<size_t>(0x300, (text_ptr + text_len) - fn);
+            size_t start_search = (hit_rva - fn_rva) + 16;
+            for (size_t e = start_search; e + 2 <= max_len; ++e)
+            {
+                if ((fn[e] == 0xC3 && (fn[e + 1] == 0xCC || fn[e + 1] == 0x90)) ||
+                    (fn[e] == 0xCC && fn[e + 1] == 0xCC))
+                {
+                    fn_len = (fn[e] == 0xC3) ? (e + 1) : e;
+                    break;
+                }
+            }
+            if (fn_len < 0x80) continue;
+
+            // Verify ALL 6 reflected BuildingPieces TMap lookup immediates + stride + (stride - 8)
+            if (!bytes_contain_u32(fn, fn_len, bp_off + 8) ||
+                !bytes_contain_u32(fn, fn_len, bp_off + 0x34) ||
+                !bytes_contain_u32(fn, fn_len, bp_off + 0x38) ||
+                !bytes_contain_u32(fn, fn_len, bp_off + 0x40) ||
+                !bytes_contain_u32(fn, fn_len, bp_off + 0x48) ||
+                !bytes_contain_u32(fn, fn_len, elem_stride) ||
+                !bytes_contain_u32(fn, fn_len, elem_stride - 8))
+            {
+                continue;
+            }
+            ++tmap_hits;
+
+            // Verify tail BuildingPieces.Remove: `LEA reg, [reg + bp_off]` (`8D <mod=10> <bp_off>`) followed by CALL (`E8`)
+            bool has_remove_lea = false;
+            for (size_t p = 2; p + 8 < fn_len; ++p)
+            {
+                if (fn[p] == bp0 && fn[p + 1] == bp1 && fn[p + 2] == bp2 && fn[p + 3] == bp3 &&
+                    fn[p - 2] == 0x8D && (fn[p - 1] & 0xC0) == 0x80)
+                {
+                    size_t c_end = std::min<size_t>(fn_len - 5, p + 20);
+                    for (size_t c = p + 4; c < c_end; ++c)
+                    {
+                        if (fn[c] == 0xE8) { has_remove_lea = true; break; }
+                    }
+                    if (has_remove_lea) break;
+                }
+            }
+            if (!has_remove_lea) continue;
+
+            ++lea_hits;
+            last_fn_rva = fn_rva;
+            matched = fn;
             ++matches;
         }
 
-        if (out_match_count) *out_match_count = matches;
+        if (out_diag)
+        {
+            out_diag->role_hits = role_hits;
+            out_diag->tmap_hits = tmap_hits;
+            out_diag->lea_hits = lea_hits;
+            out_diag->match_count = matches;
+            if (matches == 1 && matched) out_diag->matched_rva = (uint32_t)(matched - base);
+        }
         if (matches == 1 && matched)
         {
-            if (out_rva) *out_rva = (uint32_t)(matched - base);
             return const_cast<uint8_t*>(matched);
         }
         return nullptr;
@@ -4842,16 +4888,15 @@ bool ensure_gbm_remove_piece_resolved(RC::Unreal::UObject* gbm)
     }
 
     g_gbm_remove_cache.probed = true;
-    uint32_t rva = 0;
-    int matches = 0;
-    void* addr = seh_find_gbm_remove_piece_in_module((uint32_t)bp_off, role_off, (uint32_t)g_bm_layout.elem_stride, &rva, &matches);
-    if (addr && matches == 1)
+    GbmScanDiag diag{};
+    void* addr = seh_find_gbm_remove_piece_in_module((uint32_t)bp_off, role_off, (uint32_t)g_bm_layout.elem_stride, &diag);
+    if (addr && diag.match_count == 1)
     {
         g_gbm_remove_cache.fn = reinterpret_cast<GbmRemovePieceFn>(addr);
-        g_gbm_remove_cache.rva = rva;
+        g_gbm_remove_cache.rva = diag.matched_rva;
         g_gbm_remove_cache.valid = true;
         std::ostringstream s;
-        s << "AGlobalBuildingManager::RemoveBuildingPiece (+0x" << std::hex << rva
+        s << "AGlobalBuildingManager::RemoveBuildingPiece (+0x" << std::hex << diag.matched_rva
           << ", bp=0x" << bp_off << ", stride=0x" << g_bm_layout.elem_stride << std::dec << ")";
         g_gbm_remove_cache.summary = s.str();
         log_info(L"Resolved native " + utf8_to_wide(g_gbm_remove_cache.summary));
@@ -4859,8 +4904,11 @@ bool ensure_gbm_remove_piece_resolved(RC::Unreal::UObject* gbm)
     }
 
     std::ostringstream s;
-    s << "not matched (matches=" << matches << ", bp=0x" << std::hex << bp_off
-      << ", role=0x" << role_off << ", stride=0x" << g_bm_layout.elem_stride << std::dec << ")";
+    s << "not matched (matches=" << diag.match_count << ", roleHits=" << diag.role_hits
+      << ", tmapHits=" << diag.tmap_hits << ", leaHits=" << diag.lea_hits
+      << ", textMB=" << (diag.text_size / (1024 * 1024)) << ", pdata=" << diag.pdata_count
+      << ", bp=0x" << std::hex << bp_off << ", role=0x" << role_off
+      << ", stride=0x" << g_bm_layout.elem_stride << std::dec << ")";
     g_gbm_remove_cache.summary = s.str();
     log_info(L"Native AGlobalBuildingManager::RemoveBuildingPiece " + utf8_to_wide(g_gbm_remove_cache.summary));
     return false;
@@ -4995,6 +5043,21 @@ bool destroy_actor_via_build_interaction(RC::Unreal::UObject* bic, RC::Unreal::U
             return true;
         }
         if (out_exc != 0) return false;
+    }
+
+    // 1b. On Authority, ABaseBuildingActor::DestroyDueToDeprecation() invokes RequestDestroy(Deprecated) directly,
+    // bypassing CanBeDestroyedByPlayer / CantDestroyProtected / CantDestroyInUse / reach checks!
+    if (has_ue_auth && is_valid_obj(actor))
+    {
+        if (auto* fn_dep = actor->GetFunctionByNameInChain(L"DestroyDueToDeprecation"))
+        {
+            if (safe_process_event(actor, fn_dep, nullptr, &out_exc))
+            {
+                if (out_exc != 0) return false;
+                if (!is_valid_obj(actor)) return true;
+            }
+            if (out_exc != 0) return false;
+        }
     }
 
     // 2. Also call Server_InteractActor(Destroy, BaseBuildingActor / BuildingPieceHandle{InterfaceProperty PieceResolver, Context})
