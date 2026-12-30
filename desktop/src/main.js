@@ -1326,7 +1326,7 @@ function registerIpcHandlers(envPaths) {
     return resolved || { found: false, inputPath: "", parentModDir: "", modDir: "", sourceLabel: "" };
   });
 
-  ipcMain.handle("rsdw:sync-kit", async (_evt, { kitId, dryRun = false } = {}) => {
+  ipcMain.handle("rsdw:sync-kit", async (_evt, { kitId, dryRun = false, skipIfUnchanged = false } = {}) => {
     const { kit, resolved, gameInfo } = resolveInstalledKitSource(kitId, { forceGameScan: true });
     if (!kit) throw new Error(`Mod kit not found: ${kitId}`);
     if (!resolved || !resolved.found || !resolved.inputPath) {
@@ -1341,6 +1341,7 @@ function registerIpcHandlers(envPaths) {
       kitName: kit.kit_name,
       version: resolved.version || kit.nexus?.version || kit.version || "",
       dryRun: Boolean(dryRun),
+      skipIfUnchanged: Boolean(skipIfUnchanged),
       includeVanilla: false,
       parentModDir: resolved.parentModDir || kit.parent_mod_dir || "",
       usmapPath: cfg.usmapPath || gameInfo?.usmapFile || "",
@@ -1541,6 +1542,7 @@ function registerIpcHandlers(envPaths) {
       kitName: options.kitName || "",
       version: effectiveVersion,
       dryRun: Boolean(options.dryRun),
+      skipIfUnchanged: Boolean(options.skipIfUnchanged),
       includeVanilla: Boolean(options.includeVanilla),
       parentModDir: effectiveParentModDir,
       usmapPath: options.usmapPath || cfg.usmapPath || gameInfo?.usmapFile || "",

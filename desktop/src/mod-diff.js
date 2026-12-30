@@ -366,7 +366,19 @@ function applyKitImport(incomingStage, { appDataRoot = "", dryRun = false } = {}
     }
   }
 
-  // Copy files for added & modified pieces (and ensure unchanged files still exist on disk)
+  // Move (zero-copy on same volume for ephemeral staging dirs) or copy files for added & modified pieces
+  const moveOrCopy = (src, dst) => {
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    if (incomingStage.moveFromStage) {
+      try {
+        if (fs.existsSync(dst)) fs.unlinkSync(dst);
+        fs.renameSync(src, dst);
+        return;
+      } catch {}
+    }
+    fs.copyFileSync(src, dst);
+  };
+
   const copiedFiles = new Set();
   const copyNeeded = [...diff.added, ...diff.modified];
   for (const item of copyNeeded) {
@@ -375,8 +387,7 @@ function applyKitImport(incomingStage, { appDataRoot = "", dryRun = false } = {}
       const src = safeJoinInside(incomingStage.stageRoot, rel);
       const dst = safeJoinInside(kitDir, rel);
       if (fs.existsSync(src)) {
-        fs.mkdirSync(path.dirname(dst), { recursive: true });
-        fs.copyFileSync(src, dst);
+        moveOrCopy(src, dst);
         copiedFiles.add(rel);
       }
     }
@@ -389,8 +400,7 @@ function applyKitImport(incomingStage, { appDataRoot = "", dryRun = false } = {}
       if (!fs.existsSync(dst)) {
         const src = safeJoinInside(incomingStage.stageRoot, rel);
         if (fs.existsSync(src)) {
-          fs.mkdirSync(path.dirname(dst), { recursive: true });
-          fs.copyFileSync(src, dst);
+          moveOrCopy(src, dst);
           copiedFiles.add(rel);
         }
       }
@@ -450,6 +460,7 @@ function applyKitImport(incomingStage, { appDataRoot = "", dryRun = false } = {}
     version: incomingStage.version || existingManifest?.version || "1.0.0",
     source_type: incomingStage.sourceType || existingManifest?.source_type || "custom",
     source_path: incomingStage.sourcePath || existingManifest?.source_path || "",
+    source_stamp: incomingStage.sourceStamp || existingManifest?.source_stamp || "",
     parent_mod_dir: incomingStage.parentModDir || existingManifest?.parent_mod_dir || "",
     pak_stem: incomingStage.pakStem || existingManifest?.pak_stem || "",
     nexus_mod_id: incomingStage.nexusModId || existingManifest?.nexus_mod_id || null,

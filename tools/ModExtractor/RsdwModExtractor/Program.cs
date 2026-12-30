@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Text.RegularExpressions;
 using CUE4Parse.Compression;
@@ -61,14 +63,30 @@ internal static class Program
             : outPathFull;
         Directory.CreateDirectory(outDir);
 
+        var runTimer = Stopwatch.StartNew();
+        _superJArrayCache.Clear();
         EmitProgress("init", "Initializing UE 5.6.1 compression & mappings...", 0, 100);
         TryInitializeCompression(opts.GamePaks);
 
         // Identify all archive filenames (stems & full names) that belong specifically to --input
-        var modArchiveFiles = Directory.GetFiles(inputDir, "*.*", SearchOption.AllDirectories)
-            .Where(f => f.EndsWith(".pak", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".utoc", StringComparison.OrdinalIgnoreCase))
-            .Select(f => Path.GetFileName(f))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // When --input-stem is provided, target ONLY that specific .pak/.utoc stem in-place (zero .ucas file copying!)
+        HashSet<string> modArchiveFiles;
+        if (!string.IsNullOrWhiteSpace(opts.InputStem))
+        {
+            var stem = opts.InputStem!.Trim();
+            modArchiveFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                $"{stem}.pak",
+                $"{stem}.utoc",
+            };
+        }
+        else
+        {
+            modArchiveFiles = Directory.GetFiles(inputDir, "*.*", SearchOption.AllDirectories)
+                .Where(f => f.EndsWith(".pak", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".utoc", StringComparison.OrdinalIgnoreCase))
+                .Select(f => Path.GetFileName(f))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
 
         var modLoosePackages = Directory.GetFiles(inputDir, "*.*", SearchOption.AllDirectories)
             .Where(IsPackageFile)
@@ -186,20 +204,34 @@ internal static class Program
             return 0;
         }
 
-        EmitProgress("scan", $"Mounted {provider.MountedVfs.Count} archives. Scanning {packages.Count} mod packages...", 10, 100);
-
         var bpIndex = new Dictionary<string, BpRecord>(StringComparer.OrdinalIgnoreCase);
         var dataAssets = new List<DaRecord>();
         var itemAssets = new List<ItemRecord>();
         var staticMeshes = new Dictionary<string, GameFile>(StringComparer.OrdinalIgnoreCase);
 
-        int scanned = 0;
+        // Pre-filter out obvious textures/materials/audio/VFX/animations before calling LoadPackage
+        // (they are loaded lazily on demand by meshes/icons during export, avoiding thousands of wasted reads!)
+        var scanCandidates = new List<GameFile>(packages.Count);
+        int fastSkipped = 0;
         foreach (var file in packages)
         {
-            scanned++;
-            if (scanned % 25 == 0 || scanned == packages.Count)
+            if (!opts.IncludeLooseMeshes && ShouldSkipPackageInMetadataScan(file.Path))
             {
-                EmitProgress("scan", $"Scanning mod packages ({scanned}/{packages.Count})...", scanned, Math.Max(1, packages.Count));
+                fastSkipped++;
+                continue;
+            }
+            scanCandidates.Add(file);
+        }
+
+        EmitProgress("scan", $"Mounted {provider.MountedVfs.Count} archives. Scanning {scanCandidates.Count} packages ({fastSkipped} texture/material/audio skipped)...", 10, 100);
+
+        int scanned = 0;
+        foreach (var file in scanCandidates)
+        {
+            scanned++;
+            if (scanned % 40 == 0 || scanned == scanCandidates.Count)
+            {
+                EmitProgress("scan", $"Scanning mod packages ({scanned}/{scanCandidates.Count})...", scanned, Math.Max(1, scanCandidates.Count));
             }
 
             try
@@ -208,55 +240,81 @@ internal static class Program
                 var exports = pkg.GetExports().ToList();
                 if (exports.Count == 0) continue;
 
-                var jArray = JArray.Parse(JsonConvert.SerializeObject(exports));
+                var fileStem = Path.GetFileNameWithoutExtension(file.Path);
+                bool hasBp = false;
+                bool hasDa = fileStem.StartsWith("BUILDPIECE_", StringComparison.OrdinalIgnoreCase);
+                bool hasItem = false;
 
-                var bpToken = jArray.FirstOrDefault(t =>
-                    string.Equals((string?)t["Type"], "BlueprintGeneratedClass", StringComparison.OrdinalIgnoreCase));
-                if (bpToken is JObject bpObj)
-                {
-                    var rec = ParseBlueprint(file.Path, bpObj, jArray, provider);
-                    if (rec is not null)
-                    {
-                        bpIndex[rec.BpName] = rec;
-                        bpIndex[Path.GetFileNameWithoutExtension(file.Path)] = rec;
-                        bpIndex[rec.ClassPath] = rec;
-                    }
-                }
-
-                var daToken = jArray.FirstOrDefault(t =>
-                {
-                    var typeName = (string?)t["Type"] ?? "";
-                    return typeName.Equals("BuildingPieceData", StringComparison.OrdinalIgnoreCase)
-                        || typeName.Contains("BuildingPieceData", StringComparison.OrdinalIgnoreCase)
-                        || Path.GetFileNameWithoutExtension(file.Path).StartsWith("BUILDPIECE_", StringComparison.OrdinalIgnoreCase);
-                });
-                if (daToken is JObject daObj)
-                {
-                    var da = ParseDataAsset(file.Path, daObj, jArray);
-                    if (!string.IsNullOrWhiteSpace(da.BuildableActorPath) || !string.IsNullOrWhiteSpace(da.BuildableBpStem))
-                    {
-                        dataAssets.Add(da);
-                    }
-                }
-
-                var itemToken = jArray.FirstOrDefault(t =>
-                {
-                    var typeName = (string?)t["Type"] ?? "";
-                    return typeName.Equals("ItemData", StringComparison.OrdinalIgnoreCase)
-                        || typeName.Equals("PlanData", StringComparison.OrdinalIgnoreCase);
-                });
-                if (itemToken is JObject itemObj)
-                {
-                    itemAssets.Add(ParseItemAsset(file.Path, itemObj));
-                }
-
+                // Pure C# fast inspection FIRST — zero JSON serialization for StaticMeshes, Textures, Materials, etc.!
                 foreach (var exp in exports)
                 {
                     if (exp is UStaticMesh or USkeletalMesh)
                     {
-                        var stem = Path.GetFileNameWithoutExtension(file.Path);
-                        staticMeshes[stem] = file;
+                        staticMeshes[fileStem] = file;
                         staticMeshes[file.Path] = file;
+                        continue;
+                    }
+                    var et = exp.ExportType;
+                    if (string.Equals(et, "BlueprintGeneratedClass", StringComparison.OrdinalIgnoreCase))
+                        hasBp = true;
+                    else if (et.Contains("BuildingPieceData", StringComparison.OrdinalIgnoreCase))
+                        hasDa = true;
+                    else if (string.Equals(et, "ItemData", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(et, "PlanData", StringComparison.OrdinalIgnoreCase))
+                        hasItem = true;
+                }
+
+                if (!hasBp && !hasDa && !hasItem)
+                    continue;
+
+                var jArray = JArray.Parse(JsonConvert.SerializeObject(exports));
+
+                if (hasBp)
+                {
+                    var bpToken = jArray.FirstOrDefault(t =>
+                        string.Equals((string?)t["Type"], "BlueprintGeneratedClass", StringComparison.OrdinalIgnoreCase));
+                    if (bpToken is JObject bpObj)
+                    {
+                        var rec = ParseBlueprint(file.Path, bpObj, jArray, provider);
+                        if (rec is not null)
+                        {
+                            bpIndex[rec.BpName] = rec;
+                            bpIndex[fileStem] = rec;
+                            bpIndex[rec.ClassPath] = rec;
+                        }
+                    }
+                }
+
+                if (hasDa)
+                {
+                    var daToken = jArray.FirstOrDefault(t =>
+                    {
+                        var typeName = (string?)t["Type"] ?? "";
+                        return typeName.Equals("BuildingPieceData", StringComparison.OrdinalIgnoreCase)
+                            || typeName.Contains("BuildingPieceData", StringComparison.OrdinalIgnoreCase)
+                            || fileStem.StartsWith("BUILDPIECE_", StringComparison.OrdinalIgnoreCase);
+                    });
+                    if (daToken is JObject daObj)
+                    {
+                        var da = ParseDataAsset(file.Path, daObj, jArray);
+                        if (!string.IsNullOrWhiteSpace(da.BuildableActorPath) || !string.IsNullOrWhiteSpace(da.BuildableBpStem))
+                        {
+                            dataAssets.Add(da);
+                        }
+                    }
+                }
+
+                if (hasItem)
+                {
+                    var itemToken = jArray.FirstOrDefault(t =>
+                    {
+                        var typeName = (string?)t["Type"] ?? "";
+                        return typeName.Equals("ItemData", StringComparison.OrdinalIgnoreCase)
+                            || typeName.Equals("PlanData", StringComparison.OrdinalIgnoreCase);
+                    });
+                    if (itemToken is JObject itemObj)
+                    {
+                        itemAssets.Add(ParseItemAsset(file.Path, itemObj));
                     }
                 }
             }
@@ -624,13 +682,16 @@ internal static class Program
             Directory.CreateDirectory(meshStageDir);
 
             var meshSession = new ExportSession();
-            var objPathByExportPath = new Dictionary<string, (string ObjPath, string SafeStem)>(StringComparer.OrdinalIgnoreCase);
+            var meshByOwnerNorm = new Dictionary<string, (string ObjPath, string SafeStem)>(StringComparer.OrdinalIgnoreCase);
+            var meshByName = new Dictionary<string, (string ObjPath, string SafeStem)>(StringComparer.OrdinalIgnoreCase);
             foreach (var (objPath, entry) in meshRegistry)
             {
                 meshSession.Add(entry.MeshObj);
+                var ownerNorm = entry.MeshObj.Owner?.Name?.Replace('\\', '/').TrimStart('/') ?? "";
+                if (!string.IsNullOrEmpty(ownerNorm)) meshByOwnerNorm[ownerNorm] = (objPath, entry.SafeStem);
                 var norm = entry.MeshObj.GetPathName().Split('.')[0].TrimStart('/');
-                objPathByExportPath[norm] = (objPath, entry.SafeStem);
-                objPathByExportPath[entry.MeshObj.Name] = (objPath, entry.SafeStem);
+                if (!string.IsNullOrEmpty(norm)) meshByOwnerNorm.TryAdd(norm, (objPath, entry.SafeStem));
+                meshByName.TryAdd(entry.MeshObj.Name, (objPath, entry.SafeStem));
             }
 
             int lastReported = 0;
@@ -653,110 +714,144 @@ internal static class Program
                     f.EndsWith(".gltf", StringComparison.OrdinalIgnoreCase));
                 if (string.IsNullOrEmpty(glbPath) || !File.Exists(glbPath)) continue;
 
-                // Match back to registered mesh key
-                string? matchedObjPath = null;
-                string safeStem = Slugify(Path.GetFileNameWithoutExtension(glbPath));
+                // O(1) lookup back to registered mesh key
                 var resNorm = res.ObjectPath.Replace('\\', '/').TrimStart('/');
-                foreach (var (objPath, entry) in meshRegistry)
+                var glbStem = Path.GetFileNameWithoutExtension(glbPath);
+                if (!meshByOwnerNorm.TryGetValue(resNorm, out var hit) &&
+                    !meshByName.TryGetValue(glbStem, out hit))
                 {
-                    var ownerNorm = entry.MeshObj.Owner?.Name?.Replace('\\', '/').TrimStart('/') ?? "";
-                    if (string.Equals(ownerNorm, resNorm, StringComparison.OrdinalIgnoreCase) ||
-                        resNorm.EndsWith("/" + entry.MeshObj.Name, StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(Path.GetFileNameWithoutExtension(glbPath), entry.MeshObj.Name, StringComparison.OrdinalIgnoreCase))
-                    {
-                        matchedObjPath = objPath;
-                        safeStem = entry.SafeStem;
-                        break;
-                    }
+                    var tail = resNorm.Contains('/') ? resNorm[(resNorm.LastIndexOf('/') + 1)..] : resNorm;
+                    if (!meshByName.TryGetValue(tail, out hit)) continue;
                 }
-                if (matchedObjPath is null) continue;
 
                 var ext = Path.GetExtension(glbPath).ToLowerInvariant();
-                var candidateName = $"{safeStem}{ext}";
+                var candidateName = $"{hit.SafeStem}{ext}";
                 int suffix = 2;
                 while (!usedFileNames.Add(candidateName))
-                    candidateName = $"{safeStem}-{suffix++}{ext}";
+                    candidateName = $"{hit.SafeStem}-{suffix++}{ext}";
 
                 var destAbs = Path.Combine(finalModelsDir, candidateName);
-                File.Copy(glbPath, destAbs, overwrite: true);
-                exportedMeshRelByObjPath[matchedObjPath] = $"models/{candidateName}";
+                File.Move(glbPath, destAbs, overwrite: true);
+                exportedMeshRelByObjPath[hit.ObjPath] = $"models/{candidateName}";
             }
 
             try { Directory.Delete(meshStageDir, true); } catch { }
         }
 
-        // 5b. Export Blueprint meshes with StaticMeshComponent.OverrideMaterials[] cleanly
+        // 5b. Group Blueprint meshes with identical StaticMeshComponent.OverrideMaterials[] so they share
+        //     decoded textures in a single batched ExportSession and run distinct groups concurrently!
         if (overriddenMeshRegistry.Count > 0)
         {
-            EmitProgress("export", $"Exporting {overriddenMeshRegistry.Count} Blueprint material-overridden meshes...", 0, overriddenMeshRegistry.Count);
-            int ovrIdx = 0;
-            foreach (var (objPath, entry) in overriddenMeshRegistry)
-            {
-                ovrIdx++;
-                var resolvedOverrides = new List<UMaterialInterface?>(entry.OverridePaths.Length);
-                foreach (var mp in entry.OverridePaths)
+            var ovrGroups = overriddenMeshRegistry
+                .GroupBy(kv => string.Join("|", kv.Value.OverridePaths.Select(p => string.IsNullOrWhiteSpace(p) ? "" : StripObjectIndex(p))), StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            EmitProgress("export", $"Batch exporting {overriddenMeshRegistry.Count} overridden meshes across {ovrGroups.Count} material group(s)...", 0, overriddenMeshRegistry.Count);
+
+            var matCache = new ConcurrentDictionary<string, UMaterialInterface?>(StringComparer.OrdinalIgnoreCase);
+            var ovrLock = new object();
+            int ovrCompleted = 0;
+
+            Parallel.ForEach(
+                ovrGroups,
+                new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 1, 3) },
+                (grp, _, grpIndex) =>
                 {
-                    UMaterialInterface? mat = null;
-                    if (!string.IsNullOrWhiteSpace(mp))
+                    var samplePaths = grp.First().Value.OverridePaths;
+                    var resolvedOverrides = new List<UMaterialInterface?>(samplePaths.Length);
+                    foreach (var mp in samplePaths)
                     {
-                        foreach (var cand in new[] { StripObjectIndex(mp), UeAssetPathToPackagePath(mp) }.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct())
+                        UMaterialInterface? mat = null;
+                        if (!string.IsNullOrWhiteSpace(mp))
                         {
-                            try
+                            mat = matCache.GetOrAdd(mp, pathKey =>
                             {
-                                var pkg = provider.LoadPackage(cand);
-                                mat = pkg.GetExports().OfType<UMaterialInterface>().FirstOrDefault();
-                                if (mat != null) break;
+                                foreach (var cand in new[] { StripObjectIndex(pathKey), UeAssetPathToPackagePath(pathKey) }.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct())
+                                {
+                                    try
+                                    {
+                                        var pkg = provider.LoadPackage(cand);
+                                        var found = pkg.GetExports().OfType<UMaterialInterface>().FirstOrDefault();
+                                        if (found != null) return found;
+                                    }
+                                    catch { }
+                                }
+                                return null;
+                            });
+                        }
+                        resolvedOverrides.Add(mat);
+                    }
+
+                    var ovrOptions = new ExportOptions(
+                        meshFormat: EMeshFormat.Gltf2,
+                        meshQuality: EMeshQuality.Highest,
+                        texturePlatform: ETexturePlatform.DesktopMobile,
+                        textureFormat: ETextureFormat.Jpeg,
+                        textureQuality: 82,
+                        materialDepth: EMaterialDepth.AllLayers,
+                        exportMaterials: true,
+                        exportMorphTargets: false,
+                        maxLodTriangles: 15000,
+                        maxTextureSize: 1024,
+                        materialSlotOverrides: resolvedOverrides
+                    );
+
+                    var ovrStage = Path.Combine(outDir, $"_stage_ovr_{grpIndex}");
+                    Directory.CreateDirectory(ovrStage);
+                    try
+                    {
+                        var ovrSession = new ExportSession();
+                        var grpByOwner = new Dictionary<string, (string ObjPath, string SafeStem)>(StringComparer.OrdinalIgnoreCase);
+                        var grpByName = new Dictionary<string, (string ObjPath, string SafeStem)>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var (objPath, entry) in grp)
+                        {
+                            ovrSession.Add(entry.MeshObj);
+                            var ownerNorm = entry.MeshObj.Owner?.Name?.Replace('\\', '/').TrimStart('/') ?? "";
+                            if (!string.IsNullOrEmpty(ownerNorm)) grpByOwner[ownerNorm] = (objPath, entry.SafeStem);
+                            grpByName.TryAdd(entry.MeshObj.Name, (objPath, entry.SafeStem));
+                        }
+
+                        var ovrResults = ovrSession.RunAsync(ovrStage, ovrOptions).GetAwaiter().GetResult();
+                        foreach (var res in ovrResults)
+                        {
+                            if (!res.Success || res.DiskFilePaths is null) continue;
+                            var glbPath = res.DiskFilePaths.FirstOrDefault(f =>
+                                f.EndsWith(".glb", StringComparison.OrdinalIgnoreCase) ||
+                                f.EndsWith(".gltf", StringComparison.OrdinalIgnoreCase));
+                            if (string.IsNullOrEmpty(glbPath) || !File.Exists(glbPath)) continue;
+
+                            var resNorm = res.ObjectPath.Replace('\\', '/').TrimStart('/');
+                            var glbStem = Path.GetFileNameWithoutExtension(glbPath);
+                            if (!grpByOwner.TryGetValue(resNorm, out var hit) &&
+                                !grpByName.TryGetValue(glbStem, out hit))
+                            {
+                                var tail = resNorm.Contains('/') ? resNorm[(resNorm.LastIndexOf('/') + 1)..] : resNorm;
+                                if (!grpByName.TryGetValue(tail, out hit)) continue;
                             }
-                            catch { }
+
+                            var ext = Path.GetExtension(glbPath).ToLowerInvariant();
+                            string candidateName;
+                            lock (ovrLock)
+                            {
+                                candidateName = $"{hit.SafeStem}{ext}";
+                                int suffix = 2;
+                                while (!usedFileNames.Add(candidateName))
+                                    candidateName = $"{hit.SafeStem}-{suffix++}{ext}";
+                                exportedMeshRelByObjPath[hit.ObjPath] = $"models/{candidateName}";
+                            }
+                            File.Move(glbPath, Path.Combine(finalModelsDir, candidateName), overwrite: true);
                         }
                     }
-                    resolvedOverrides.Add(mat);
-                }
-
-                var ovrOptions = new ExportOptions(
-                    meshFormat: EMeshFormat.Gltf2,
-                    meshQuality: EMeshQuality.Highest,
-                    texturePlatform: ETexturePlatform.DesktopMobile,
-                    textureFormat: ETextureFormat.Jpeg,
-                    textureQuality: 82,
-                    materialDepth: EMaterialDepth.AllLayers,
-                    exportMaterials: true,
-                    exportMorphTargets: false,
-                    maxLodTriangles: 15000,
-                    maxTextureSize: 1024,
-                    materialSlotOverrides: resolvedOverrides
-                );
-                var ovrStage = Path.Combine(outDir, $"_stage_ovr_{ovrIdx}");
-                Directory.CreateDirectory(ovrStage);
-                try
-                {
-                    var ovrSession = new ExportSession();
-                    ovrSession.Add(entry.MeshObj);
-                    var ovrResults = ovrSession.RunAsync(ovrStage, ovrOptions).GetAwaiter().GetResult();
-                    var glbPath = ovrResults
-                        .Where(r => r.Success && r.DiskFilePaths != null)
-                        .SelectMany(r => r.DiskFilePaths!)
-                        .FirstOrDefault(f => f.EndsWith(".glb", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".gltf", StringComparison.OrdinalIgnoreCase));
-                    if (!string.IsNullOrEmpty(glbPath) && File.Exists(glbPath))
+                    catch { }
+                    finally
                     {
-                        var ext = Path.GetExtension(glbPath).ToLowerInvariant();
-                        var candidateName = $"{entry.SafeStem}{ext}";
-                        int suffix = 2;
-                        while (!usedFileNames.Add(candidateName))
-                            candidateName = $"{entry.SafeStem}-{suffix++}{ext}";
-                        File.Copy(glbPath, Path.Combine(finalModelsDir, candidateName), overwrite: true);
-                        exportedMeshRelByObjPath[objPath] = $"models/{candidateName}";
+                        try { Directory.Delete(ovrStage, true); } catch { }
+                        var done = Interlocked.Add(ref ovrCompleted, grp.Count());
+                        EmitProgress("export", $"Exported {done}/{overriddenMeshRegistry.Count} material-overridden meshes...", done, overriddenMeshRegistry.Count);
                     }
-                }
-                catch { }
-                finally
-                {
-                    try { Directory.Delete(ovrStage, true); } catch { }
-                }
-            }
+                });
         }
 
-        // 6. Parallel batched export of ALL unique icons
+        // 6. Parallel batched export of ALL unique icons (O(1) lookup + zero-copy File.Move)
         var exportedIconRelByObjPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (iconRegistry.Count > 0)
         {
@@ -772,8 +867,15 @@ internal static class Program
                 exportMaterials: false
             );
             var iconSession = new ExportSession();
-            foreach (var (_, entry) in iconRegistry)
+            var iconByOwner = new Dictionary<string, (string ObjPath, string SafeStem)>(StringComparer.OrdinalIgnoreCase);
+            var iconByName = new Dictionary<string, (string ObjPath, string SafeStem)>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (objPath, entry) in iconRegistry)
+            {
                 iconSession.Add(entry.TexObj);
+                var ownerNorm = entry.TexObj.Owner?.Name?.Replace('\\', '/').TrimStart('/') ?? "";
+                if (!string.IsNullOrEmpty(ownerNorm)) iconByOwner[ownerNorm] = (objPath, entry.SafeStem);
+                iconByName.TryAdd(entry.TexObj.Name, (objPath, entry.SafeStem));
+            }
 
             var iconResults = iconSession.RunAsync(iconStageDir, iconOptions).GetAwaiter().GetResult();
             var usedIconNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -783,30 +885,22 @@ internal static class Program
                 var pngPath = res.DiskFilePaths.FirstOrDefault(f => f.EndsWith(".png", StringComparison.OrdinalIgnoreCase));
                 if (string.IsNullOrEmpty(pngPath) || !File.Exists(pngPath)) continue;
 
-                string? matchedObjPath = null;
-                string safeStem = Slugify(Path.GetFileNameWithoutExtension(pngPath));
                 var resNorm = res.ObjectPath.Replace('\\', '/').TrimStart('/');
-                foreach (var (objPath, entry) in iconRegistry)
+                var pngStem = Path.GetFileNameWithoutExtension(pngPath);
+                if (!iconByOwner.TryGetValue(resNorm, out var hit) &&
+                    !iconByName.TryGetValue(pngStem, out hit))
                 {
-                    var ownerNorm = entry.TexObj.Owner?.Name?.Replace('\\', '/').TrimStart('/') ?? "";
-                    if (string.Equals(ownerNorm, resNorm, StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(Path.GetFileNameWithoutExtension(pngPath), entry.TexObj.Name, StringComparison.OrdinalIgnoreCase))
-                    {
-                        matchedObjPath = objPath;
-                        safeStem = entry.SafeStem;
-                        break;
-                    }
+                    continue;
                 }
-                if (matchedObjPath is null) continue;
 
-                var candidateName = $"{safeStem}.png";
+                var candidateName = $"{hit.SafeStem}.png";
                 int suffix = 2;
                 while (!usedIconNames.Add(candidateName))
-                    candidateName = $"{safeStem}-{suffix++}.png";
+                    candidateName = $"{hit.SafeStem}-{suffix++}.png";
 
                 var destAbs = Path.Combine(finalIconsDir, candidateName);
-                File.Copy(pngPath, destAbs, overwrite: true);
-                exportedIconRelByObjPath[matchedObjPath] = $"icons/{candidateName}";
+                File.Move(pngPath, destAbs, overwrite: true);
+                exportedIconRelByObjPath[hit.ObjPath] = $"icons/{candidateName}";
             }
 
             try { Directory.Delete(iconStageDir, true); } catch { }
@@ -840,8 +934,66 @@ internal static class Program
 
         var manifestOut = Path.Combine(outDir, "rsdw-kit.json");
         File.WriteAllText(manifestOut, JsonConvert.SerializeObject(kitManifest, Formatting.Indented));
-        EmitProgress("done", $"Extracted {pieces.Count} pieces from {kitName}.", 100, 100);
+        EmitProgress("done", $"Extracted {pieces.Count} pieces from {kitName} in {runTimer.Elapsed.TotalSeconds:F1}s.", 100, 100);
         return 0;
+    }
+
+    private static readonly Dictionary<string, JArray?> _superJArrayCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private static bool ShouldSkipPackageInMetadataScan(string packagePath)
+    {
+        var norm = packagePath.Replace('\\', '/');
+        var fileStem = Path.GetFileNameWithoutExtension(norm);
+        if (string.IsNullOrEmpty(fileStem)) return true;
+
+        // Never skip explicit building/blueprint/mesh/item prefixes
+        if (fileStem.StartsWith("BUILDPIECE_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("BP_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("DA_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("SM_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("SK_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("ITEM_", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        // Skip obvious texture, material, audio, VFX, UI widget, and animation packages during metadata scan
+        if (fileStem.StartsWith("T_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("TX_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("Tex_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("M_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("MI_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("MF_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("MAT_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("MPC_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("SFX_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("SW_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("SC_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("SND_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("NS_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("NE_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("FX_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("WBP_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("AM_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("ABP_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("AS_", StringComparison.OrdinalIgnoreCase) ||
+            fileStem.StartsWith("PM_", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (norm.Contains("/Textures/", StringComparison.OrdinalIgnoreCase) ||
+            norm.Contains("/Materials/", StringComparison.OrdinalIgnoreCase) ||
+            norm.Contains("/Audio/", StringComparison.OrdinalIgnoreCase) ||
+            norm.Contains("/Sounds/", StringComparison.OrdinalIgnoreCase) ||
+            norm.Contains("/VFX/", StringComparison.OrdinalIgnoreCase) ||
+            norm.Contains("/Particles/", StringComparison.OrdinalIgnoreCase) ||
+            norm.Contains("/Animations/", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
     }
 
     private static BpRecord? TryParseBlueprintFromProvider(string ueObjectPath, DefaultFileProvider provider)
@@ -995,13 +1147,17 @@ internal static class Program
     private static JArray? TryLoadPackageJArray(string packagePath, DefaultFileProvider provider)
     {
         if (string.IsNullOrWhiteSpace(packagePath)) return null;
+        if (_superJArrayCache.TryGetValue(packagePath, out var cached)) return cached;
         try
         {
             var pkg = provider.LoadPackage(packagePath);
-            return JArray.Parse(JsonConvert.SerializeObject(pkg.GetExports()));
+            var parsed = JArray.Parse(JsonConvert.SerializeObject(pkg.GetExports()));
+            _superJArrayCache[packagePath] = parsed;
+            return parsed;
         }
         catch
         {
+            _superJArrayCache[packagePath] = null;
             return null;
         }
     }
@@ -4253,6 +4409,7 @@ internal static class Program
     private sealed class CliOptions
     {
         public string? Input { get; private set; }
+        public string? InputStem { get; private set; }
         public string? Output { get; private set; }
         public string? Usmap { get; private set; }
         public string? GamePaks { get; private set; }
@@ -4296,6 +4453,9 @@ internal static class Program
                         break;
                     case "--input":
                         opts.Input = NextArg(args, ref i, "--input");
+                        break;
+                    case "--input-stem":
+                        opts.InputStem = NextArg(args, ref i, "--input-stem");
                         break;
                     case "--out":
                         opts.Output = NextArg(args, ref i, "--out");

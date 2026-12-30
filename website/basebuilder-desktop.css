@@ -11312,6 +11312,186 @@ html.is-desktop .rsdw-coop-hud__form .rsdw-btn:not([hidden]) {
   min-height: 28px !important;
 }
 
+/* ==========================================================================
+   Navigation, Menus & General Polish (Clean Hierarchy, Uniform Menus & Tabs)
+   ========================================================================== */
+
+/* Crisp hierarchical breadcrumb in slim titlebar */
+html.is-desktop .desktop-header-breadcrumb {
+  font-size: 0.78rem !important;
+  font-weight: 500 !important;
+  letter-spacing: 0.01em;
+  opacity: 0.86;
+  padding-left: 10px;
+  border-left: 1px solid rgba(255, 255, 255, 0.1);
+  margin-left: 6px;
+}
+html.is-desktop[data-theme="light"] .desktop-header-breadcrumb {
+  border-left-color: rgba(15, 23, 42, 0.14);
+}
+
+/* Clean left navigation rail: crisp active indicator bar & tighter spacing */
+html.is-desktop .desktop-rail__btn {
+  position: relative;
+  height: 34px;
+  border-radius: 7px;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+html.is-desktop .desktop-rail__btn.is-active::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 3px;
+  background: #d2b274;
+}
+html.is-desktop[data-theme="light"] .desktop-rail__btn.is-active::before {
+  background: #8a5607;
+}
+html.is-desktop .desktop-rail__section {
+  font-size: 0.64rem;
+  letter-spacing: 0.08em;
+  opacity: 0.58;
+  padding: 6px 10px 3px;
+}
+
+/* Sleek single-row Studio Sub-Nav Tabs (clean underline indicator, zero visual bloat) */
+html.is-desktop .rsdw-studio-subnav {
+  display: flex !important;
+  align-items: center;
+  gap: 4px !important;
+  padding: 6px 18px 0 !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+  background: transparent !important;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+html.is-desktop .rsdw-studio-subnav::-webkit-scrollbar {
+  display: none;
+}
+html.is-desktop .rsdw-studio-subnav button:not([hidden]) {
+  position: relative;
+  height: 32px !important;
+  min-height: 32px !important;
+  padding: 0 12px !important;
+  border: none !important;
+  border-radius: 6px 6px 0 0 !important;
+  background: transparent !important;
+  color: #939eb0 !important;
+  font-size: 0.78rem !important;
+  font-weight: 500 !important;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+html.is-desktop .rsdw-studio-subnav button:not([hidden]):hover {
+  background: rgba(255, 255, 255, 0.045) !important;
+  color: #e6ecf5 !important;
+}
+html.is-desktop .rsdw-studio-subnav button:not([hidden]).is-active {
+  background: rgba(210, 178, 116, 0.08) !important;
+  color: #f3dfb3 !important;
+  font-weight: 600 !important;
+}
+html.is-desktop .rsdw-studio-subnav button:not([hidden]).is-active::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: #d2b274;
+}
+html.is-desktop[data-theme="light"] .rsdw-studio-subnav {
+  border-bottom-color: rgba(15, 23, 42, 0.1) !important;
+}
+html.is-desktop[data-theme="light"] .rsdw-studio-subnav button:not([hidden]) {
+  color: #526074 !important;
+}
+html.is-desktop[data-theme="light"] .rsdw-studio-subnav button:not([hidden]):hover {
+  background: rgba(15, 23, 42, 0.045) !important;
+  color: #151e2c !important;
+}
+html.is-desktop[data-theme="light"] .rsdw-studio-subnav button:not([hidden]).is-active {
+  background: rgba(164, 112, 24, 0.09) !important;
+  color: #7c4d08 !important;
+}
+html.is-desktop[data-theme="light"] .rsdw-studio-subnav button:not([hidden]).is-active::after {
+  background: #9e650c;
+}
+
+/* Uniform crisp dropdown menus (Project, More, Theme, Profile) */
+html.is-desktop .project-menu-actions button,
+html.is-desktop .desktop-theme-popover__link,
+html.is-desktop .desktop-profile-popover__item {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 9px;
+  border-radius: 5px;
+  font-size: 0.78rem;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+}
+html.is-desktop .desktop-menu-section {
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  opacity: 0.56;
+  padding: 6px 8px 3px;
+}
+html.is-desktop .desktop-menu-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: rgba(255, 255, 255, 0.08);
+}
+html.is-desktop[data-theme="light"] .desktop-menu-divider {
+  background: rgba(15, 23, 42, 0.1);
+}
+
+/* Command Palette shortcut hint chips */
+html.is-desktop .rsdw-cmd-item__right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+html.is-desktop .rsdw-cmd-item__kbd {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.68rem;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: #aeb8c9;
+}
+html.is-desktop[data-theme="light"] .rsdw-cmd-item__kbd {
+  border-color: rgba(15, 23, 42, 0.15);
+  background: rgba(15, 23, 42, 0.04);
+  color: #475569;
+}
+
+/* Tighter modal header breathing room */
+html.is-desktop .rsdw-modal__header {
+  padding: 14px 18px 12px !important;
+}
+html.is-desktop .rsdw-modal__eyebrow {
+  font-size: 0.66rem;
+  margin-bottom: 2px;
+}
+html.is-desktop .rsdw-modal__title {
+  font-size: 1.08rem;
+}
+html.is-desktop .rsdw-modal__subtitle {
+  font-size: 0.77rem;
+  margin-top: 2px;
+}
+
 /* Global safeguard: [hidden] ALWAYS wins over any display:flex/inline-flex/grid utility */
 html.is-desktop [hidden],
 [hidden] {

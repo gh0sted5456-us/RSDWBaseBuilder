@@ -4335,3 +4335,125 @@ test("Workspace Profiles isolate test kits/projects from Main, overlay Main read
     fs.rmSync(appData, { recursive: true, force: true });
   }
 });
+
+test("Fast-skip unchanged kit imports via source_stamp and zero-copy moveFromStage", async () => {
+  const { importModSource, computeSourceStamp } = require("../src/importers.js");
+  const { applyKitImport } = require("../src/mod-diff.js");
+  const appData = makeTempDir("rsdw-fastskip-appdata-");
+  const srcRoot = makeTempDir("rsdw-fastskip-src-");
+  const stageRoot = makeTempDir("rsdw-fastskip-stage-");
+  try {
+    // 1. Build a minimal mod kit folder with manifest, targets, snaps, and a model file
+    const kitSrc = path.join(srcRoot, "fast_kit");
+    fs.mkdirSync(path.join(kitSrc, "models"), { recursive: true });
+    fs.writeFileSync(
+      path.join(kitSrc, "manifest.json"),
+      JSON.stringify({ kit_id: "fast_kit", kit_name: "Fast Kit", version: "1.0.0", author: "Tester" })
+    );
+    fs.writeFileSync(
+      path.join(kitSrc, "targets.json"),
+      JSON.stringify([
+        {
+          target_id: "mod:fast_kit:pillar",
+          display_name: "Fast Pillar",
+          asset_kind: "building_piece",
+          mod_kit_id: "fast_kit",
+          mod_kit_name: "Fast Kit",
+          mesh_file: "models/pillar.glb",
+          export: {
+            piece_data_name: "BuildingPieceData /Game/Mods/FastKit/DA_Pillar.DA_Pillar",
+          },
+        },
+      ])
+    );
+    fs.writeFileSync(path.join(kitSrc, "snaps.json"), "{}");
+    fs.writeFileSync(path.join(kitSrc, "models", "pillar.glb"), Buffer.from("glTF-fast-pillar-v1"));
+
+    // 2. First import runs full pipeline and persists source_stamp + elapsedMs
+    const first = await importModSource({
+      inputPath: kitSrc,
+      appDataRoot: appData,
+      kitId: "fast_kit",
+      kitName: "Fast Kit",
+      skipIfUnchanged: true,
+    });
+    assert.equal(first.applied, true);
+    assert.equal(Boolean(first.skippedUnchanged), false);
+    assert.ok(typeof first.elapsedMs === "number" && first.elapsedMs >= 0);
+    const installedManifest = JSON.parse(
+      fs.readFileSync(path.join(appData, "mods", "fast_kit", "manifest.json"), "utf8")
+    );
+    assert.ok(installedManifest.source_stamp, "source_stamp should be persisted in installed manifest");
+    assert.equal(installedManifest.source_stamp, computeSourceStamp(kitSrc));
+
+    // 3. Second import with skipIfUnchanged=true hits fast-skip immediately
+    const second = await importModSource({
+      inputPath: kitSrc,
+      appDataRoot: appData,
+      kitId: "fast_kit",
+      kitName: "Fast Kit",
+      skipIfUnchanged: true,
+    });
+    assert.equal(second.applied, false);
+    assert.equal(second.skippedUnchanged, true);
+    assert.equal(second.diff.summary.unchanged, 1);
+    assert.equal(second.diff.summary.added, 0);
+
+    // 4. Modifying a source file invalidates source_stamp and triggers a real re-import
+    fs.writeFileSync(path.join(kitSrc, "models", "pillar.glb"), Buffer.from("glTF-fast-pillar-v2-updated"));
+    const third = await importModSource({
+      inputPath: kitSrc,
+      appDataRoot: appData,
+      kitId: "fast_kit",
+      kitName: "Fast Kit",
+      skipIfUnchanged: true,
+    });
+    assert.equal(third.applied, true);
+    assert.equal(Boolean(third.skippedUnchanged), false);
+
+    // 5. Deleting a cached asset invalidates fast-skip even if source_stamp matches
+    const cachedMesh = path.join(appData, "mods", "fast_kit", "models", "pillar.glb");
+    fs.rmSync(cachedMesh, { force: true });
+    const fourth = await importModSource({
+      inputPath: kitSrc,
+      appDataRoot: appData,
+      kitId: "fast_kit",
+      kitName: "Fast Kit",
+      skipIfUnchanged: true,
+    });
+    assert.equal(fourth.applied, true);
+    assert.equal(Boolean(fourth.skippedUnchanged), false);
+    assert.ok(fs.existsSync(cachedMesh), "Missing cached mesh should be restored on re-import");
+
+    // 6. Verify moveFromStage moves files cleanly without leaving copies in ephemeral stage
+    const ephemeralStage = path.join(stageRoot, "ephemeral");
+    fs.mkdirSync(path.join(ephemeralStage, "models"), { recursive: true });
+    const stageGlb = path.join(ephemeralStage, "models", "beam.glb");
+    fs.writeFileSync(stageGlb, Buffer.from("glTF-beam"));
+    applyKitImport(
+      {
+        stageRoot: ephemeralStage,
+        moveFromStage: true,
+        kitId: "move_kit",
+        kitName: "Move Kit",
+        version: "1.0.0",
+        pieces: [
+          {
+            piece_id: "beam",
+            display_name: "Beam",
+            asset_kind: "building_piece",
+            mesh_rel: "models/beam.glb",
+            asset_files: ["models/beam.glb"],
+          },
+        ],
+      },
+      { appDataRoot: appData }
+    );
+    assert.ok(fs.existsSync(path.join(appData, "mods", "move_kit", "models", "beam.glb")));
+    assert.equal(fs.existsSync(stageGlb), false, "moveFromStage should move file instead of copying");
+  } finally {
+    fs.rmSync(appData, { recursive: true, force: true });
+    fs.rmSync(srcRoot, { recursive: true, force: true });
+    fs.rmSync(stageRoot, { recursive: true, force: true });
+  }
+});

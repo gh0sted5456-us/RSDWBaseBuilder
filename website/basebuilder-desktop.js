@@ -288,6 +288,7 @@ export async function initDesktopUi(bridge) {
   let scannerAuthorFilter = "";
   let scannerStatusFilter = "all"; // all | unimported | imported
   let scannerSort = "name"; // name | author | size | status
+  let scannerSkipUnchanged = true;
   let scannerSetupExpanded = false;
   const scannerSelectedKeys = new Set();
   let scannerLastCheckedIdx = -1;
@@ -469,31 +470,31 @@ export async function initDesktopUi(bridge) {
   desktopNav.innerHTML = `
     <nav class="desktop-rail__group">
       <div class="desktop-rail__section">Workspace</div>
-      <button id="desktop-nav-home" type="button" class="desktop-rail__btn is-active" data-nav="home" title="Projects, Presets &amp; Community Builds">
+      <button id="desktop-nav-home" type="button" class="desktop-rail__btn is-active" data-nav="home" title="Projects, Presets &amp; Community Builds (Alt+1)">
         <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1.5 1.5 0 0 1-1.5 1.5H15v-6h-6v6H4.5A1.5 1.5 0 0 1 3 20z"/></svg>
         <span class="desktop-rail__label">Projects</span>
       </button>
-      <button id="desktop-nav-builder" type="button" class="desktop-rail__btn" data-nav="builder" title="3D Kit Builder (plus Prop Builder inside More / Tools)">
+      <button id="desktop-nav-builder" type="button" class="desktop-rail__btn" data-nav="builder" title="3D Kit Builder (Alt+2)">
         <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 3.5 7v10L12 21.5l8.5-4.5V7L12 2.5z"/><path d="M12 12 3.5 7M12 12l8.5-5M12 12v9.5"/></svg>
         <span class="desktop-rail__label">Builder</span>
       </button>
-      <button id="desktop-nav-world" type="button" class="desktop-rail__btn" data-nav="world" title="3D World View &amp; World Save (.sav) Editor">
+      <button id="desktop-nav-world" type="button" class="desktop-rail__btn" data-nav="world" title="3D World View &amp; World Save Editor (Alt+3)">
         <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></svg>
         <span class="desktop-rail__label">World</span>
       </button>
       <div class="desktop-rail__divider"></div>
       <div class="desktop-rail__section">Connect</div>
-      <button id="desktop-mod-kits-btn" type="button" class="desktop-rail__btn" data-nav="kits" title="Mods Studio — Installed Kits, Game &amp; Paks, Nexus Mods, Import">
+      <button id="desktop-mod-kits-btn" type="button" class="desktop-rail__btn" data-nav="kits" title="Mods Studio — Installed Kits, Game &amp; Paks, Import (Alt+4)">
         <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1.8"/><rect x="13" y="3" width="8" height="8" rx="1.8"/><rect x="3" y="13" width="8" height="8" rx="1.8"/><path d="M17 13v8M13 17h8"/></svg>
         <span class="desktop-rail__label">Mods</span>
         <span id="desktop-mod-kits-count" class="desktop-badge">0</span>
       </button>
-      <button id="desktop-nav-coop" type="button" class="desktop-rail__btn" data-nav="coop" title="LAN &amp; Public-IP Co-Op — Build projects together in real time">
+      <button id="desktop-nav-coop" type="button" class="desktop-rail__btn" data-nav="coop" title="LAN &amp; Public-IP Co-Op Project Rooms (Alt+5)">
         <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 19.5a6.5 6.5 0 0 1 13 0"/><circle cx="17" cy="9.5" r="2.5"/><path d="M16.5 14.5a5 5 0 0 1 5 5"/></svg>
         <span class="desktop-rail__label">Co-Op</span>
         <span id="desktop-coop-dot" class="desktop-status-dot"></span>
       </button>
-      <button id="desktop-nav-live" type="button" class="desktop-rail__btn" data-nav="live" title="Live Game Bridge — Push, Capture, Purge &amp; Companion Mod">
+      <button id="desktop-nav-live" type="button" class="desktop-rail__btn" data-nav="live" title="Live Game Bridge — Push, Capture, Purge &amp; Companion (Alt+6)">
         <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 10-12h-7l0-8z"/></svg>
         <span class="desktop-rail__label">Live Game</span>
         <span id="desktop-live-dot" class="desktop-status-dot desktop-status-dot--live"></span>
@@ -501,7 +502,7 @@ export async function initDesktopUi(bridge) {
     </nav>
     <div class="desktop-rail__spacer"></div>
     <nav class="desktop-rail__group desktop-rail__group--bottom">
-      <button id="desktop-offline-btn" type="button" class="desktop-rail__btn" data-nav="offline" title="Settings, Profile, Themes, Performance, Updates &amp; About">
+      <button id="desktop-offline-btn" type="button" class="desktop-rail__btn" data-nav="offline" title="Settings, Profiles, Themes, Updates &amp; About (Ctrl+,)">
         <svg class="desktop-rail__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span id="desktop-offline-label" class="desktop-rail__label">Settings</span>
         <span id="desktop-offline-dot" class="desktop-status-dot"></span>
@@ -1405,24 +1406,43 @@ export async function initDesktopUi(bridge) {
         btn.classList.toggle("is-active", btn.dataset.nav === railKey);
       }
     }
+    const settingsSubLabels = {
+      setup: "General",
+      integrations: "General",
+      profiles: "Sandboxes",
+      appearance: "Themes",
+      performance: "Performance",
+      updates: "Updates",
+    };
+    const liveSubLabels = {
+      push: "Push & Capture",
+      purge: "Purge Area",
+      saves: "World Saves",
+      bridge: "Companion",
+    };
+    const exportSubLabels = {
+      game: "Game JSON",
+      "3d": "3D Model",
+      runeschema: "RuneSchema Mod",
+    };
     const crumbLabels = {
-      home: "Projects & Kits",
+      home: "Projects",
       builder: "Kit Builder",
-      "prop-builder": "Prop Builder",
+      "prop-builder": "Builder › Prop Builder",
       world: "World View",
-      "world-edit": "World Edit (.sav)",
-      kits: "Mod Kits",
-      nexusBuildings: "Nexus Building Mods",
-      submitBuild: "Submit to RSDWBuilds",
-      profile: "Builder Profile",
-      game: "Game & Paks",
-      import: "Import Mod Source",
-      importHub: "Guided Import",
-      live: "Live Game Bridge",
-      coop: "Co-Op Collaborative Building",
-      export: "Export Build & 3D Asset",
-      offline: "Settings & Setup",
-      about: "About",
+      "world-edit": "World › Save Editor",
+      kits: "Mods › Installed Kits",
+      nexusBuildings: "Mods › Nexus Mods",
+      submitBuild: "Export › Submit Build",
+      profile: "Settings › Profile",
+      game: "Mods › Game & Paks",
+      import: "Mods › Manual Import",
+      importHub: "Import",
+      live: `Live Game › ${liveSubLabels[liveSubTab] || "Bridge"}`,
+      coop: "Co-Op Rooms",
+      export: `Export › ${exportSubLabels[exportSubTab] || "Build"}`,
+      offline: `Settings › ${settingsSubLabels[settingsSubTab] || "General"}`,
+      about: "Settings › About",
     };
     if (navBreadcrumb) {
       navBreadcrumb.textContent = crumbLabels[activeKey] || "Kit Builder";
@@ -1937,6 +1957,23 @@ export async function initDesktopUi(bridge) {
       else openCommandPalette();
       return;
     }
+    if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+      e.preventDefault();
+      if (!managerBackdrop.hidden && activeTab === "offline") closeManager();
+      else openManager("offline");
+      return;
+    }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      const targetTag = (e.target?.tagName || "").toLowerCase();
+      if (targetTag !== "input" && targetTag !== "textarea" && targetTag !== "select") {
+        if (e.key === "1") { e.preventDefault(); closeManager(); propBuilder?.close(); homeHub.openHome(); return; }
+        if (e.key === "2") { e.preventDefault(); activateWorkspaceView("builder"); return; }
+        if (e.key === "3") { e.preventDefault(); activateWorkspaceView("world"); return; }
+        if (e.key === "4") { e.preventDefault(); openManager("kits"); return; }
+        if (e.key === "5") { e.preventDefault(); openManager("coop"); return; }
+        if (e.key === "6") { e.preventDefault(); openManager("live"); return; }
+      }
+    }
     if (e.key === "Escape") {
       if (confirmDialogEl && !confirmDialogEl.hidden) {
         confirmDialogEl.querySelector("#rsdw-confirm-cancel")?.click();
@@ -1966,26 +2003,26 @@ export async function initDesktopUi(bridge) {
 
   function getCommandPaletteItems() {
     return [
-      { title: "Projects & Community Hub", group: "Workspace", keys: "home projects presets builds prefabs", run: () => { closeManager(); propBuilder?.close(); homeHub?.openHome(); } },
-      { title: "3D Kit Builder", group: "Workspace", keys: "builder 3d editor free build", run: () => activateWorkspaceView("builder") },
+      { title: "Projects & Community Hub", group: "Workspace", shortcut: "Alt+1", keys: "home projects presets builds prefabs", run: () => { closeManager(); propBuilder?.close(); homeHub?.openHome(); } },
+      { title: "3D Kit Builder", group: "Workspace", shortcut: "Alt+2", keys: "builder 3d editor free build", run: () => activateWorkspaceView("builder") },
       { title: "Prop Builder (3D Mesh Sculpting)", group: "Workspace", keys: "prop builder mesh custom", run: () => { closeManager(); homeHub?.closeHome(); propBuilder?.open(); } },
-      { title: "3D World View", group: "Workspace", keys: "world map terrain zone", run: () => activateWorkspaceView("world") },
+      { title: "3D World View", group: "Workspace", shortcut: "Alt+3", keys: "world map terrain zone", run: () => activateWorkspaceView("world") },
       { title: "World Edit Mode (.sav)", group: "Workspace", keys: "world edit sav remove buildings", run: () => activateWorkspaceView("world-edit") },
-      { title: "Co-Op Collaborative Building (LAN / Public IP)", group: "Connect", keys: "coop multiplayer lan server host join", run: () => openManager("coop") },
-      { title: "Live Game: Push & Capture Build", group: "Live Game", keys: "live push spawn capture sync bridge", run: () => { liveSubTab = "push"; openManager("live"); } },
+      { title: "Mods Studio: Installed Mod Kits", group: "Mods", shortcut: "Alt+4", keys: "mods kits enable disable", run: () => openManager("kits") },
+      { title: "Mods Studio: Scan Game & Paks", group: "Mods", keys: "scan game paks runeschema ue4ss fast import", run: () => openManager("game") },
+      { title: "Mods Studio: Browse Nexus Building Mods", group: "Mods", keys: "nexus mods buildings browse", run: () => openManager("nexusBuildings") },
+      { title: "Co-Op Collaborative Building (LAN / Public IP)", group: "Connect", shortcut: "Alt+5", keys: "coop multiplayer lan server host join", run: () => openManager("coop") },
+      { title: "Live Game: Push & Capture Build", group: "Live Game", shortcut: "Alt+6", keys: "live push spawn capture sync bridge", run: () => { liveSubTab = "push"; openManager("live"); } },
       { title: "Live Game: Purge Area & Phantom Props", group: "Live Game", keys: "purge clear delete props ghost radius", run: () => { liveSubTab = "purge"; openManager("live"); } },
       { title: "Live Game: World Saves (.sav) Implanter", group: "Live Game", keys: "sav save implant backup", run: () => { liveSubTab = "saves"; openManager("live"); } },
       { title: "Live Game: Bridge Health & Companion Mod", group: "Live Game", keys: "ue4ss bridge health f6 companion install", run: () => { liveSubTab = "bridge"; openManager("live"); } },
-      { title: "Mods Studio: Installed Mod Kits", group: "Mods", keys: "mods kits enable disable", run: () => openManager("kits") },
-      { title: "Mods Studio: Scan Game & Paks", group: "Mods", keys: "scan game paks runeschema ue4ss", run: () => openManager("game") },
-      { title: "Mods Studio: Browse Nexus Building Mods", group: "Mods", keys: "nexus mods buildings browse", run: () => openManager("nexusBuildings") },
       { title: "Guided Import (Game / JSON / Mod Kit)", group: "File", keys: "import load file blueprint", run: () => openManager("importHub") },
       { title: "Export: Game JSON (rsdwtools.buildings.v1)", group: "Export", keys: "export json game build", run: () => { exportSubTab = "game"; openManager("export"); } },
       { title: "Export: Combined 3D Model (.GLB / Blender / OBJ)", group: "Export", keys: "export 3d glb obj blender fbx", run: () => { exportSubTab = "3d"; openManager("export"); } },
       { title: "Export: RuneSchema Building Piece Mod & UE5 Cook", group: "Export", keys: "runeschema cook ue5 pak mod", run: () => { exportSubTab = "runeschema"; openManager("export"); } },
       { title: "Submit Build / Prefab to RSDWBuilds.com", group: "Share", keys: "submit share rsdwbuilds", run: () => openManager("submitBuild") },
       { title: "Toggle Script Console / MCP", group: "Tools", keys: "console script mcp terminal", run: () => { closeManager(); homeHub?.closeHome(); consoleCtrl?.toggle(); } },
-      { title: "Settings: Setup, Directories & Storage", group: "Settings", keys: "settings directories gamepass steam storage offline", run: () => { settingsSubTab = "setup"; openManager("offline"); } },
+      { title: "Settings: General, Directories & Storage", group: "Settings", shortcut: "Ctrl+,", keys: "settings directories gamepass steam storage offline", run: () => { settingsSubTab = "setup"; openManager("offline"); } },
       { title: "Workspace Profiles & Kit Testing Sandboxes", group: "Settings", keys: "profile sandbox testing buildkit isolated agent impact collision", run: () => { settingsSubTab = "profiles"; openManager("offline"); } },
       { title: "Settings: Themes & Appearance", group: "Settings", keys: "themes glass dark light architect paper", run: () => { settingsSubTab = "appearance"; openManager("offline"); } },
       { title: "Settings: RAM & Renderer Performance", group: "Settings", keys: "performance ram gpu fps vulkan d3d11", run: () => { settingsSubTab = "performance"; openManager("offline"); } },
@@ -2014,7 +2051,10 @@ export async function initDesktopUi(bridge) {
             (it, idx) => `
           <button type="button" class="rsdw-cmd-item ${idx === cmdSelectedIdx ? "is-selected" : ""}" data-cmd-idx="${idx}" role="option" aria-selected="${idx === cmdSelectedIdx}">
             <span class="rsdw-cmd-item__title">${escapeHtml(it.title)}</span>
-            <span class="rsdw-cmd-item__group">${escapeHtml(it.group)}</span>
+            <span class="rsdw-cmd-item__right">
+              ${it.shortcut ? `<kbd class="rsdw-cmd-item__kbd">${escapeHtml(it.shortcut)}</kbd>` : ""}
+              <span class="rsdw-cmd-item__group">${escapeHtml(it.group)}</span>
+            </span>
           </button>`
           )
           .join("")
@@ -2234,7 +2274,7 @@ export async function initDesktopUi(bridge) {
       ];
     } else if (["offline", "profile", "about"].includes(activeTab)) {
       tabs = [
-        { id: "offline:setup", label: "Setup & Storage", active: activeTab === "offline" && (settingsSubTab === "setup" || settingsSubTab === "integrations") },
+        { id: "offline:setup", label: "General", active: activeTab === "offline" && (settingsSubTab === "setup" || settingsSubTab === "integrations") },
         { id: "offline:profiles", label: "Sandboxes", active: activeTab === "offline" && settingsSubTab === "profiles" },
         { id: "offline:appearance", label: "Themes", active: activeTab === "offline" && settingsSubTab === "appearance" },
         { id: "offline:performance", label: "Performance", active: activeTab === "offline" && settingsSubTab === "performance" },
@@ -2264,17 +2304,20 @@ export async function initDesktopUi(bridge) {
           else {
             renderStudioSubnavBar();
             renderOfflineTab();
+            syncNavHighlight();
           }
         } else if (id.startsWith("live:")) {
           liveSubTab = id.slice(5);
           renderStudioSubnavBar();
           renderLiveTab();
+          syncNavHighlight();
         } else if (id.startsWith("export:")) {
           exportSubTab = id.slice(7);
           if (activeTab !== "export") openManager("export");
           else {
             renderStudioSubnavBar();
             renderExportTab();
+            syncNavHighlight();
           }
         } else {
           openManager(id);
@@ -3301,11 +3344,14 @@ export async function initDesktopUi(bridge) {
         const res = dryRun ? await api.previewModImport(opts) : await api.applyModImport(opts);
         pendingImport.diff = res.diff;
         if (res.scanSummary?.stages) pendingImport.stages = res.scanSummary.stages;
-        if (res.applied) {
+        const secStr = res.elapsedMs ? ` in ${(res.elapsedMs / 1000).toFixed(1)}s` : "";
+        if (res.skippedUnchanged) {
+          pendingImport.success = `"${res.diff.kitName}" is already up to date (skipped in ${res.elapsedMs || 0}ms).`;
+        } else if (res.applied) {
           const s = res.diff.summary;
-          pendingImport.success = `Saved "${res.diff.kitName}" to AppData (+${s.added} added, ~${s.modified} updated, =${s.unchanged} unchanged, -${s.removed} removed).`;
+          pendingImport.success = `Saved "${res.diff.kitName}" to AppData (+${s.added} added, ~${s.modified} updated, =${s.unchanged} unchanged, -${s.removed} removed)${secStr}.`;
           await refreshState({ reloadCatalog: true });
-          bridge.showNotice(`Imported ${res.diff.kitName} (+${s.added} / ~${s.modified} / -${s.removed})`);
+          bridge.showNotice(`Imported ${res.diff.kitName} (+${s.added} / ~${s.modified} / -${s.removed})${secStr}`);
         }
       } catch (err) {
         pendingImport.error = err?.message || String(err);
@@ -3695,13 +3741,20 @@ export async function initDesktopUi(bridge) {
 
       <div class="rsdw-imp-toolbar">
         <div class="rsdw-filter-chips">
-          <button type="button" class="rsdw-chip ${scannerFilter === "all" ? "is-active" : ""}" data-scan-filter="all">All Mods (${allGroupedMods.length})</button>
-          <button type="button" class="rsdw-chip ${scannerFilter === "kits" ? "is-active" : ""}" data-scan-filter="kits">Building Kits (${buildingKitEntries.length})</button>
-          <button type="button" class="rsdw-chip ${scannerFilter === "runeschema" ? "is-active" : ""}" data-scan-filter="runeschema">RuneSchema (${runeSchemaMods.length})</button>
-          <button type="button" class="rsdw-chip ${scannerFilter === "ue4ss" ? "is-active" : ""}" data-scan-filter="ue4ss">UE4SS Mods (${ue4ssMods.length})</button>
-          <button type="button" class="rsdw-chip ${scannerFilter === "paks" ? "is-active" : ""}" data-scan-filter="paks">Native Paks (${nativePakMods.length})</button>
-          <button type="button" class="rsdw-chip ${scannerFilter === "builder" ? "is-active" : ""}" data-scan-filter="builder">Builder Mods (${builderModEntries.length})</button>
-          <button type="button" class="rsdw-chip ${scannerFilter === "base" ? "is-active" : ""}" data-scan-filter="base">Base Game (${baseGamePaks.length})</button>
+          ${[
+            { id: "all", label: `All (${allGroupedMods.length})`, count: allGroupedMods.length, always: true },
+            { id: "kits", label: `Building Kits (${buildingKitEntries.length})`, count: buildingKitEntries.length, always: true },
+            { id: "runeschema", label: `RuneSchema (${runeSchemaMods.length})`, count: runeSchemaMods.length },
+            { id: "paks", label: `Native Paks (${nativePakMods.length})`, count: nativePakMods.length },
+            { id: "builder", label: `Builder Mods (${builderModEntries.length})`, count: builderModEntries.length },
+            { id: "ue4ss", label: `UE4SS (${ue4ssMods.length})`, count: ue4ssMods.length },
+            { id: "base", label: `Base Game (${baseGamePaks.length})`, count: baseGamePaks.length },
+          ]
+            .filter((c) => c.always || c.count > 0 || scannerFilter === c.id)
+            .map(
+              (c) => `<button type="button" class="rsdw-chip ${scannerFilter === c.id ? "is-active" : ""}" data-scan-filter="${c.id}">${c.label}</button>`
+            )
+            .join("")}
         </div>
 
         <div class="rsdw-imp-search-row">
@@ -3725,14 +3778,18 @@ export async function initDesktopUi(bridge) {
         </div>
 
         <div class="rsdw-imp-batch-bar">
-          <div class="rsdw-btn-row" style="gap:6px;">
+          <div class="rsdw-btn-row" style="gap:8px;flex-wrap:wrap;">
             <label class="rsdw-imp-select-all">
               <input type="checkbox" id="scanner-select-all" ${allVisibleSelected ? "checked" : ""} ${selectableVisible.length === 0 ? "disabled" : ""} />
               <span>Select Visible (${selectableVisible.length})</span>
             </label>
             <button type="button" id="scanner-select-new" class="rsdw-btn rsdw-btn--sm" ${selectableVisible.every((e) => e.isImported) ? "disabled" : ""}>Select New</button>
             ${selectedEntriesAll.length ? `<button type="button" id="scanner-clear-sel" class="rsdw-btn rsdw-btn--sm">Clear (${selectedEntriesAll.length})</button>` : ""}
-            <span class="rsdw-muted" style="font-size:0.74rem;">Showing ${visibleEntries.length} of ${enrichedList.length}${selectedEntriesAll.length ? ` • ${selectedEntriesAll.length} selected` : " • Shift-click for range"}</span>
+            <label class="rsdw-imp-select-all" title="Skip re-extracting archives whose size &amp; timestamp match the AppData cache (<5ms)">
+              <input type="checkbox" id="scanner-skip-unchanged" ${scannerSkipUnchanged ? "checked" : ""} />
+              <span>Skip Unchanged (Fast)</span>
+            </label>
+            <span class="rsdw-muted" style="font-size:0.74rem;">${visibleEntries.length}/${enrichedList.length}${selectedEntriesAll.length ? ` • ${selectedEntriesAll.length} selected` : ""}</span>
           </div>
           <div class="rsdw-btn-row">
             ${
@@ -3929,6 +3986,9 @@ export async function initDesktopUi(bridge) {
       scannerLastCheckedIdx = -1;
       renderGameTab();
     });
+    managerBody.querySelector("#scanner-skip-unchanged")?.addEventListener("change", (e) => {
+      scannerSkipUnchanged = Boolean(e.target.checked);
+    });
 
     const toggleSelectionAt = (selKey, idx, checked, shiftKey) => {
       if (shiftKey && scannerLastCheckedIdx >= 0 && scannerLastCheckedIdx !== idx) {
@@ -3980,15 +4040,20 @@ export async function initDesktopUi(bridge) {
           inputPath: entry.inputPath,
           kitName: name,
           includeVanilla: Boolean(entry.includeVanilla),
+          skipIfUnchanged: !dryRun && scannerSkipUnchanged && Boolean(entry.isImported),
           parentModDir: entry.parentModDir || "",
           vanillaPaksDir: primary?.paksDir || "",
         };
         const res = dryRun ? await api.previewModImport(opts) : await api.applyModImport(opts);
         scannerDiffPreview = res.diff;
         if (res.scanSummary?.stages) pendingImport.stages = res.scanSummary.stages;
-        if (res.applied) {
+        const secStr = res.elapsedMs ? ` in ${(res.elapsedMs / 1000).toFixed(1)}s` : "";
+        if (res.skippedUnchanged) {
+          pendingImport.success = `"${res.diff.kitName}" is already up to date (skipped in ${res.elapsedMs || 0}ms). Uncheck "Skip Unchanged" to force re-extract.`;
+          scannerSelectedKeys.delete(entry.selKey);
+        } else if (res.applied) {
           const s = res.diff.summary;
-          pendingImport.success = `Synced "${res.diff.kitName}" (+${s.added} added, ~${s.modified} updated, =${s.unchanged} unchanged, -${s.removed} removed).`;
+          pendingImport.success = `Synced "${res.diff.kitName}" (+${s.added} added, ~${s.modified} updated, =${s.unchanged} unchanged, -${s.removed} removed)${secStr}.`;
           scannerSelectedKeys.delete(entry.selKey);
           await refreshState({ reloadCatalog: true, force: true });
         }
@@ -4002,38 +4067,70 @@ export async function initDesktopUi(bridge) {
 
     async function runBatchImport(entriesToRun) {
       if (!entriesToRun.length) return;
+      const batchStart = Date.now();
       pendingImport.busy = true;
       pendingImport.error = "";
       pendingImport.success = "";
+      pendingImport.stages = createDefaultImportStages();
       let okCount = 0;
+      let skippedCount = 0;
+      let completedCount = 0;
       let totalAdded = 0;
       let totalUpdated = 0;
       let totalRemoved = 0;
       const errors = [];
+      const activeNames = new Set();
+
+      const updateBatchStatus = () => {
+        const activeStr = activeNames.size ? ` (${[...activeNames].slice(0, 2).join(", ")})` : "";
+        pendingImport.progressText = `Syncing ${completedCount}/${entriesToRun.length} mods${activeStr}${skippedCount ? ` • ${skippedCount} unchanged skipped` : ""}…`;
+        const el = managerBody.querySelector("#import-progress-text");
+        if (el) el.textContent = pendingImport.progressText;
+      };
+
+      renderGameTab();
       try {
-        for (let i = 0; i < entriesToRun.length; i++) {
-          const mod = entriesToRun[i];
-          pendingImport.stages = createDefaultImportStages();
-          pendingImport.progressText = `Importing ${i + 1}/${entriesToRun.length}: ${mod.displayName || mod.name}...`;
-          renderGameTab();
-          try {
-            const res = await api.applyModImport({
-              inputPath: mod.inputPath,
-              kitName: mod.displayName || mod.name,
-              includeVanilla: Boolean(mod.includeVanilla),
-              parentModDir: mod.parentModDir || "",
-              vanillaPaksDir: primary?.paksDir || "",
-            });
-            okCount += 1;
-            totalAdded += res.diff.summary.added;
-            totalUpdated += res.diff.summary.modified;
-            totalRemoved += res.diff.summary.removed;
-            scannerSelectedKeys.delete(mod.selKey);
-          } catch (err) {
-            errors.push(`${mod.displayName || mod.name}: ${err.message}`);
+        // Run up to 2 concurrent extractor workers for ~2x faster multi-mod imports without thrashing disk I/O!
+        const concurrency = Math.min(2, entriesToRun.length);
+        let cursor = 0;
+        const worker = async () => {
+          while (cursor < entriesToRun.length) {
+            const idx = cursor++;
+            const mod = entriesToRun[idx];
+            const modName = mod.displayName || mod.name;
+            activeNames.add(modName);
+            updateBatchStatus();
+            try {
+              const res = await api.applyModImport({
+                inputPath: mod.inputPath,
+                kitName: modName,
+                includeVanilla: Boolean(mod.includeVanilla),
+                skipIfUnchanged: scannerSkipUnchanged,
+                parentModDir: mod.parentModDir || "",
+                vanillaPaksDir: primary?.paksDir || "",
+              });
+              okCount += 1;
+              if (res.skippedUnchanged) {
+                skippedCount += 1;
+              } else if (res.diff?.summary) {
+                totalAdded += res.diff.summary.added;
+                totalUpdated += res.diff.summary.modified;
+                totalRemoved += res.diff.summary.removed;
+              }
+              scannerSelectedKeys.delete(mod.selKey);
+            } catch (err) {
+              errors.push(`${modName}: ${err.message}`);
+            } finally {
+              activeNames.delete(modName);
+              completedCount += 1;
+              updateBatchStatus();
+            }
           }
-        }
-        pendingImport.success = `Imported ${okCount}/${entriesToRun.length} mod${entriesToRun.length === 1 ? "" : "s"} (+${totalAdded} added, ~${totalUpdated} updated, -${totalRemoved} removed).`;
+        };
+        await Promise.all(Array.from({ length: concurrency }, () => worker()));
+        const totalSec = ((Date.now() - batchStart) / 1000).toFixed(1);
+        const skipNote = skippedCount ? ` (${skippedCount} skipped unchanged)` : "";
+        pendingImport.success = `Synced ${okCount}/${entriesToRun.length} mod${entriesToRun.length === 1 ? "" : "s"}${skipNote} in ${totalSec}s (+${totalAdded} added, ~${totalUpdated} updated, -${totalRemoved} removed).`;
         if (errors.length) pendingImport.error = errors.slice(0, 3).join(" | ");
         await refreshState({ reloadCatalog: true, force: true });
       } finally {

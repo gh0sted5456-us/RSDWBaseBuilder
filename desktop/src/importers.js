@@ -744,6 +744,7 @@ function findUsmapFile({ explicitPath = "", appDataPaths, resourcesPath = "", re
  */
 async function runUeExtractor({
   inputPath,
+  inputStem = "",
   stageDir,
   kitName = "",
   kitId = "",
@@ -760,6 +761,7 @@ async function runUeExtractor({
     );
   }
   const args = ["--input", inputPath, "--out", stageDir];
+  if (inputStem) args.push("--input-stem", inputStem);
   if (usmapPath) args.push("--usmap", usmapPath);
   if (vanillaPaksDir) args.push("--game-paks", vanillaPaksDir);
   for (const dep of depPaksDirs || []) {
@@ -1124,12 +1126,101 @@ function countModItemDefinitions(modDir) {
   return count;
 }
 
+/**
+ * Fast deterministic stamp of an import source's files (size + mtime) so re-syncing
+ * already-current kits can skip CUE4Parse extraction in <5ms!
+ */
+function computeSourceStamp(inputPath, parentModDir = "") {
+  try {
+    const stat = fs.statSync(inputPath);
+    const entries = [];
+    const addFile = (fp, tag = "") => {
+      try {
+        const st = fs.statSync(fp);
+        entries.push(`${tag || path.basename(fp).toLowerCase()}:${st.size}:${Math.trunc(st.mtimeMs)}`);
+      } catch {}
+    };
+    if (stat.isFile()) {
+      const ext = path.extname(inputPath).toLowerCase();
+      if (UE_ARCHIVE_EXTS.has(ext)) {
+        const stem = path.basename(inputPath, ext);
+        const dir = path.dirname(inputPath);
+        for (const sExt of [".pak", ".utoc", ".ucas"]) {
+          const sib = path.join(dir, `${stem}${sExt}`);
+          if (fs.existsSync(sib)) addFile(sib);
+        }
+      } else {
+        addFile(inputPath);
+      }
+    } else if (stat.isDirectory()) {
+      const files = walkFiles(inputPath);
+      for (const f of files) {
+        if (UE_ARCHIVE_EXTS.has(f.ext) || MODEL_EXTS.has(f.ext) || f.ext === ".json" || f.ext === ".jsonc") {
+          addFile(f.full, f.rel.toLowerCase());
+        }
+      }
+    }
+    if (parentModDir && fs.existsSync(parentModDir) && path.resolve(parentModDir) !== path.resolve(inputPath)) {
+      addFile(path.join(parentModDir, "mod.json"), "parent/mod.json");
+      const bDir = path.join(parentModDir, "buildings");
+      if (fs.existsSync(bDir)) {
+        for (const f of walkFiles(bDir).filter((x) => x.ext === ".json" || x.ext === ".jsonc")) {
+          addFile(f.full, `parent/buildings/${f.rel.toLowerCase()}`);
+        }
+      }
+    }
+    if (!entries.length) return "";
+    entries.sort();
+    const { sha256Buffer } = require("./appdata");
+    return sha256Buffer(Buffer.from(entries.join("|"), "utf8")).slice(0, 24);
+  } catch {
+    return "";
+  }
+}
+
+function tryFastSkipUnchangedKit({ paths, candidateKitId, sourceStamp, inputPath }) {
+  if (!candidateKitId || !sourceStamp) return null;
+  const kitId = slugifyId(candidateKitId);
+  const kitDir = path.join(paths.modsDir, kitId);
+  const manifest = readJsonSafe(path.join(kitDir, "manifest.json"), null);
+  if (!manifest || !manifest.source_stamp || manifest.source_stamp !== sourceStamp) return null;
+  if (!Array.isArray(manifest.pieces) || manifest.pieces.length === 0) return null;
+  // Spot-check that cached targets.json and primary asset files still exist on disk
+  if (!fs.existsSync(path.join(kitDir, "targets.json"))) return null;
+  for (const row of manifest.pieces) {
+    for (const rel of row.asset_files || []) {
+      const full = path.resolve(kitDir, normalizeRelPath(rel));
+      if (!fs.existsSync(full)) return null;
+    }
+  }
+  const unchangedCount = manifest.pieces.length;
+  return {
+    applied: false,
+    skippedUnchanged: true,
+    dryRun: false,
+    manifest,
+    diff: {
+      kitId: manifest.kit_id,
+      kitName: manifest.kit_name,
+      isUpdate: true,
+      previousVersion: manifest.version || "",
+      nextVersion: manifest.version || "",
+      summary: { added: 0, modified: 0, unchanged: unchangedCount, removed: 0, total: unchangedCount },
+      added: [],
+      modified: [],
+      removed: [],
+    },
+    sourcePath: inputPath,
+  };
+}
+
 async function importModSource({
   inputPath,
   kitId = "",
   kitName = "",
   version = "",
   dryRun = false,
+  skipIfUnchanged = false,
   includeVanilla = false,
   parentModDir = "",
   appDataRoot = "",
@@ -1142,7 +1233,25 @@ async function importModSource({
   if (!inputPath || !fs.existsSync(inputPath)) {
     throw new Error(`Import source does not exist: ${inputPath}`);
   }
+  const startedAt = Date.now();
   const paths = ensureAppDataDirs(appDataRoot);
+  const sourceStamp = computeSourceStamp(inputPath, parentModDir);
+
+  // Instant <5ms fast path when re-syncing an unchanged archive/folder
+  if (skipIfUnchanged && !dryRun && sourceStamp) {
+    const ext = path.extname(inputPath).toLowerCase();
+    const stemGuess = path.basename(inputPath, ext).replace(/(_P|\.rsdwkit)$/i, "");
+    const candidateIds = [kitId, kitName ? slugifyId(kitName) : "", stemGuess ? slugifyId(stemGuess) : ""].filter(Boolean);
+    for (const cid of candidateIds) {
+      const skipped = tryFastSkipUnchangedKit({ paths, candidateKitId: cid, sourceStamp, inputPath });
+      if (skipped) {
+        const elapsedMs = Date.now() - startedAt;
+        onProgress?.({ stage: "done", message: `${skipped.diff.kitName} is already up to date (skipped in ${elapsedMs}ms).`, percent: 100 });
+        return { ...skipped, elapsedMs };
+      }
+    }
+  }
+
   const stageDir = createTempStageDir(paths, "mod-import");
 
   const stages = {
@@ -1196,53 +1305,42 @@ async function importModSource({
     let worldspaceScanDir = parentModDir || (fs.statSync(inputPath).isDirectory() ? inputPath : path.dirname(inputPath));
 
     if (sourceKind === "ue5_archive_file" || sourceKind === "ue5_archive_dir") {
-      // If user picked a single .pak/.utoc/.ucas, copy sibling .pak/.utoc/.ucas with matching stem into a clean input folder
+      // Zero-copy single-pak extraction: pass --input-stem directly to RsdwModExtractor so we NEVER copy multi-GB .ucas files!
       let ueInput = inputPath;
       if (sourceKind === "ue5_archive_file") {
         const stem = path.basename(inputPath, path.extname(inputPath));
         const parent = path.dirname(inputPath);
-        const pakGroupDir = createTempStageDir(paths, "pak-group");
-        try {
-          for (const ext of [".pak", ".utoc", ".ucas"]) {
-            const sibling = path.join(parent, `${stem}${ext}`);
-            if (fs.existsSync(sibling)) {
-              fs.copyFileSync(sibling, path.join(pakGroupDir, `${stem}${ext}`));
-            }
-          }
-          // Mount sibling RuneSchema / game mod paks as read-only dependencies so shared materials/textures resolve
-          const depPaksDirs = resolveRuneSchemaDepPaks(parentModDir, vanillaPaksDir);
-          if (parentModDir && fs.existsSync(parentModDir)) {
-            const parentPaks = fs.readdirSync(parentModDir, { withFileTypes: true }).find(
-              (e) => e.isDirectory() && e.name.toLowerCase() === "paks"
-            );
-            if (parentPaks) depPaksDirs.push(path.join(parentModDir, parentPaks.name));
-          }
-          staged = await runUeExtractor({
-            inputPath: pakGroupDir,
-            stageDir,
-            kitName: kitName || humanizeStem(stem.replace(/_P$/i, "")),
-            kitId: kitId || slugifyId(stem.replace(/_P$/i, "")),
-            usmapPath: resolvedUsmap,
-            vanillaPaksDir,
-            depPaksDirs,
-            includeVanilla,
-            extractorExe,
-            onProgress: wrapExtractorProgress,
-          });
-          // Always persist the REAL game archive path (never the ephemeral staging/pak-group-* dir!)
-          staged.sourcePath = inputPath;
-          staged.pakStem = stem;
-          if (parentModDir && fs.existsSync(parentModDir)) {
-            staged = mergeRuneSchemaOverrides(staged, parentModDir);
-            staged.parentModDir = parentModDir;
-            const idFromMod = readIdTxtSafe(parentModDir);
-            if (idFromMod) staged.nexusModId = idFromMod;
-          } else {
-            const idFromDir = readIdTxtSafe(parent);
-            if (idFromDir) staged.nexusModId = idFromDir;
-          }
-        } finally {
-          cleanupDirSafe(pakGroupDir);
+        const depPaksDirs = resolveRuneSchemaDepPaks(parentModDir, vanillaPaksDir);
+        if (parentModDir && fs.existsSync(parentModDir)) {
+          const parentPaks = fs.readdirSync(parentModDir, { withFileTypes: true }).find(
+            (e) => e.isDirectory() && e.name.toLowerCase() === "paks"
+          );
+          if (parentPaks) depPaksDirs.push(path.join(parentModDir, parentPaks.name));
+        }
+        staged = await runUeExtractor({
+          inputPath: parent,
+          inputStem: stem,
+          stageDir,
+          kitName: kitName || humanizeStem(stem.replace(/_P$/i, "")),
+          kitId: kitId || slugifyId(stem.replace(/_P$/i, "")),
+          usmapPath: resolvedUsmap,
+          vanillaPaksDir,
+          depPaksDirs,
+          includeVanilla,
+          extractorExe,
+          onProgress: wrapExtractorProgress,
+        });
+        staged.sourcePath = inputPath;
+        staged.pakStem = stem;
+        staged.moveFromStage = true;
+        if (parentModDir && fs.existsSync(parentModDir)) {
+          staged = mergeRuneSchemaOverrides(staged, parentModDir);
+          staged.parentModDir = parentModDir;
+          const idFromMod = readIdTxtSafe(parentModDir);
+          if (idFromMod) staged.nexusModId = idFromMod;
+        } else {
+          const idFromDir = readIdTxtSafe(parent);
+          if (idFromDir) staged.nexusModId = idFromDir;
         }
       } else {
         // Directory containing .pak/.utoc/.ucas (including RuneSchema mod folders with internal /paks)
@@ -1269,6 +1367,7 @@ async function importModSource({
         staged = mergeRuneSchemaOverrides(staged, ueInput);
         staged.sourcePath = inputPath;
         staged.parentModDir = ueInput;
+        staged.moveFromStage = true;
         const idFromMod = readIdTxtSafe(ueInput);
         if (idFromMod) staged.nexusModId = idFromMod;
       }
@@ -1295,6 +1394,7 @@ async function importModSource({
             extractorExe,
             onProgress: wrapExtractorProgress,
           });
+          staged.moveFromStage = true;
         } else {
           staged = stageModelKitFromDirectory(unzipDir, {
             kitId: kitId || slugifyId(baseName),
@@ -1303,6 +1403,8 @@ async function importModSource({
             sourcePath: inputPath,
             sourceType: "zip_kit",
           });
+          staged.moveFromStage = true;
+          staged.sourceStamp = sourceStamp;
           // Complete all 4 stages while unzipDir still exists
           const bpCount = staged.pieces.filter((p) => p.asset_kind === "building_piece").length;
           const itemCount = staged.pieces.filter((p) => p.asset_kind !== "building_piece").length;
@@ -1316,9 +1418,10 @@ async function importModSource({
           emitStages("diff", `Comparing ${staged.pieces.length} pieces against AppData...`);
           const res = applyKitImport(staged, { appDataRoot, dryRun });
           const s = res.diff?.summary || {};
+          const elapsedMs = Date.now() - startedAt;
           stages.cache = { ...stages.cache, status: "done", pct: 100, count: staged.pieces.length, detail: dryRun ? `Diff ready (+${s.added || 0} / ~${s.modified || 0} / -${s.removed || 0})` : `Cached (+${s.added || 0} / ~${s.modified || 0} / -${s.removed || 0})` };
-          emitStages("done", `Imported ${staged.kitName}`);
-          return { ...res, scanSummary: { buildingPieces: bpCount, items: itemCount, worldspaces: ws.count, worldspaceNames: ws.worldspaces.map((w) => w.name), stages } };
+          emitStages("done", `Imported ${staged.kitName} in ${(elapsedMs / 1000).toFixed(1)}s`);
+          return { ...res, elapsedMs, scanSummary: { buildingPieces: bpCount, items: itemCount, worldspaces: ws.count, worldspaceNames: ws.worldspaces.map((w) => w.name), stages } };
         }
       } finally {
         cleanupDirSafe(unzipDir);
@@ -1379,10 +1482,12 @@ async function importModSource({
     };
 
     // Stage 4: Diff & Cache into AppData
+    staged.sourceStamp = sourceStamp;
     stages.cache = { ...stages.cache, status: "running", pct: 55, detail: dryRun ? "Comparing diff against AppData..." : `Caching ${staged.pieces.length} assets into AppData...` };
     emitStages("diff", `Comparing ${staged.pieces.length} pieces against AppData...`);
     const result = applyKitImport(staged, { appDataRoot, dryRun });
     const s = result.diff?.summary || {};
+    const elapsedMs = Date.now() - startedAt;
     stages.cache = {
       ...stages.cache,
       status: "done",
@@ -1390,11 +1495,12 @@ async function importModSource({
       count: staged.pieces.length,
       detail: dryRun
         ? `Diff ready (+${s.added || 0} / ~${s.modified || 0} / -${s.removed || 0})`
-        : `Cached (+${s.added || 0} / ~${s.modified || 0} / -${s.removed || 0})`,
+        : `Cached (+${s.added || 0} / ~${s.modified || 0} / -${s.removed || 0}) in ${(elapsedMs / 1000).toFixed(1)}s`,
     };
-    emitStages("done", `Imported ${staged.kitName}`);
+    emitStages("done", `Imported ${staged.kitName} in ${(elapsedMs / 1000).toFixed(1)}s`);
     return {
       ...result,
+      elapsedMs,
       scanSummary: {
         buildingPieces: bpCount,
         items: totalItems,
@@ -1410,6 +1516,7 @@ async function importModSource({
 
 module.exports = {
   importModSource,
+  computeSourceStamp,
   stageModelKitFromDirectory,
   scanAndCacheModWorldspaces,
   findUeExtractorExecutable,

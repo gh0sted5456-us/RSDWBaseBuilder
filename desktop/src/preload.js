@@ -80,7 +80,7 @@ contextBridge.exposeInMainWorld("rsdwDesktop", {
   updatePieceMetadata: (kitId, targetId, patch) =>
     ipcRenderer.invoke("rsdw:update-piece", { kitId, targetId, patch }),
   resolveKitSource: (kitId, force = false) => ipcRenderer.invoke("rsdw:resolve-kit-source", { kitId, force }),
-  syncKit: (kitId, dryRun = false) => ipcRenderer.invoke("rsdw:sync-kit", { kitId, dryRun }),
+  syncKit: (kitId, dryRun = false, opts = {}) => ipcRenderer.invoke("rsdw:sync-kit", { kitId, dryRun, ...(opts || {}) }),
 
   // Mod import & diffing
   pickImportSource: (mode = "file") => ipcRenderer.invoke("rsdw:pick-import-source", mode),
