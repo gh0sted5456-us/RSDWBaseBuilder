@@ -11492,6 +11492,543 @@ html.is-desktop .rsdw-modal__subtitle {
   margin-top: 2px;
 }
 
+/* ==========================================================================
+   Refined Original Builder Aesthetic, Smooth Icons & Simplified Home/Chrome
+   (Warm obsidian/stone + brushed gold #e0c896 DNA from basebuilder.css)
+   ========================================================================== */
+
+/* Shared smooth rounded inline icons */
+.rsdw-ico {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  display: inline-block;
+  vertical-align: middle;
+}
+.rsdw-ico--sm {
+  width: 13px;
+  height: 13px;
+  stroke-width: 1.85;
+}
+.rsdw-ico--filled {
+  fill: currentColor;
+}
+
+/* Warm original-builder palette tokens for Dark & Glass (keeps Light & Architect intact) */
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]),
+html.is-desktop[data-theme="glass"]:not([data-theme-family="architect"]) {
+  --rsdw-bg: #0c0c0f;
+  --rsdw-text: #f5f1e8;
+  --rsdw-muted: #beb6a6;
+  --rsdw-accent: #e0c896;
+  --rsdw-accent-soft: rgba(224, 200, 150, 0.2);
+  --rsdw-border: rgba(180, 164, 140, 0.22);
+  --rsdw-border-strong: rgba(224, 200, 150, 0.52);
+}
+
+/* Subtle original bg.jpg atmospheric depth on Dark & Glass Home/Body */
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .rsdw-home,
+html.is-desktop[data-theme="glass"]:not([data-theme-family="architect"]) .rsdw-home {
+  background:
+    radial-gradient(ellipse 90% 55% at 50% 0%, rgba(224, 200, 150, 0.065), transparent 62%),
+    linear-gradient(180deg, rgba(12, 12, 15, 0.86) 0%, rgba(12, 12, 15, 0.96) 52%, #0c0c0f 100%),
+    url("./shared/assets/bg.jpg") center top / cover no-repeat fixed !important;
+}
+
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .rsdw-header,
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .desktop-left-rail {
+  background: rgba(13, 13, 17, 0.94) !important;
+  border-color: rgba(180, 164, 140, 0.16) !important;
+}
+
+/* Quiet, uncluttered Titlebar controls (borderless at rest, smooth warm hover) */
+html.is-desktop .rsdw-brand__logo {
+  border-radius: 9px !important;
+  border-color: rgba(180, 164, 140, 0.26) !important;
+  background: rgba(22, 21, 25, 0.92) !important;
+}
+html.is-desktop[data-theme="light"] .rsdw-brand__logo {
+  border-color: rgba(15, 23, 42, 0.14) !important;
+  background: #ffffff !important;
+}
+html.is-desktop .rsdw-brand__tag {
+  border: none !important;
+  background: transparent !important;
+  padding: 0 2px !important;
+  margin-left: 6px !important;
+  font-size: 0.68rem !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.03em !important;
+  text-transform: none !important;
+  opacity: 0.52;
+}
+
+html.is-desktop .desktop-cmd-btn,
+html.is-desktop .desktop-theme-pill,
+html.is-desktop .desktop-health-pill {
+  height: 28px !important;
+  min-height: 28px !important;
+  padding: 0 9px !important;
+  border-radius: 7px !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  font-size: 0.76rem !important;
+  font-weight: 600 !important;
+  gap: 6px !important;
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease !important;
+}
+html.is-desktop .desktop-cmd-btn:hover,
+html.is-desktop .desktop-theme-pill:hover,
+html.is-desktop .desktop-health-pill:hover {
+  background: rgba(224, 200, 150, 0.09) !important;
+  border-color: rgba(224, 200, 150, 0.24) !important;
+}
+html.is-desktop[data-theme="light"] .desktop-cmd-btn:hover,
+html.is-desktop[data-theme="light"] .desktop-theme-pill:hover,
+html.is-desktop[data-theme="light"] .desktop-health-pill:hover {
+  background: rgba(15, 23, 42, 0.06) !important;
+  border-color: rgba(15, 23, 42, 0.14) !important;
+}
+html.is-desktop .desktop-cmd-btn kbd {
+  font-size: 0.64rem;
+  opacity: 0.62;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(180, 164, 140, 0.22);
+  background: rgba(255, 255, 255, 0.04);
+}
+html.is-desktop .desktop-profile-pill.is-sandbox {
+  background: rgba(224, 200, 150, 0.14) !important;
+  border-color: rgba(224, 200, 150, 0.36) !important;
+}
+html.is-desktop .desktop-health-pill.is-ok {
+  color: #9ce8be !important;
+}
+html.is-desktop[data-theme="light"] .desktop-health-pill.is-ok {
+  color: #0f766e !important;
+}
+
+/* Smooth rounded Left Rail with subtle duotone gold tint on active */
+html.is-desktop .desktop-rail__btn {
+  height: 36px !important;
+  padding: 0 10px !important;
+  border-radius: 8px !important;
+  gap: 10px !important;
+  font-size: 0.82rem !important;
+  font-weight: 600 !important;
+  border: 1px solid transparent !important;
+}
+html.is-desktop .desktop-rail__icon {
+  width: 17px !important;
+  height: 17px !important;
+  stroke-width: 1.75 !important;
+  stroke-linecap: round !important;
+  stroke-linejoin: round !important;
+  transition: transform 140ms ease, stroke 140ms ease, fill 140ms ease;
+}
+html.is-desktop .desktop-rail__btn:hover .desktop-rail__icon {
+  transform: scale(1.04);
+}
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .desktop-rail__btn.is-active,
+html.is-desktop[data-theme="glass"]:not([data-theme-family="architect"]) .desktop-rail__btn.is-active {
+  background: rgba(224, 200, 150, 0.12) !important;
+  border-color: rgba(224, 200, 150, 0.26) !important;
+  color: #f5e6c4 !important;
+}
+html.is-desktop .desktop-rail__btn.is-active .desktop-rail__icon {
+  fill: rgba(224, 200, 150, 0.18);
+}
+html.is-desktop[data-theme="light"] .desktop-rail__btn.is-active .desktop-rail__icon {
+  fill: rgba(154, 101, 16, 0.16);
+}
+html.is-desktop .desktop-rail__btn.is-active::before {
+  left: -3px;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  background: var(--rsdw-accent, #e0c896);
+}
+
+/* Builder Toolbar: smooth icons + calm spacing */
+html.is-desktop .workspace > .toolbar {
+  gap: 8px;
+  padding: 6px 12px;
+}
+html.is-desktop .workspace > .toolbar button,
+html.is-desktop .workspace > .toolbar summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 8px;
+}
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .workspace > .toolbar,
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) #project-workspace {
+  background: rgba(15, 15, 19, 0.94) !important;
+  border-color: rgba(180, 164, 140, 0.16) !important;
+}
+
+/* ==========================================================================
+   Simplified Home Hub — Clean Top Bar, Single-Row Tabs & Breathing Cards
+   ========================================================================== */
+html.is-desktop .rsdw-home__inner {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 20px 26px 40px;
+}
+
+/* Clean open header (replaces heavy bordered hero box) */
+html.is-desktop .rsdw-home-hero--clean {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px 20px;
+  padding: 4px 2px 16px !important;
+  margin-bottom: 10px !important;
+  border: none !important;
+  border-bottom: 1px solid rgba(180, 164, 140, 0.14) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+}
+html.is-desktop[data-theme="light"] .rsdw-home-hero--clean {
+  border-bottom-color: rgba(15, 23, 42, 0.1) !important;
+}
+html.is-desktop .rsdw-home-hero--clean h1 {
+  margin: 0;
+  font-size: 1.48rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+html.is-desktop .rsdw-home-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 5px;
+  font-size: 0.81rem;
+  color: var(--rsdw-muted, #beb6a6);
+}
+html.is-desktop .rsdw-home-summary__sep {
+  opacity: 0.4;
+}
+html.is-desktop .rsdw-home-summary__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  min-height: 0 !important;
+  height: auto !important;
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: inherit !important;
+  font-size: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+html.is-desktop .rsdw-home-summary__link:hover {
+  color: var(--rsdw-accent, #e0c896) !important;
+  transform: none !important;
+}
+html.is-desktop .rsdw-home-hero__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Clean borderless filter strip */
+html.is-desktop .rsdw-home-controls--clean {
+  padding: 0 !important;
+  margin: 12px 0 18px !important;
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+}
+html.is-desktop .rsdw-home-tabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  border-bottom: 1px solid rgba(180, 164, 140, 0.14);
+  padding-bottom: 0;
+}
+html.is-desktop[data-theme="light"] .rsdw-home-tabs-bar {
+  border-bottom-color: rgba(15, 23, 42, 0.1);
+}
+html.is-desktop .rsdw-home-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+html.is-desktop .rsdw-home-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px !important;
+  min-height: 36px !important;
+  padding: 0 12px !important;
+  border: none !important;
+  border-radius: 7px 7px 0 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--rsdw-muted, #beb6a6) !important;
+  font-size: 0.82rem !important;
+  font-weight: 600 !important;
+  cursor: pointer;
+  transform: none !important;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+html.is-desktop .rsdw-home-tab:hover {
+  color: var(--rsdw-text, #f5f1e8) !important;
+  background: rgba(224, 200, 150, 0.06) !important;
+}
+html.is-desktop .rsdw-home-tab.is-active {
+  color: var(--rsdw-accent, #e0c896) !important;
+  background: rgba(224, 200, 150, 0.08) !important;
+}
+html.is-desktop .rsdw-home-tab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--rsdw-accent, #e0c896);
+}
+html.is-desktop[data-theme="light"] .rsdw-home-tab {
+  color: #526074 !important;
+}
+html.is-desktop[data-theme="light"] .rsdw-home-tab:hover {
+  color: #151e2c !important;
+  background: rgba(15, 23, 42, 0.04) !important;
+}
+html.is-desktop[data-theme="light"] .rsdw-home-tab.is-active {
+  color: #8a5607 !important;
+  background: rgba(154, 101, 16, 0.08) !important;
+}
+html.is-desktop[data-theme="light"] .rsdw-home-tab.is-active::after {
+  background: #8a5607;
+}
+html.is-desktop .rsdw-home-tab__count {
+  font-size: 0.72rem;
+  font-weight: 600;
+  opacity: 0.65;
+}
+
+/* Right side of tabs bar: sleek search + filters */
+html.is-desktop .rsdw-home-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 6px;
+  flex-wrap: wrap;
+}
+html.is-desktop .rsdw-search-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+html.is-desktop .rsdw-search-box .rsdw-ico {
+  position: absolute;
+  left: 10px;
+  opacity: 0.58;
+  pointer-events: none;
+}
+html.is-desktop .rsdw-search-box input {
+  padding-left: 30px !important;
+  height: 30px !important;
+  min-height: 30px !important;
+  width: 215px;
+  border-radius: 7px !important;
+  font-size: 0.78rem !important;
+}
+html.is-desktop .rsdw-home-tools select {
+  height: 30px !important;
+  min-height: 30px !important;
+  font-size: 0.76rem !important;
+  border-radius: 7px !important;
+}
+html.is-desktop .rsdw-home-tools .rsdw-btn--icon {
+  width: 30px !important;
+  min-width: 30px !important;
+  height: 30px !important;
+  min-height: 30px !important;
+  padding: 0 !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Quiet single-line kit quick-jump strip */
+html.is-desktop .rsdw-home-kits-row--clean {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+html.is-desktop .rsdw-home-kits-row--clean::-webkit-scrollbar {
+  display: none;
+}
+html.is-desktop .rsdw-home-kits-row--clean .rsdw-home-kits-strip__label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  opacity: 0.55;
+  white-space: nowrap;
+}
+html.is-desktop .rsdw-home-kits-row--clean .rsdw-chip {
+  height: 26px !important;
+  min-height: 26px !important;
+  padding: 0 10px !important;
+  font-size: 0.74rem !important;
+  border-radius: 999px !important;
+  white-space: nowrap;
+}
+
+/* Refined Cards & Overflow Menu (⋯) */
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .rsdw-preset-card,
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .rsdw-project-card,
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .rsdw-card {
+  background: rgba(20, 20, 25, 0.84) !important;
+  border-color: rgba(180, 164, 140, 0.18) !important;
+  border-radius: 10px !important;
+}
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .rsdw-preset-card:hover,
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .rsdw-project-card:hover {
+  border-color: rgba(224, 200, 150, 0.44) !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+}
+html.is-desktop .rsdw-preset-card {
+  overflow: visible !important;
+}
+html.is-desktop .rsdw-preset-card__media {
+  border-radius: 9px 9px 0 0;
+  overflow: hidden;
+}
+html.is-desktop .rsdw-preset-card__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px !important;
+}
+html.is-desktop .rsdw-preset-card__actions-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+html.is-desktop .rsdw-card-more {
+  position: relative;
+  flex-shrink: 0;
+}
+html.is-desktop .rsdw-card-more > summary {
+  list-style: none;
+  width: 30px !important;
+  min-width: 30px !important;
+  height: 30px !important;
+  min-height: 30px !important;
+  padding: 0 !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  cursor: pointer;
+}
+html.is-desktop .rsdw-card-more > summary::-webkit-details-marker {
+  display: none;
+}
+html.is-desktop .rsdw-card-more__menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 40;
+  min-width: 168px;
+  padding: 5px;
+  border-radius: 9px;
+  border: 1px solid rgba(180, 164, 140, 0.28);
+  background: rgba(18, 18, 23, 0.98);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+html.is-desktop[data-theme="light"] .rsdw-card-more__menu {
+  border-color: rgba(15, 23, 42, 0.14);
+  background: rgba(255, 255, 255, 0.98);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
+}
+html.is-desktop .rsdw-card-more__menu button {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  width: 100%;
+  height: 30px !important;
+  min-height: 30px !important;
+  padding: 0 9px !important;
+  border: none !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  font-size: 0.78rem !important;
+  font-weight: 500 !important;
+  text-align: left;
+  color: var(--rsdw-text, #f5f1e8) !important;
+  transform: none !important;
+}
+html.is-desktop .rsdw-card-more__menu button:hover {
+  background: rgba(224, 200, 150, 0.12) !important;
+  color: var(--rsdw-accent, #e0c896) !important;
+}
+html.is-desktop[data-theme="light"] .rsdw-card-more__menu button {
+  color: #1e293b !important;
+}
+html.is-desktop[data-theme="light"] .rsdw-card-more__menu button:hover {
+  background: rgba(15, 23, 42, 0.06) !important;
+  color: #0f172a !important;
+}
+html.is-desktop .rsdw-card-more__menu button.is-danger {
+  color: #fca5a5 !important;
+}
+html.is-desktop .rsdw-card-more__menu button.is-danger:hover {
+  background: rgba(239, 68, 68, 0.14) !important;
+  color: #fecaca !important;
+}
+html.is-desktop[data-theme="light"] .rsdw-card-more__menu button.is-danger {
+  color: #b91c1c !important;
+}
+
+/* Primary gold button refinement (matches original --rsdw-accent #e0c896) */
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .rsdw-btn--primary {
+  background: linear-gradient(180deg, rgba(224, 200, 150, 0.24), rgba(204, 174, 114, 0.16)) !important;
+  border-color: rgba(224, 200, 150, 0.56) !important;
+  color: #fbf2dc !important;
+}
+html.is-desktop[data-theme="dark"]:not([data-theme-family="architect"]) .rsdw-btn--primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, rgba(224, 200, 150, 0.34), rgba(204, 174, 114, 0.24)) !important;
+  border-color: rgba(240, 218, 168, 0.8) !important;
+}
+
 /* Global safeguard: [hidden] ALWAYS wins over any display:flex/inline-flex/grid utility */
 html.is-desktop [hidden],
 [hidden] {

@@ -7,6 +7,25 @@ function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
+const HOME_ICONS = {
+  plus: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
+  cube: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9z"/><path d="M12 12 4 7.5M12 12l8-4.5M12 12v9"/></svg>`,
+  search: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>`,
+  refresh: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6L20 9"/><path d="M20 4v5h-5"/></svg>`,
+  star: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17.4l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></svg>`,
+  starFill: `<svg class="rsdw-ico rsdw-ico--sm rsdw-ico--filled" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17.4l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></svg>`,
+  download: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M4 19h16"/></svg>`,
+  check: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>`,
+  bolt: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 10-12h-7z"/></svg>`,
+  dots: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="18" cy="12" r="1.5" fill="currentColor"/></svg>`,
+  chevron: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>`,
+  copy: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+  edit: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4z"/></svg>`,
+  export: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4 19h16"/></svg>`,
+  trash: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13"/></svg>`,
+  external: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M10 14 20 4"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>`,
+};
+
 export function initHomeHub({
   api,
   bridge,
@@ -369,11 +388,11 @@ export function initHomeHub({
             <div class="rsdw-preset-card__media">
               ${coverHtml}
               <div class="rsdw-preset-card__badges">
-                ${isActive ? `<span class="rsdw-source-tag rsdw-source-tag--active">Active</span>` : `<span class="rsdw-source-tag rsdw-source-tag--runeschema">Project</span>`}
+                ${isActive ? `<span class="rsdw-source-tag rsdw-source-tag--active">Active</span>` : ""}
                 ${p.mode === "world" ? `<span class="rsdw-source-tag rsdw-source-tag--base">World</span>` : ""}
-                ${p.is_modded ? `<span class="rsdw-source-tag rsdw-source-tag--paks">Modded</span>` : `<span class="rsdw-source-tag rsdw-source-tag--base">Vanilla</span>`}
+                ${p.is_modded ? `<span class="rsdw-source-tag rsdw-source-tag--paks">Modded</span>` : !isActive ? `<span class="rsdw-source-tag rsdw-source-tag--base">Vanilla</span>` : ""}
               </div>
-              <button type="button" class="rsdw-fav-btn ${isFav ? "is-fav" : ""}" data-toggle-fav="${escapeHtml(p.id)}" title="${isFav ? "Remove from Favorites" : "Add to Favorites"}" aria-label="Toggle favorite">${isFav ? "&#9733;" : "&#9734;"}</button>
+              <button type="button" class="rsdw-fav-btn ${isFav ? "is-fav" : ""}" data-toggle-fav="${escapeHtml(p.id)}" title="${isFav ? "Remove from Favorites" : "Add to Favorites"}" aria-label="Toggle favorite">${isFav ? HOME_ICONS.starFill : HOME_ICONS.star}</button>
               <span class="rsdw-preset-card__count">${pcs.toLocaleString()} pc${pcs === 1 ? "" : "s"}</span>
             </div>
             <div class="rsdw-preset-card__body">
@@ -381,7 +400,7 @@ export function initHomeHub({
                 <h3 title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</h3>
                 <span class="rsdw-preset-card__author">${escapeHtml(updatedLabel || "Saved Project")}</span>
               </div>
-              <p class="rsdw-preset-card__desc">${escapeHtml(p.description || (p.loose_file ? "Imported from AppData/projects JSON file." : "Local studio project saved in AppData."))}</p>
+              <p class="rsdw-preset-card__desc">${escapeHtml(p.description || (p.loose_file ? "Imported from local projects JSON." : "Saved local project."))}</p>
               ${renderModChipsHtml(p.required_mods)}
             </div>
             <footer class="rsdw-preset-card__actions">
@@ -392,13 +411,17 @@ export function initHomeHub({
                     ? `<button type="button" class="rsdw-btn rsdw-btn--sm" data-proj-save-active="${escapeHtml(p.id)}" title="Overwrite this project with your latest Builder edits">Save</button>`
                     : ""
                 }
-                <button type="button" class="rsdw-btn rsdw-btn--sm" data-proj-copy="${escapeHtml(p.id)}" title="Duplicate this project into a new copy">Copy</button>
               </div>
-              <div class="rsdw-preset-card__actions-right">
-                <button type="button" class="rsdw-btn rsdw-btn--sm" data-proj-rename="${escapeHtml(p.id)}" title="Rename or edit project notes">Rename</button>
-                <button type="button" class="rsdw-btn rsdw-btn--sm" data-proj-export="${escapeHtml(p.id)}" title="Export project JSON file">Export</button>
-                <button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--danger" data-proj-delete="${escapeHtml(p.id)}" title="Delete saved project">&times;</button>
-              </div>
+              <details class="rsdw-card-more">
+                <summary class="rsdw-btn rsdw-btn--sm" title="Project actions" aria-label="More project actions">${HOME_ICONS.dots}</summary>
+                <div class="rsdw-card-more__menu" role="menu">
+                  <button type="button" data-proj-copy="${escapeHtml(p.id)}">${HOME_ICONS.copy}<span>Duplicate</span></button>
+                  <button type="button" data-proj-rename="${escapeHtml(p.id)}">${HOME_ICONS.edit}<span>Rename &amp; Notes</span></button>
+                  <button type="button" data-proj-export="${escapeHtml(p.id)}">${HOME_ICONS.export}<span>Export File…</span></button>
+                  <div class="desktop-menu-divider"></div>
+                  <button type="button" class="is-danger" data-proj-delete="${escapeHtml(p.id)}">${HOME_ICONS.trash}<span>Delete Project</span></button>
+                </div>
+              </details>
             </footer>
           </article>
         `;
@@ -607,14 +630,14 @@ export function initHomeHub({
                   <div class="rsdw-preset-card__badges">
                     ${
                       isRsdw
-                        ? `<span class="rsdw-source-tag rsdw-source-tag--runeschema">RSDWBuilds &bull; ${p.dataset === "prefabs" ? "Prefab" : "Build"}</span>`
+                        ? `<span class="rsdw-source-tag rsdw-source-tag--runeschema">${p.dataset === "prefabs" ? "Prefab" : "Build"}</span>`
                         : p.downloaded
                           ? `<span class="rsdw-source-tag rsdw-source-tag--downloaded">Downloaded</span>`
-                          : `<span class="rsdw-source-tag ${p.bundled ? "rsdw-source-tag--base" : "rsdw-source-tag--runeschema"}">${p.bundled ? "Prepackaged" : "Saved"}</span>`
+                          : `<span class="rsdw-source-tag ${p.bundled ? "rsdw-source-tag--base" : "rsdw-source-tag--runeschema"}">${p.bundled ? "Template" : "Preset"}</span>`
                     }
-                    ${p.is_modded ? `<span class="rsdw-source-tag rsdw-source-tag--paks">Modded</span>` : `<span class="rsdw-source-tag rsdw-source-tag--base">Vanilla</span>`}
+                    ${p.is_modded ? `<span class="rsdw-source-tag rsdw-source-tag--paks">Modded</span>` : ""}
                   </div>
-                  <button type="button" class="rsdw-fav-btn ${isFav ? "is-fav" : ""}" data-toggle-fav="${escapeHtml(p.id)}" title="${isFav ? "Remove from Favorites" : "Add to Favorites"}" aria-label="Toggle favorite">${isFav ? "&#9733;" : "&#9734;"}</button>
+                  <button type="button" class="rsdw-fav-btn ${isFav ? "is-fav" : ""}" data-toggle-fav="${escapeHtml(p.id)}" title="${isFav ? "Remove from Favorites" : "Add to Favorites"}" aria-label="Toggle favorite">${isFav ? HOME_ICONS.starFill : HOME_ICONS.star}</button>
                   ${totalPcs ? `<span class="rsdw-preset-card__count">${totalPcs.toLocaleString()} pc${totalPcs === 1 ? "" : "s"}</span>` : ""}
                 </div>
                 <div class="rsdw-preset-card__body">
@@ -624,31 +647,35 @@ export function initHomeHub({
                   </div>
                   <p class="rsdw-preset-card__desc">${escapeHtml(p.description || "No description provided.")}</p>
                   ${tagsHtml ? `<div class="rsdw-preset-tags">${tagsHtml}</div>` : ""}
-                  ${isRsdw && !p.is_modded ? `<div class="rsdw-preset-mods"><span class="rsdw-mod-pill rsdw-mod-pill--vanilla">RSDWBuilds.com Community ${p.dataset === "prefabs" ? "Prefab" : "Build"}</span></div>` : renderModChipsHtml(p.required_mods)}
+                  ${isRsdw && !p.is_modded ? "" : renderModChipsHtml(p.required_mods)}
                 </div>
                 <footer class="rsdw-preset-card__actions">
                   <div class="rsdw-preset-card__actions-left">
                     <button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--primary" data-preset-open="${escapeHtml(p.id)}">Open</button>
                     ${
                       isRsdw
-                        ? `<button type="button" class="rsdw-btn rsdw-btn--sm ${isAlreadyDownloaded ? "rsdw-btn--success" : "rsdw-btn--info"}" data-rsdw-download="${escapeHtml(p.id)}" ${isDownloadingNow ? "disabled" : ""} title="Download into your local Downloaded list so it shows up offline and in the in-game F6 Companion">${isDownloadingNow ? "Saving…" : isAlreadyDownloaded ? "&#10003; In My List" : "&#8595; Add to List"}</button>`
-                        : `<button type="button" class="rsdw-btn rsdw-btn--sm" data-preset-push="${escapeHtml(p.id)}">Push to Game</button>`
+                        ? `<button type="button" class="rsdw-btn rsdw-btn--sm ${isAlreadyDownloaded ? "rsdw-btn--success" : "rsdw-btn--info"}" data-rsdw-download="${escapeHtml(p.id)}" ${isDownloadingNow ? "disabled" : ""} title="Download into your local Downloaded list so it shows up offline and in the in-game F6 Companion">${isDownloadingNow ? "Saving…" : isAlreadyDownloaded ? `${HOME_ICONS.check}<span>In List</span>` : `${HOME_ICONS.download}<span>Save</span>`}</button>`
+                        : `<button type="button" class="rsdw-btn rsdw-btn--sm" data-preset-push="${escapeHtml(p.id)}">${HOME_ICONS.bolt}<span>Push</span></button>`
                     }
                   </div>
-                  <div class="rsdw-preset-card__actions-right">
-                    ${
-                      isRsdw
-                        ? `<button type="button" class="rsdw-btn rsdw-btn--sm" data-preset-push="${escapeHtml(p.id)}" title="Load into Builder and open Live Game Push">Push</button>
-                           <button type="button" class="rsdw-btn rsdw-btn--sm" data-open-url="${escapeHtml(p.page_url || "https://rsdwbuilds.com/")}" title="View on RSDWBuilds.com">Web &#8599;</button>`
-                        : `<button type="button" class="rsdw-btn rsdw-btn--sm" data-preset-export="${escapeHtml(p.id)}" title="Export portable .rsdwpreset.zip">Export</button>
-                           ${
-                             !p.bundled
-                               ? `<button type="button" class="rsdw-btn rsdw-btn--sm" data-preset-edit="${escapeHtml(p.id)}">Edit</button>
-                                  <button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--danger" data-preset-delete="${escapeHtml(p.id)}" title="Delete preset">&times;</button>`
-                               : ""
-                           }`
-                    }
-                  </div>
+                  <details class="rsdw-card-more">
+                    <summary class="rsdw-btn rsdw-btn--sm" title="More actions" aria-label="More actions">${HOME_ICONS.dots}</summary>
+                    <div class="rsdw-card-more__menu" role="menu">
+                      ${
+                        isRsdw
+                          ? `<button type="button" data-preset-push="${escapeHtml(p.id)}">${HOME_ICONS.bolt}<span>Open &amp; Push to Game</span></button>
+                             <button type="button" data-open-url="${escapeHtml(p.page_url || "https://rsdwbuilds.com/")}">${HOME_ICONS.external}<span>View on RSDWBuilds</span></button>`
+                          : `<button type="button" data-preset-export="${escapeHtml(p.id)}">${HOME_ICONS.export}<span>Export Preset (.zip)</span></button>
+                             ${
+                               !p.bundled
+                                 ? `<button type="button" data-preset-edit="${escapeHtml(p.id)}">${HOME_ICONS.edit}<span>Edit Details</span></button>
+                                    <div class="desktop-menu-divider"></div>
+                                    <button type="button" class="is-danger" data-preset-delete="${escapeHtml(p.id)}">${HOME_ICONS.trash}<span>Delete Preset</span></button>`
+                                 : ""
+                             }`
+                      }
+                    </div>
+                  </details>
                 </footer>
               </article>
             `;
@@ -660,14 +687,14 @@ export function initHomeHub({
          </div>`;
 
     const kitChipsHtml = kits.length
-      ? `<div class="rsdw-home-kits-row">
-           <span class="rsdw-home-kits-strip__label">Start with Kit</span>
+      ? `<div class="rsdw-home-kits-row rsdw-home-kits-row--clean">
+           <span class="rsdw-home-kits-strip__label">Kits</span>
            <div class="rsdw-filter-chips">
-             <button type="button" class="rsdw-chip" data-home-open-kit="">All Kits (${totalCatalogTargets.toLocaleString()})</button>
+             <button type="button" class="rsdw-chip" data-home-open-kit="">All (${totalCatalogTargets.toLocaleString()})</button>
              ${kits
                .map(
                  (k) =>
-                   `<button type="button" class="rsdw-chip rsdw-chip--kit" data-home-open-kit="${escapeHtml(k.kit_name)}">${escapeHtml(k.kit_name)} (${k.piece_count || 0})</button>`
+                   `<button type="button" class="rsdw-chip rsdw-chip--kit" data-home-open-kit="${escapeHtml(k.kit_name)}">${escapeHtml(k.kit_name)} <span style="opacity:0.65;">${k.piece_count || 0}</span></button>`
                )
                .join("")}
            </div>
@@ -676,25 +703,26 @@ export function initHomeHub({
 
     homeView.innerHTML = `
       <div class="rsdw-home__inner">
-        <header class="rsdw-home-hero">
+        <header class="rsdw-home-hero rsdw-home-hero--clean">
           <div class="rsdw-home-hero__copy">
-            <p class="rsdw-modal__eyebrow">RSDW Base Builder Studio</p>
-            <h1>Projects &amp; Building Kits</h1>
-            <p class="rsdw-muted">Start a new build with vanilla or modded kits, manage saved templates, or jump into World View &amp; World Edit.</p>
-            <div class="rsdw-home-stats">
-              <button type="button" id="home-stat-projects" class="rsdw-home-stat rsdw-home-stat--btn" title="View your active &amp; saved projects"><strong>${totalUserProjects}</strong> Project${totalUserProjects === 1 ? "" : "s"}</button>
-              <span class="rsdw-home-stat"><strong>${kits.length}</strong> Mod Kit${kits.length === 1 ? "" : "s"}</span>
-              <span class="rsdw-home-stat"><strong>${totalCatalogTargets.toLocaleString()}</strong> Pieces</span>
-              <button type="button" id="home-stat-bridge" class="rsdw-home-stat rsdw-home-stat--btn" title="${escapeHtml(bh?.headline || "Open Live Game Bridge & Health")}">
+            <h1>Projects &amp; Library</h1>
+            <div class="rsdw-home-summary">
+              <button type="button" id="home-stat-projects" class="rsdw-home-summary__link" title="View your saved projects">${totalUserProjects} Project${totalUserProjects === 1 ? "" : "s"}</button>
+              <span class="rsdw-home-summary__sep">&middot;</span>
+              <span>${kits.length} Mod Kit${kits.length === 1 ? "" : "s"}</span>
+              <span class="rsdw-home-summary__sep">&middot;</span>
+              <span>${totalCatalogTargets.toLocaleString()} Pieces</span>
+              <span class="rsdw-home-summary__sep">&middot;</span>
+              <button type="button" id="home-stat-bridge" class="rsdw-home-summary__link" title="${escapeHtml(bh?.headline || "Open Live Game Bridge")}">
                 <span class="desktop-status-dot desktop-status-dot--live ${bh?.severity === "ok" || live?.online ? "is-online" : bh?.severity === "warn" || bh?.severity === "error" ? "is-warn" : ""}"></span>
                 ${escapeHtml(bh?.pillLabel || (live?.inWorld ? "Live In-World" : live?.online ? "Game Running" : "Game Offline"))}
               </button>
             </div>
           </div>
           <div class="rsdw-home-hero__actions">
-            <button type="button" id="home-resume-builder" class="rsdw-btn">${stats.placedCount > 0 ? `Resume Build (${stats.placedCount})` : "Open Builder"}</button>
+            <button type="button" id="home-resume-builder" class="rsdw-btn">${HOME_ICONS.cube}<span>${stats.placedCount > 0 ? `Resume (${stats.placedCount})` : "Open Builder"}</span></button>
             <details class="rsdw-home-more">
-              <summary class="rsdw-btn">More &#9662;</summary>
+              <summary class="rsdw-btn"><span>More</span>${HOME_ICONS.chevron}</summary>
               <div class="rsdw-home-more__menu">
                 <div class="desktop-menu-section">Files</div>
                 <button type="button" id="home-open-project">Open Project File…</button>
@@ -706,7 +734,7 @@ export function initHomeHub({
                 <button type="button" id="home-submit-build">Submit Build / Prefab to RSDWBuilds</button>
               </div>
             </details>
-            <button type="button" id="home-new-build" class="rsdw-btn rsdw-btn--primary">+ New Project</button>
+            <button type="button" id="home-new-build" class="rsdw-btn rsdw-btn--primary">${HOME_ICONS.plus}<span>New Project</span></button>
           </div>
         </header>
 
@@ -715,22 +743,22 @@ export function initHomeHub({
         ${statusNotice ? `<div class="rsdw-status-banner rsdw-status-banner--ok">${escapeHtml(statusNotice)}</div>` : ""}
         ${statusError ? `<div class="rsdw-status-banner rsdw-status-banner--error">${escapeHtml(statusError)}</div>` : ""}
 
-        <section class="rsdw-home-controls" aria-label="Filter projects and kits">
-          <div class="rsdw-scanner-bar">
-            <div class="rsdw-filter-chips">
-              <button type="button" class="rsdw-chip ${filterMode === "projects" ? "is-active" : ""}" data-home-filter="projects">My Projects (${totalUserProjects})</button>
-              <button type="button" class="rsdw-chip ${filterMode === "favorites" ? "is-active" : ""}" data-home-filter="favorites">&#9733; Favorites (${favoritesTotalCount})</button>
-              <button type="button" class="rsdw-chip ${filterMode === "downloaded" ? "is-active" : ""}" data-home-filter="downloaded">&#8595; Downloaded (${downloadedCount})</button>
-              <button type="button" class="rsdw-chip ${["all", "user", "bundled", "rsdw_builds", "rsdw_prefabs"].includes(filterMode) ? "is-active" : ""}" data-home-filter="all">Library &amp; Community (${allCombined.length})</button>
-              <button type="button" class="rsdw-chip ${filterMode === "nexus_buildings" ? "is-active" : ""}" data-home-filter="nexus_buildings">Nexus Mods${nexusBuildings.totalCount ? ` (${nexusBuildings.totalCount})` : ""}</button>
+        <section class="rsdw-home-controls rsdw-home-controls--clean" aria-label="Filter projects and kits">
+          <div class="rsdw-home-tabs-bar">
+            <div class="rsdw-home-tabs" role="tablist">
+              <button type="button" class="rsdw-home-tab ${filterMode === "projects" ? "is-active" : ""}" data-home-filter="projects">My Projects <span class="rsdw-home-tab__count">${totalUserProjects}</span></button>
+              <button type="button" class="rsdw-home-tab ${["all", "user", "bundled", "rsdw_builds", "rsdw_prefabs"].includes(filterMode) ? "is-active" : ""}" data-home-filter="all">Library <span class="rsdw-home-tab__count">${allCombined.length}</span></button>
+              <button type="button" class="rsdw-home-tab ${filterMode === "downloaded" ? "is-active" : ""}" data-home-filter="downloaded">${HOME_ICONS.download}<span>Downloaded</span> <span class="rsdw-home-tab__count">${downloadedCount}</span></button>
+              <button type="button" class="rsdw-home-tab ${filterMode === "favorites" ? "is-active" : ""}" data-home-filter="favorites">${HOME_ICONS.star}<span>Favorites</span> <span class="rsdw-home-tab__count">${favoritesTotalCount}</span></button>
+              <button type="button" class="rsdw-home-tab ${filterMode === "nexus_buildings" ? "is-active" : ""}" data-home-filter="nexus_buildings">Nexus${nexusBuildings.totalCount ? ` <span class="rsdw-home-tab__count">${nexusBuildings.totalCount}</span>` : ""}</button>
             </div>
-            <div class="rsdw-btn-row" style="gap:6px;flex:1;justify-content:flex-end;min-width:240px;">
+            <div class="rsdw-home-tools">
               ${
                 ["all", "user", "bundled", "rsdw_builds", "rsdw_prefabs"].includes(filterMode)
                   ? `<select id="home-source-filter" class="rsdw-console__select" aria-label="Filter library source">
                        <option value="all" ${filterMode === "all" ? "selected" : ""}>All Sources (${allCombined.length})</option>
                        <option value="user" ${filterMode === "user" ? "selected" : ""}>My Presets (${userCount})</option>
-                       <option value="bundled" ${filterMode === "bundled" ? "selected" : ""}>Prepackaged (${bundledCount})</option>
+                       <option value="bundled" ${filterMode === "bundled" ? "selected" : ""}>Templates (${bundledCount})</option>
                        <option value="rsdw_builds" ${filterMode === "rsdw_builds" ? "selected" : ""}>RSDW Builds (${rsdwBuildsCount})</option>
                        <option value="rsdw_prefabs" ${filterMode === "rsdw_prefabs" ? "selected" : ""}>RSDW Prefabs (${rsdwPrefabsCount})</option>
                      </select>`
@@ -745,8 +773,11 @@ export function initHomeHub({
                        <option value="modded" ${modFilter === "modded" ? "selected" : ""}>Modded (${moddedCount})</option>
                      </select>`
               }
-              <input id="home-search-input" class="rsdw-scanner-search" type="search" value="${escapeHtml(searchText)}" placeholder="${filterMode === "nexus_buildings" ? "Search Nexus building mods, authors..." : "Search projects, builds, prefabs, authors..."}" />
-              <button type="button" id="home-refresh-library" class="rsdw-btn rsdw-btn--sm" title="Reload Presets, Projects, Downloaded &amp; Favorites from shared AppData folder">&#8635;</button>
+              <label class="rsdw-search-box">
+                ${HOME_ICONS.search}
+                <input id="home-search-input" class="rsdw-scanner-search" type="search" value="${escapeHtml(searchText)}" placeholder="${filterMode === "nexus_buildings" ? "Search Nexus mods…" : "Search builds & projects…"}" />
+              </label>
+              <button type="button" id="home-refresh-library" class="rsdw-btn rsdw-btn--sm rsdw-btn--icon" title="Reload Projects, Presets, Downloaded &amp; Favorites" aria-label="Refresh library">${HOME_ICONS.refresh}</button>
             </div>
           </div>
           ${filterMode === "nexus_buildings" ? "" : kitChipsHtml}
@@ -1091,10 +1122,18 @@ export function initHomeHub({
       }
       renderHome();
     });
-    homeView.querySelectorAll(".rsdw-home-more__menu button").forEach((b) => {
+    homeView.querySelectorAll(".rsdw-home-more__menu button, .rsdw-card-more__menu button").forEach((b) => {
       b.addEventListener("click", () => {
         const det = b.closest("details");
         if (det) det.open = false;
+      });
+    });
+    homeView.querySelectorAll("details.rsdw-card-more").forEach((det) => {
+      det.addEventListener("toggle", () => {
+        if (!det.open) return;
+        homeView.querySelectorAll("details.rsdw-card-more[open]").forEach((other) => {
+          if (other !== det) other.open = false;
+        });
       });
     });
     homeView.querySelector("#home-new-build")?.addEventListener("click", () => {
@@ -1218,7 +1257,7 @@ export function initHomeHub({
     homeView.querySelector("#home-refresh-library")?.addEventListener("click", async (ev) => {
       const btn = ev.currentTarget;
       btn.disabled = true;
-      btn.textContent = "Refreshing…";
+      btn.style.opacity = "0.55";
       try {
         await loadPresetsList();
         statusNotice = "Reloaded local Projects, Presets, Downloaded & Favorites from disk.";

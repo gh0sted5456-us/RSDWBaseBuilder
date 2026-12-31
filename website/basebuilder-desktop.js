@@ -419,9 +419,11 @@ export async function initDesktopUi(bridge) {
         dot.classList.toggle("is-warn", !st?.connected && lanCount > 0);
       }
       if (coopPillBtn && coopPillText) {
+        const active = Boolean(st?.connected) || lanCount > 0;
+        coopPillBtn.hidden = !active;
         coopPillBtn.classList.toggle("is-ok", Boolean(st?.connected));
         coopPillBtn.classList.toggle("is-warn", !st?.connected && lanCount > 0);
-        coopPillBtn.classList.toggle("is-muted", !st?.connected && lanCount === 0);
+        coopPillBtn.classList.toggle("is-muted", !active);
         coopPillText.textContent = st?.connected
           ? `Co-Op · ${st.playerCount || 1}`
           : lanCount > 0
@@ -555,11 +557,23 @@ export async function initDesktopUi(bridge) {
   let profileError = "";
   let cmdPaletteBtn = null;
 
+  function themeIconSvg(sub) {
+    if (sub === "light") {
+      return `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>`;
+    }
+    if (sub === "dark") {
+      return `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a6.8 6.8 0 0 0 11 11z"/></svg>`;
+    }
+    return `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.6L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.9z"/><path d="M19 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg>`;
+  }
+
   function syncThemeMenuUi(sub, fam) {
     if (themePillText) {
       const subLbl = THEME_LABELS[sub] || "Glass";
       themePillText.textContent = fam === "architect" ? `Paper · ${subLbl}` : subLbl;
     }
+    const icoWrap = themePillBtn?.querySelector(".desktop-theme-pill__ico");
+    if (icoWrap) icoWrap.innerHTML = themeIconSvg(sub);
     if (themeMenuEl) {
       for (const b of themeMenuEl.querySelectorAll("[data-quick-theme]")) {
         b.classList.toggle("is-active", b.dataset.quickTheme === sub);
@@ -616,21 +630,22 @@ export async function initDesktopUi(bridge) {
     coopPillBtn.id = "desktop-coop-pill";
     coopPillBtn.type = "button";
     coopPillBtn.className = "desktop-health-pill is-muted";
+    coopPillBtn.hidden = true;
     coopPillBtn.title = "LAN & Public-IP Co-Op Collaborative Building";
     coopPillBtn.innerHTML = `<span class="desktop-health-pill__dot"></span><span class="desktop-health-pill__label">Co-Op</span>`;
     coopPillText = coopPillBtn.querySelector(".desktop-health-pill__label");
     coopPillBtn.addEventListener("click", () => openManager("coop"));
     actionsBar.prepend(coopPillBtn);
 
-    // Unified compact Theme Popover (replaces separate Architect Paper + Surface pills)
+    // Unified compact Theme Popover with smooth theme icon
     themeMenuEl = document.createElement("details");
     themeMenuEl.id = "desktop-theme-menu";
     themeMenuEl.className = "desktop-theme-menu";
     themeMenuEl.innerHTML = `
       <summary id="desktop-theme-pill" class="desktop-theme-pill" title="Switch Theme Surface or Architect Paper Mode">
-        <span class="desktop-theme-pill__swatch"></span>
+        <span class="desktop-theme-pill__ico">${themeIconSvg(activeTheme)}</span>
         <span id="desktop-theme-pill-label">${activeThemeFamily === "architect" ? `Paper · ${THEME_LABELS[activeTheme] || "Glass"}` : THEME_LABELS[activeTheme] || "Glass"}</span>
-        <span class="desktop-theme-pill__caret" aria-hidden="true">&#9662;</span>
+        <svg class="rsdw-ico rsdw-ico--sm desktop-theme-pill__caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
       </summary>
       <div class="desktop-theme-popover" role="menu">
         <div class="desktop-menu-section">Surface</div>
@@ -676,7 +691,7 @@ export async function initDesktopUi(bridge) {
       <summary id="desktop-profile-pill" class="desktop-theme-pill desktop-profile-pill" title="Switch Workspace Profile or Kit Testing Sandbox (keeps test kits & projects separate from Main)">
         <span class="desktop-profile-pill__dot"></span>
         <span id="desktop-profile-pill-label">Main</span>
-        <span class="desktop-theme-pill__caret" aria-hidden="true">&#9662;</span>
+        <svg class="rsdw-ico rsdw-ico--sm desktop-theme-pill__caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
       </summary>
       <div id="desktop-profile-popover" class="desktop-theme-popover desktop-profile-popover" role="menu"></div>
     `;
@@ -844,9 +859,9 @@ export async function initDesktopUi(bridge) {
       leftGroup.insertBefore(projectMenu, importBtn);
     }
 
-    // Close open toolbar/home/titlebar dropdown menus cleanly on outside click
+    // Close open toolbar/home/card/titlebar dropdown menus cleanly on outside click
     document.addEventListener("click", (e) => {
-      for (const det of document.querySelectorAll("details.project-menu[open], details.rsdw-home-more[open], details.desktop-theme-menu[open], details.desktop-profile-menu[open]")) {
+      for (const det of document.querySelectorAll("details.project-menu[open], details.rsdw-home-more[open], details.rsdw-card-more[open], details.desktop-theme-menu[open], details.desktop-profile-menu[open]")) {
         if (!det.contains(e.target)) det.open = false;
       }
     });
@@ -1006,17 +1021,30 @@ export async function initDesktopUi(bridge) {
       }
     });
 
+    const tbIco = {
+      project: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`,
+      import: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M4 19h16"/></svg>`,
+      save: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-7H7v7M7 3v5h8"/></svg>`,
+      export: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4 19h16"/></svg>`,
+      push: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 10-12h-7z"/></svg>`,
+      more: `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="18" cy="12" r="1.5" fill="currentColor"/></svg>`,
+    };
+    const projSummary = projectMenu?.querySelector("summary");
+    if (projSummary) projSummary.innerHTML = `${tbIco.project}<span>Project</span>`;
+    if (importBtn) importBtn.innerHTML = `${tbIco.import}<span>Import</span>`;
+    exportBtn.innerHTML = `${tbIco.export}<span>Export</span>`;
+
     const savePresetBtn = document.createElement("button");
     savePresetBtn.id = "toolbar-save-preset";
     savePresetBtn.type = "button";
-    savePresetBtn.textContent = "Save Preset";
+    savePresetBtn.innerHTML = `${tbIco.save}<span>Save Preset</span>`;
     savePresetBtn.title = "Save current build to the Home Preset Library with thumbnail, description, author & Nexus links";
     savePresetBtn.addEventListener("click", () => homeHub.openSavePresetModal({}));
 
     const sendBtn = document.createElement("button");
     sendBtn.id = "toolbar-send-to-game";
     sendBtn.type = "button";
-    sendBtn.textContent = "Push to Game";
+    sendBtn.innerHTML = `${tbIco.push}<span>Push to Game</span>`;
     sendBtn.title = "Verify mounted mods and push current build directly into RuneScape: Dragonwilds via RSDWBuilderBridge";
     sendBtn.addEventListener("click", () => openManager("live"));
 
@@ -1051,7 +1079,7 @@ export async function initDesktopUi(bridge) {
       const moreMenu = document.createElement("details");
       moreMenu.id = "toolbar-build-menu";
       moreMenu.className = "project-menu desktop-more-menu";
-      moreMenu.innerHTML = `<summary>More</summary><div class="project-menu-actions"></div>`;
+      moreMenu.innerHTML = `<summary>${tbIco.more}<span>More</span></summary><div class="project-menu-actions"></div>`;
       const menuBody = moreMenu.querySelector(".project-menu-actions");
 
       const addSectionHeader = (title) => {
