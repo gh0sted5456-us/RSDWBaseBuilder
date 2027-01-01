@@ -47,7 +47,7 @@
 
 namespace
 {
-constexpr const char* BRIDGE_VERSION = "3.0.14";
+constexpr const char* BRIDGE_VERSION = "3.0.15";
 constexpr uint16_t BRIDGE_PORT = 47835;
 constexpr uint16_t COMPANION_DEFAULT_PORT = 47832;
 constexpr double PI = 3.14159265358979323846;
@@ -1195,6 +1195,7 @@ struct ActiveSpawnJob
     std::unordered_map<RC::Unreal::UObject*, RC::Unreal::UObject*> item_mesh_cache;
     bool spawn_ghost = false;
     bool free_build = true;
+    bool has_ue_auth = true;
     double manual_z_lift = 0.0;
     size_t original_total = 0;
     std::vector<SpawnEntry> entries;
@@ -1271,6 +1272,14 @@ void plan_bottom_up_delivery_waves(ActiveSpawnJob& job, bool is_retry_wave = fal
         job.batch_size = std::min(job.batch_size, 2);
         job.batch_interval_ms = 80;
         job.wave_settle_ms = 220;
+    }
+    if (!job.has_ue_auth)
+    {
+        // Dedicated server admin client: keep Server_SpawnBuilding RPCs network-friendly
+        // so each bottom-up structural wave replicates & settles cleanly on the server.
+        job.batch_size = std::min(job.batch_size, 3);
+        job.batch_interval_ms = std::max<int64_t>(job.batch_interval_ms, 65);
+        job.wave_settle_ms = std::max<int64_t>(job.wave_settle_ms, 260);
     }
 
     // Compute footprint center & min Z across all pieces + decorative actors
@@ -1713,7 +1722,7 @@ bool spawn_single_entry(ActiveSpawnJob& job, const SpawnEntry& e, int32_t& out_n
     };
     std::vector<GrantedItem> granted;
 
-    if (!job.spawn_ghost && job.free_build && !job.invs.empty() && is_valid_obj(e.piece_data_obj))
+    if (job.has_ue_auth && !job.spawn_ghost && job.free_build && !job.invs.empty() && is_valid_obj(e.piece_data_obj))
     {
         auto it = job.reqs_cache.find(e.piece_data_obj);
         if (it == job.reqs_cache.end())
@@ -1778,9 +1787,9 @@ bool spawn_single_entry(ActiveSpawnJob& job, const SpawnEntry& e, int32_t& out_n
     }
 
     // Fast cached GlobalBuildingManager.GeneratedPieceID read (zero GUObjectArray scans per piece!)
-    int32_t before_id = get_newest_piece_id_from_gbm(job.gbm);
+    int32_t before_id = job.has_ue_auth ? get_newest_piece_id_from_gbm(job.gbm) : -1;
     bool called_ok = safe_process_event(job.bmc, sf.fn, buf, &out_exc);
-    int32_t after_id = get_newest_piece_id_from_gbm(job.gbm);
+    int32_t after_id = job.has_ue_auth ? get_newest_piece_id_from_gbm(job.gbm) : -1;
 
     // Refund any unconsumed temporary items so the player's inventory is never modified
     for (const auto& g : granted)
@@ -1794,7 +1803,7 @@ bool spawn_single_entry(ActiveSpawnJob& job, const SpawnEntry& e, int32_t& out_n
     }
 
     if (!called_ok) return false;
-    if (before_id >= 0 && after_id >= 0)
+    if (job.has_ue_auth && before_id >= 0 && after_id >= 0)
     {
         if (after_id > before_id)
         {
@@ -1803,7 +1812,8 @@ bool spawn_single_entry(ActiveSpawnJob& job, const SpawnEntry& e, int32_t& out_n
         }
         return false;
     }
-    // If GlobalBuildingManager wasn't readable, trust successful ProcessEvent call
+    // On dedicated server admin clients (!has_ue_auth), Server_SpawnBuilding is an async Client->Server RPC
+    // whose GeneratedPieceID replicates asynchronously from the server — trust successful ProcessEvent!
     return true;
 }
 
@@ -1835,7 +1845,7 @@ void step_active_job_on_game_thread()
     {
         g_active_job->gbm = get_global_building_manager();
     }
-    if (!g_active_job->spawn_ghost && g_active_job->free_build)
+    if (g_active_job->has_ue_auth && !g_active_job->spawn_ghost && g_active_job->free_build)
     {
         bool invs_ok = !g_active_job->invs.empty();
         for (auto* inv : g_active_job->invs)
@@ -2584,12 +2594,12 @@ ServerAuthorityState evaluate_server_authority(bool in_world, bool ue_has_author
     {
         a.authorized = true;
         a.need_pin = false;
-        a.can_summon = ue_has_authority;
+        a.can_summon = true;
         a.can_export = true;
         a.label = ue_has_authority ? "Server Admin" : "Server Admin (Client)";
         a.reason = ue_has_authority
             ? "Verified server admin."
-            : "Verified server admin via Settings Menu. Building capture/export is enabled; direct piece spawning requires world host authority.";
+            : "Verified server admin via Settings Menu. Live build push, area purge, and export are enabled.";
     }
     else
     {
@@ -3123,14 +3133,10 @@ std::string gt_handle_spawn_parsed(const ParsedSpawnRequest& req)
     }
     bool ue_auth = call_bool_getter(pc, L"HasAuthority", true);
     ServerAuthorityState auth = evaluate_server_authority(true, ue_auth, get_local_player_name(pc));
-    if (!auth.authorized)
+    if (!auth.authorized || !auth.can_summon)
     {
         return "{\"ok\":false,\"authority_denied\":true,\"need_pin\":" + std::string(auth.need_pin ? "true" : "false") +
                ",\"error\":" + json_escape(auth.reason) + "}";
-    }
-    if (!ue_auth)
-    {
-        return "{\"ok\":false,\"authority_denied\":true,\"error\":\"Live build push requires hosting the world (solo or multiplayer host)\"}";
     }
     auto* bmc = get_build_mode_component(pc);
     if (!is_valid_obj(bmc) || !ensure_spawn_fn_reflected(bmc))
@@ -3203,7 +3209,8 @@ std::string gt_handle_spawn_parsed(const ParsedSpawnRequest& req)
     job->gbm = get_global_building_manager();
     job->spawn_ghost = spawn_ghost;
     job->free_build = free_build;
-    if (!spawn_ghost && free_build)
+    job->has_ue_auth = ue_auth;
+    if (ue_auth && !spawn_ghost && free_build)
     {
         job->invs = get_player_inventories(pc);
         if (!job->invs.empty()) ensure_inv_fns_reflected(job->invs[0]);
@@ -3339,7 +3346,15 @@ std::string gt_handle_spawn_parsed(const ParsedSpawnRequest& req)
     // Resolve items[] (pure StaticMeshActor + ItemData) and actors[] using O(1) StaticFindObjectByPath FIRST!
     // Only build lazy FindAllOf stem fallback tables if a direct path lookup actually misses —
     // eliminating the massive FindAllOf(L"BlueprintGeneratedClass") stutter on every decorative build!
-    if (!parsed_extras.empty() && ensure_gps_spawn_fns_reflected())
+    if (!parsed_extras.empty() && !ue_auth)
+    {
+        // On a dedicated server client, local SpawnActor would create non-replicated client-only phantom actors;
+        // all real building pieces (vanilla & modded BuildingPieceData) replicate via Server_SpawnBuilding RPC.
+        job->skipped += parsed_extras.size();
+        log_info(L"Dedicated server client: skipped " + std::to_wstring(parsed_extras.size()) +
+                 L" non-replicated local actor/item extra(s); spawning all BuildingPieceData pieces via Server_SpawnBuilding RPC.");
+    }
+    else if (!parsed_extras.empty() && ensure_gps_spawn_fns_reflected())
     {
         bool item_index_built = false;
         std::unordered_map<std::string, RC::Unreal::UObject*> item_by_path;
@@ -4178,8 +4193,9 @@ std::string gt_handle_retry_failed(const std::string& body)
     job->gbm = get_global_building_manager();
     job->spawn_ghost = stash.spawn_ghost;
     job->free_build = stash.free_build;
+    job->has_ue_auth = ue_auth;
     job->manual_z_lift = z_lift_cm;
-    if (!job->spawn_ghost && job->free_build)
+    if (ue_auth && !job->spawn_ghost && job->free_build)
     {
         job->invs = get_player_inventories(pc);
         if (!job->invs.empty()) ensure_inv_fns_reflected(job->invs[0]);

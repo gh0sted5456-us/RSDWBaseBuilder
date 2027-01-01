@@ -859,9 +859,9 @@ export async function initDesktopUi(bridge) {
       leftGroup.insertBefore(projectMenu, importBtn);
     }
 
-    // Close open toolbar/home/card/titlebar dropdown menus cleanly on outside click
+    // Close open toolbar/home/card/kits/titlebar dropdown menus cleanly on outside click
     document.addEventListener("click", (e) => {
-      for (const det of document.querySelectorAll("details.project-menu[open], details.rsdw-home-more[open], details.rsdw-card-more[open], details.desktop-theme-menu[open], details.desktop-profile-menu[open]")) {
+      for (const det of document.querySelectorAll("details.project-menu[open], details.rsdw-home-more[open], details.rsdw-card-more[open], details.rsdw-kits-popover[open], details.desktop-theme-menu[open], details.desktop-profile-menu[open]")) {
         if (!det.contains(e.target)) det.open = false;
       }
     });
@@ -2630,6 +2630,23 @@ export async function initDesktopUi(bridge) {
         ? `<span class="rsdw-source-tag rsdw-source-tag--runeschema" title="Loaded directly from ${escapeHtml(kit.zip_path || "")}">Drop-In</span>`
         : "";
 
+      const kitMenuDots = `<svg class="rsdw-ico rsdw-ico--sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="18" cy="12" r="1.5" fill="currentColor"/></svg>`;
+      const renderKitOverflowMenu = () => `
+        <details class="rsdw-card-more">
+          <summary class="rsdw-btn rsdw-btn--sm" title="More kit actions" aria-label="More kit actions">${kitMenuDots}</summary>
+          <div class="rsdw-card-more__menu" role="menu">
+            <button type="button" data-kit-highlight="${escapeHtml(kit.kit_id)}">Highlight in 3D</button>
+            ${
+              !isInheritedMain && !isDropIn
+                ? `<button type="button" data-kit-update="${escapeHtml(kit.kit_id)}">Update from Archive…</button>
+                   <button type="button" data-kit-export="${escapeHtml(kit.kit_id)}">Export .rsdwbuilder.zip</button>`
+                : ""
+            }
+            ${!isInheritedMain ? `<button type="button" data-kit-link-nexus="${escapeHtml(kit.kit_id)}">${nx?.url || cf?.url ? "Manage Nexus / CF Links" : "Link Nexus / CurseForge"}</button>` : ""}
+            ${!isInheritedMain ? `<div class="desktop-menu-divider"></div><button type="button" class="is-danger" data-kit-remove="${escapeHtml(kit.kit_id)}">Remove Kit</button>` : ""}
+          </div>
+        </details>`;
+
       if (kitsViewMode === "placard") {
         return `
           <article class="rsdw-kit-placard ${kit.enabled ? "" : "is-disabled"}" data-kit-id="${escapeHtml(kit.kit_id)}">
@@ -2665,27 +2682,26 @@ export async function initDesktopUi(bridge) {
                 <div class="rsdw-kit-placard__author">${author ? `by ${escapeHtml(author)}` : `<span class="rsdw-muted">Local Mod Kit</span>`}${diffBadge ? ` &bull; ${escapeHtml(diffBadge)}` : ""}</div>
               </div>
               <div class="rsdw-kit-placard__actions">
-                <button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--primary" data-kit-browse="${escapeHtml(kit.kit_name)}">Catalog</button>
-                <button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-highlight="${escapeHtml(kit.kit_id)}" title="Highlight this kit's pieces in 3D">3D</button>
-                ${
-                  isInheritedMain
-                    ? ""
-                    : isDropIn
-                      ? `<button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-reveal="${escapeHtml(kit.zip_path || "")}">ZIP</button>`
-                      : `${isSandboxKit ? `<button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--success" data-kit-promote="${escapeHtml(kit.kit_id)}" title="Promote this validated sandbox kit to Main Workspace">Promote</button>` : `<button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--emerald" data-kit-sync="${escapeHtml(kit.kit_id)}" title="Sync from game PakTrio">Sync</button>`}
-                         <button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-update="${escapeHtml(kit.kit_id)}">Update</button>
-                         <button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-export="${escapeHtml(kit.kit_id)}" title="Export .rsdwbuilder.zip">Export</button>`
-                }
-                ${!isInheritedMain ? `<button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-link-nexus="${escapeHtml(kit.kit_id)}" title="Link Nexus Mods / CurseForge">${nx?.url || cf?.url ? "Links" : "Link"}</button>` : ""}
-                ${!isInheritedMain ? `<button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--danger" data-kit-remove="${escapeHtml(kit.kit_id)}" title="Remove kit">&times;</button>` : ""}
+                <div class="rsdw-kit-placard__actions-left">
+                  <button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--primary" data-kit-browse="${escapeHtml(kit.kit_name)}">Catalog</button>
+                  ${
+                    isInheritedMain
+                      ? ""
+                      : isDropIn
+                        ? `<button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-reveal="${escapeHtml(kit.zip_path || "")}">Show ZIP</button>`
+                        : isSandboxKit
+                          ? `<button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--success" data-kit-promote="${escapeHtml(kit.kit_id)}" title="Promote this validated sandbox kit to Main Workspace">Promote</button>`
+                          : `<button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--emerald" data-kit-sync="${escapeHtml(kit.kit_id)}" title="Sync from game PakTrio">Sync</button>`
+                  }
+                </div>
+                ${renderKitOverflowMenu()}
               </div>
             </div>
           </article>
         `;
       }
 
-      // Horizontal compact row layout (with mod art thumbnail, name, author, version & actions)
-      const linkBtnHtml = `<button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-link-nexus="${escapeHtml(kit.kit_id)}" title="Link or sync Nexus Mods &amp; optional CurseForge pages (writes ID.txt / CF_ID.txt)">${nx?.url || cf?.url ? "Links" : "Link"}</button>`;
+      // Horizontal compact row layout (clean primary actions + overflow menu)
       return `
         <div class="rsdw-kit-card rsdw-kit-row ${kit.enabled ? "" : "is-disabled"}" data-kit-id="${escapeHtml(kit.kit_id)}">
           <div class="rsdw-kit-row__thumb ${isIconArt ? "is-icon" : ""}">
@@ -2709,21 +2725,23 @@ export async function initDesktopUi(bridge) {
             </div>
           </div>
           <div class="rsdw-btn-row rsdw-kit-row__actions">
-            <label class="mod-filter-toggle">
-              <input type="checkbox" data-kit-toggle="${escapeHtml(kit.kit_id)}" ${kit.enabled ? "checked" : ""} />
-              <span>On</span>
-            </label>
-            <button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-highlight="${escapeHtml(kit.kit_id)}" title="Highlight this kit's pieces in 3D">3D</button>
-            <button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-browse="${escapeHtml(kit.kit_name)}">Catalog</button>
             ${
-              isDropIn
-                ? `<button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-reveal="${escapeHtml(kit.zip_path || "")}" title="Show .rsdwbuilder.zip in Explorer">Show ZIP</button>`
-                : `<button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--emerald" data-kit-sync="${escapeHtml(kit.kit_id)}" title="Auto-find PakTrio & sync">Sync</button>
-                   <button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--primary" data-kit-update="${escapeHtml(kit.kit_id)}">Update</button>
-                   <button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-export="${escapeHtml(kit.kit_id)}" title="Export drop-in .rsdwbuilder.zip">Export</button>`
+              isInheritedMain
+                ? `<span class="rsdw-source-tag rsdw-source-tag--base">Read-Only</span>`
+                : `<label class="mod-filter-toggle">
+                     <input type="checkbox" data-kit-toggle="${escapeHtml(kit.kit_id)}" ${kit.enabled ? "checked" : ""} />
+                     <span>On</span>
+                   </label>`
             }
-            ${linkBtnHtml}
-            <button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--danger" data-kit-remove="${escapeHtml(kit.kit_id)}">Remove</button>
+            <button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--primary" data-kit-browse="${escapeHtml(kit.kit_name)}">Catalog</button>
+            ${
+              isInheritedMain
+                ? ""
+                : isDropIn
+                  ? `<button type="button" class="rsdw-btn rsdw-btn--sm" data-kit-reveal="${escapeHtml(kit.zip_path || "")}" title="Show .rsdwbuilder.zip in Explorer">Show ZIP</button>`
+                  : `<button type="button" class="rsdw-btn rsdw-btn--sm rsdw-btn--emerald" data-kit-sync="${escapeHtml(kit.kit_id)}" title="Auto-find PakTrio &amp; sync">Sync</button>`
+            }
+            ${renderKitOverflowMenu()}
           </div>
         </div>
       `;
@@ -2827,6 +2845,20 @@ export async function initDesktopUi(bridge) {
       <div class="${kitsViewMode === "placard" && filteredKits.length ? "rsdw-kit-grid" : "rsdw-kit-list"}">${kitsHtml}</div>
     `;
 
+    managerBody.querySelectorAll(".rsdw-card-more__menu button").forEach((b) => {
+      b.addEventListener("click", () => {
+        const det = b.closest("details");
+        if (det) det.open = false;
+      });
+    });
+    managerBody.querySelectorAll("details.rsdw-card-more").forEach((det) => {
+      det.addEventListener("toggle", () => {
+        if (!det.open) return;
+        managerBody.querySelectorAll("details.rsdw-card-more[open]").forEach((other) => {
+          if (other !== det) other.open = false;
+        });
+      });
+    });
     managerBody.querySelector("#kits-view-horizontal")?.addEventListener("click", () => {
       kitsViewMode = "horizontal";
       try { localStorage.setItem("rsdw_kits_view_mode", "horizontal"); } catch {}

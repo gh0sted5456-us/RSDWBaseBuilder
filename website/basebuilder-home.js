@@ -686,18 +686,91 @@ export function initHomeHub({
            <p class="rsdw-muted">Try another filter or import a <code>.rsdwpreset.zip</code> / <code>rsdwtools.buildings.v1</code> build JSON.</p>
          </div>`;
 
-    const kitChipsHtml = kits.length
+    const nonEmptyKits = kits
+      .filter((k) => Number(k.piece_count || 0) > 0)
+      .slice()
+      .sort((a, b) => Number(b.piece_count || 0) - Number(a.piece_count || 0) || String(a.kit_name || "").localeCompare(String(b.kit_name || "")));
+
+    const featuredKits = nonEmptyKits.slice(0, 5);
+    const buildGroupedKitsHtml = () => {
+      const groups = new Map();
+      const addTo = (gName, kit, shortLabel) => {
+        if (!groups.has(gName)) groups.set(gName, []);
+        groups.get(gName).push({ kit, shortLabel });
+      };
+      // Detect shared prefix/suffix families (e.g. "Stained Glass | ..." or "... | Decorations")
+      const prefixCounts = new Map();
+      const suffixCounts = new Map();
+      for (const k of nonEmptyKits) {
+        const parts = String(k.kit_name || "").split(/\s*\|\s*/).filter(Boolean);
+        if (parts.length >= 2) {
+          prefixCounts.set(parts[0], (prefixCounts.get(parts[0]) || 0) + 1);
+          const tail = parts[parts.length - 1];
+          suffixCounts.set(tail, (suffixCounts.get(tail) || 0) + 1);
+        }
+      }
+      for (const k of nonEmptyKits) {
+        const name = String(k.kit_name || "");
+        const parts = name.split(/\s*\|\s*/).filter(Boolean);
+        if (parts.length >= 2 && (prefixCounts.get(parts[0]) || 0) >= 2) {
+          addTo(parts[0], k, parts.slice(1).join(" · "));
+        } else if (parts.length >= 2 && (suffixCounts.get(parts[parts.length - 1]) || 0) >= 2) {
+          addTo(parts[parts.length - 1], k, parts.slice(0, -1).join(" · "));
+        } else {
+          addTo("Building Kits", k, name);
+        }
+      }
+      const orderedGroups = [...groups.entries()].sort((a, b) => {
+        if (a[0] === "Building Kits") return -1;
+        if (b[0] === "Building Kits") return 1;
+        return a[0].localeCompare(b[0]);
+      });
+      return orderedGroups
+        .map(
+          ([gName, rows]) => `
+            <div class="rsdw-kits-popover__group" data-kit-group>
+              <div class="rsdw-kits-popover__group-title">${escapeHtml(gName)} (${rows.length})</div>
+              <div class="rsdw-kits-popover__grid">
+                ${rows
+                  .map(
+                    ({ kit, shortLabel }) => `
+                      <button type="button" class="rsdw-kits-popover__item" data-home-open-kit="${escapeHtml(kit.kit_name)}" data-kit-search="${escapeHtml(`${kit.kit_name} ${gName}`.toLowerCase())}" title="Open Builder filtered to ${escapeHtml(kit.kit_name)}">
+                        <span class="rsdw-kits-popover__item-name">${escapeHtml(shortLabel)}</span>
+                        <span class="rsdw-kits-popover__item-count">${Number(kit.piece_count || 0).toLocaleString()}</span>
+                      </button>`
+                  )
+                  .join("")}
+              </div>
+            </div>`
+        )
+        .join("");
+    };
+
+    const kitChipsHtml = nonEmptyKits.length
       ? `<div class="rsdw-home-kits-row rsdw-home-kits-row--clean">
            <span class="rsdw-home-kits-strip__label">Kits</span>
-           <div class="rsdw-filter-chips">
-             <button type="button" class="rsdw-chip" data-home-open-kit="">All (${totalCatalogTargets.toLocaleString()})</button>
-             ${kits
+           <div class="rsdw-home-kits-inline">
+             <button type="button" class="rsdw-chip" data-home-open-kit="">All <span style="opacity:0.65;">${totalCatalogTargets.toLocaleString()}</span></button>
+             ${featuredKits
                .map(
                  (k) =>
-                   `<button type="button" class="rsdw-chip rsdw-chip--kit" data-home-open-kit="${escapeHtml(k.kit_name)}">${escapeHtml(k.kit_name)} <span style="opacity:0.65;">${k.piece_count || 0}</span></button>`
+                   `<button type="button" class="rsdw-chip rsdw-chip--kit" data-home-open-kit="${escapeHtml(k.kit_name)}">${escapeHtml(k.kit_name)} <span style="opacity:0.65;">${Number(k.piece_count || 0).toLocaleString()}</span></button>`
                )
                .join("")}
            </div>
+           ${
+             nonEmptyKits.length > featuredKits.length
+               ? `<details class="rsdw-kits-popover">
+                    <summary title="Browse all ${nonEmptyKits.length} installed mod kits"><span>All ${nonEmptyKits.length} Kits</span>${HOME_ICONS.chevron}</summary>
+                    <div class="rsdw-kits-popover__panel">
+                      <input type="search" id="home-kits-popover-search" class="rsdw-kits-popover__search" placeholder="Filter ${nonEmptyKits.length} kits…" autocomplete="off" />
+                      <div class="rsdw-kits-popover__list">
+                        ${buildGroupedKitsHtml()}
+                      </div>
+                    </div>
+                  </details>`
+               : ""
+           }
          </div>`
       : "";
 
@@ -1141,6 +1214,8 @@ export function initHomeHub({
     });
     for (const btn of homeView.querySelectorAll("[data-home-open-kit]")) {
       btn.addEventListener("click", async () => {
+        const det = btn.closest("details");
+        if (det) det.open = false;
         const kitName = btn.dataset.homeOpenKit || "";
         closeHome();
         await onOpenBuilder?.({ mode: "free" });
@@ -1151,6 +1226,26 @@ export function initHomeHub({
         }
       });
     }
+    const kitsPopoverSearch = homeView.querySelector("#home-kits-popover-search");
+    kitsPopoverSearch?.addEventListener("input", () => {
+      const q = kitsPopoverSearch.value.trim().toLowerCase();
+      const panel = kitsPopoverSearch.closest(".rsdw-kits-popover__panel");
+      if (!panel) return;
+      for (const grp of panel.querySelectorAll("[data-kit-group]")) {
+        let visibleInGrp = 0;
+        for (const item of grp.querySelectorAll("[data-kit-search]")) {
+          const ok = !q || (item.dataset.kitSearch || "").includes(q);
+          item.hidden = !ok;
+          if (ok) visibleInGrp++;
+        }
+        grp.hidden = visibleInGrp === 0;
+      }
+    });
+    homeView.querySelector("details.rsdw-kits-popover")?.addEventListener("toggle", (ev) => {
+      if (ev.currentTarget.open) {
+        requestAnimationFrame(() => kitsPopoverSearch?.focus());
+      }
+    });
     homeView.querySelector("#home-open-project")?.addEventListener("click", async () => {
       statusError = "";
       statusNotice = "";
