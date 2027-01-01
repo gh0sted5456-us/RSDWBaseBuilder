@@ -3879,7 +3879,7 @@ totalEmissiveRadiance += uRsdwVeilColor * (0.28 + rsdwFresnel * 0.95);`
   function resolveDragPreviewState(baseState) {
     const state = {
       ...baseState,
-      yaw: normalizeYaw(dragSession?.yawOffset || baseState.yaw || 0),
+      yaw: normalizeYaw(dragSession?.yawOffset ?? baseState.yaw ?? 0),
     };
     if (dragSession?.buildImport) return {
       state: { ...state, z: state.z + dragSession.zOffset }, snapped: false,
