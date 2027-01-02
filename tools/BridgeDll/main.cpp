@@ -47,7 +47,7 @@
 
 namespace
 {
-constexpr const char* BRIDGE_VERSION = "3.0.15";
+constexpr const char* BRIDGE_VERSION = "3.0.16";
 constexpr uint16_t BRIDGE_PORT = 47835;
 constexpr uint16_t COMPANION_DEFAULT_PORT = 47832;
 constexpr double PI = 3.14159265358979323846;
@@ -3172,6 +3172,8 @@ std::string gt_handle_spawn_parsed(const ParsedSpawnRequest& req)
     bool relative = (mode == "at_player" || mode == "in_front_of_player");
     Vec3 target_loc{};
     double delta_yaw = 0.0;
+    double cos_t = 1.0;
+    double sin_t = 0.0;
     if (relative)
     {
         auto* pawn = get_local_pawn(pc);
@@ -3181,13 +3183,62 @@ std::string gt_handle_spawn_parsed(const ParsedSpawnRequest& req)
         {
             return "{\"ok\":false,\"error\":\"Live player pawn location unavailable\"}";
         }
+        delta_yaw = prot.yaw + yaw_offset - origin_yaw;
+        cos_t = std::cos(delta_yaw * PI / 180.0);
+        sin_t = std::sin(delta_yaw * PI / 180.0);
+
         double rad = prot.yaw * PI / 180.0;
-        double fwd = (mode == "in_front_of_player") ? forward_cm : 0.0;
-        double tx = ploc.x + std::cos(rad) * fwd;
-        double ty = ploc.y + std::sin(rad) * fwd;
+        double fx = std::cos(rad);
+        double fy = std::sin(rad);
+        double effective_fwd = 0.0;
+        if (mode == "in_front_of_player")
+        {
+            // Place the building's NEAREST rotated front edge at forward_cm ahead of the player
+            // (instead of placing its center there, which would spawn large builds on top of the player!).
+            double min_proj = 1e18;
+            for (const auto& r : parsed)
+            {
+                double dx = r.x - origin.x;
+                double dy = r.y - origin.y;
+                double rx = dx * cos_t - dy * sin_t;
+                double ry = dx * sin_t + dy * cos_t;
+                double proj = rx * fx + ry * fy;
+                if (proj < min_proj) min_proj = proj;
+            }
+            if (ue_auth)
+            {
+                for (const auto& ea : parsed_extras)
+                {
+                    double dx = ea.x - origin.x;
+                    double dy = ea.y - origin.y;
+                    double rx = dx * cos_t - dy * sin_t;
+                    double ry = dx * sin_t + dy * cos_t;
+                    double proj = rx * fx + ry * fy;
+                    if (proj < min_proj) min_proj = proj;
+                }
+            }
+            // Add half-piece wall/foundation margin (~125cm) so outer wall geometry clears the requested gap cleanly
+            double near_half_depth = (min_proj < 1e17) ? std::max(0.0, -min_proj + 125.0) : 0.0;
+            effective_fwd = std::max(0.0, forward_cm) + near_half_depth;
+            std::wostringstream plog;
+            plog << L"In-front placement: clearance=" << (int)std::max(0.0, forward_cm)
+                 << L"cm + nearHalfDepth=" << (int)near_half_depth
+                 << L"cm -> center at " << (int)effective_fwd << L"cm ahead of player";
+            log_info(plog.str());
+        }
+
+        double tx = ploc.x + fx * effective_fwd;
+        double ty = ploc.y + fy * effective_fwd;
         double tz = ploc.z - 92.0 + z_offset;
         double ground_z = 0.0;
-        if (trace_ground_z_at(pc, tx, ty, ploc.z, ground_z))
+        bool hit_ground = trace_ground_z_at(pc, tx, ty, ploc.z, ground_z);
+        if (!hit_ground && mode == "in_front_of_player")
+        {
+            double near_x = ploc.x + fx * (std::max(0.0, forward_cm) + 125.0);
+            double near_y = ploc.y + fy * (std::max(0.0, forward_cm) + 125.0);
+            hit_ground = trace_ground_z_at(pc, near_x, near_y, ploc.z, ground_z);
+        }
+        if (hit_ground)
         {
             tz = ground_z - 6.0 + z_offset;
             std::wostringstream glog;
@@ -3196,11 +3247,7 @@ std::string gt_handle_spawn_parsed(const ParsedSpawnRequest& req)
             log_info(glog.str());
         }
         target_loc = { tx, ty, tz };
-        delta_yaw = prot.yaw + yaw_offset - origin_yaw;
     }
-
-    double cos_t = std::cos(delta_yaw * PI / 180.0);
-    double sin_t = std::sin(delta_yaw * PI / 180.0);
 
     auto job = std::make_unique<ActiveSpawnJob>();
     job->request_id = request_id;
@@ -7322,6 +7369,10 @@ std::string dispatch_bridge_request_internal(const std::string& method, const st
     if (method == "POST" && path == "/local/prefabs/favorite")
     {
         return handle_local_toggle_favorite(body, out_status);
+    }
+    if (method == "POST" && path == "/local/prefabs/delete")
+    {
+        return handle_local_delete(body, out_status);
     }
     if (method == "POST" && path == "/local/prefabs/summon")
     {

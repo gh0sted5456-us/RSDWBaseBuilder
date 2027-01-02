@@ -973,6 +973,113 @@
       border-radius: var(--radius-lg);
       font-size: 12.5px;
     }
+
+    /* Right-click card context menu & themed inline delete confirm dialog */
+    .ctx-menu {
+      position: fixed;
+      z-index: 200;
+      min-width: 178px;
+      padding: 5px;
+      border-radius: 10px;
+      border: 1px solid rgba(224, 200, 150, 0.28);
+      background: rgba(16, 17, 23, 0.98);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.62);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      backdrop-filter: blur(12px);
+    }
+    .ctx-menu[hidden] { display: none !important; }
+    .ctx-menu__head {
+      padding: 4px 8px 5px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 210px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+      margin-bottom: 2px;
+    }
+    .ctx-menu__item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      height: 30px;
+      padding: 0 9px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      text-align: left;
+      cursor: pointer;
+    }
+    .ctx-menu__item:hover:not(:disabled) {
+      background: rgba(224, 200, 150, 0.14);
+      color: #f6e7c6;
+    }
+    .ctx-menu__item:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .ctx-menu__item--danger {
+      color: #fca5a5;
+    }
+    .ctx-menu__item--danger:hover:not(:disabled) {
+      background: rgba(239, 68, 68, 0.16);
+      color: #fecaca;
+    }
+    .ctx-menu__div {
+      height: 1px;
+      margin: 3px 6px;
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    .confirm-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 250;
+      background: rgba(6, 7, 11, 0.72);
+      backdrop-filter: blur(4px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .confirm-backdrop[hidden] { display: none !important; }
+    .confirm-box {
+      width: min(380px, 100%);
+      padding: 16px 18px;
+      border-radius: 12px;
+      border: 1px solid rgba(224, 200, 150, 0.28);
+      background: #14161e;
+      box-shadow: 0 18px 46px rgba(0, 0, 0, 0.65);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .confirm-box__title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .confirm-box__msg {
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--muted);
+    }
+    .confirm-box__actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 4px;
+    }
   </style>
 </head>
 <body>
@@ -1077,7 +1184,7 @@
           <div class="quick-strip">
             <div class="quick-strip__copy">
               <span class="quick-strip__title">Quick Export</span>
-              <span class="quick-strip__sub">Capture your current build straight into Presets &amp; Projects.</span>
+              <span class="quick-strip__sub">Capture your current build straight into your Builder library (1 project).</span>
             </div>
             <div class="row row--tight">
               <input id="quick-exp-name" type="text" placeholder="Build name (optional)&hellip;" style="width:175px;" />
@@ -1110,9 +1217,9 @@
                   <option value="saved_world">Exact Saved Coords</option>
                 </select>
               </label>
-              <label class="mini-field" id="spawn-dist-wrap">
-                <span>Distance</span>
-                <input id="spawn-dist-m" type="number" value="4.5" min="0" max="100" step="0.5" style="width:64px;" />
+              <label class="mini-field" id="spawn-dist-wrap" title="Open distance between you and the nearest front wall/edge of the summoned build">
+                <span>Clearance</span>
+                <input id="spawn-dist-m" type="number" value="5" min="0" max="100" step="0.5" style="width:64px;" />
                 <span>m</span>
               </label>
               <label class="mini-field">
@@ -1190,11 +1297,11 @@
               <input id="exp-name" type="text" placeholder="e.g. Temple Woods Outpost (leave blank to auto-name)" />
             </div>
             <div class="field" style="flex:0 0 auto;min-width:0;">
-              <label>Show In</label>
+              <label>Save As</label>
               <div class="seg" id="save-as-seg">
-                <button class="seg__btn is-active" type="button" data-save-as="both">Presets &amp; Projects</button>
-                <button class="seg__btn" type="button" data-save-as="preset">Preset Only</button>
-                <button class="seg__btn" type="button" data-save-as="project">Project Only</button>
+                <button class="seg__btn is-active" type="button" data-save-as="project">Project</button>
+                <button class="seg__btn" type="button" data-save-as="preset">Preset</button>
+                <button class="seg__btn" type="button" data-save-as="both">Both</button>
               </div>
             </div>
           </div>
@@ -1311,13 +1418,35 @@
     </main>
   </div>
 
+  <!-- Right-click Context Menu for Preset / Project Cards -->
+  <div id="card-ctx-menu" class="ctx-menu" role="menu" hidden>
+    <div id="ctx-title" class="ctx-menu__head"></div>
+    <button type="button" id="ctx-summon" class="ctx-menu__item">Summon Here</button>
+    <button type="button" id="ctx-ghost" class="ctx-menu__item">Place as Ghost</button>
+    <button type="button" id="ctx-fav" class="ctx-menu__item">Add to Favorites</button>
+    <div class="ctx-menu__div"></div>
+    <button type="button" id="ctx-delete" class="ctx-menu__item ctx-menu__item--danger">Delete</button>
+  </div>
+
+  <!-- Themed Inline Delete Confirmation Modal -->
+  <div id="delete-confirm-modal" class="confirm-backdrop" hidden>
+    <div class="confirm-box" role="alertdialog" aria-modal="true">
+      <div id="del-confirm-title" class="confirm-box__title">Delete Preset</div>
+      <div id="del-confirm-msg" class="confirm-box__msg"></div>
+      <div class="confirm-box__actions">
+        <button type="button" id="del-confirm-cancel" class="btn">Cancel</button>
+        <button type="button" id="del-confirm-ok" class="btn btn--danger">Delete</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     const state = {
       tab: "prefabs",
       prefabFilter: "all",
       exportScope: "connected",
       exportRadiusM: 25,
-      exportSaveAs: "both",
+      exportSaveAs: "project",
       purgeRadiusM: 15,
       purgeConfirmUntil: 0,
       purgeConfirmTimer: 0,
@@ -1630,7 +1759,8 @@
     async function summonPrefabById(id, ghost, triggerBtn = null, kind = "") {
       if (triggerBtn) triggerBtn.disabled = true;
       try {
-        const distM = Number(document.getElementById("spawn-dist-m").value || 4.5);
+        const rawDist = parseFloat(document.getElementById("spawn-dist-m").value);
+        const distM = Number.isFinite(rawDist) && rawDist >= 0 ? rawDist : 5;
         const res = await apiJson("/local/prefabs/summon", {
           method: "POST",
           body: JSON.stringify({
@@ -1701,7 +1831,7 @@
           : "";
         const authorLabel = it.author ? ("by " + it.author) : "Local Builder";
         return `
-        <article class="pcard">
+        <article class="pcard" data-card-id="${esc(it.id)}" data-card-kind="${esc(it.kind)}" title="Right-click for options &amp; delete">
           <div class="pcard__media">
             ${
               imgSrc
@@ -1758,7 +1888,141 @@
           }
         });
       });
+      list.querySelectorAll(".pcard[data-card-id]").forEach((card) => {
+        card.addEventListener("contextmenu", (ev) => {
+          ev.preventDefault();
+          const id = card.dataset.cardId;
+          const kind = card.dataset.cardKind;
+          const item = (state.prefabs || []).find((x) => x.id === id && (!kind || x.kind === kind));
+          if (item) openCardContextMenu(item, ev.clientX, ev.clientY);
+        });
+      });
     }
+
+    // Right-click Context Menu & Themed Delete Flow
+    let ctxActiveItem = null;
+    let pendingDeleteItem = null;
+    const ctxMenuEl = document.getElementById("card-ctx-menu");
+    const delModalEl = document.getElementById("delete-confirm-modal");
+
+    function closeCardContextMenu() {
+      ctxActiveItem = null;
+      if (ctxMenuEl) ctxMenuEl.hidden = true;
+    }
+
+    function openCardContextMenu(item, clientX, clientY) {
+      if (!ctxMenuEl || !item) return;
+      ctxActiveItem = item;
+      const auth = state.gameHealth?.authority || null;
+      const summonBlocked = Boolean(auth && auth.in_world && !auth.can_summon);
+      const isStarter = item.source === "bundled";
+      const kindLabel = item.kind === "project" ? "Project" : "Preset";
+
+      document.getElementById("ctx-title").textContent = item.name || item.id;
+      const sumBtn = document.getElementById("ctx-summon");
+      const ghostBtn = document.getElementById("ctx-ghost");
+      const favBtn = document.getElementById("ctx-fav");
+      const delBtn = document.getElementById("ctx-delete");
+      sumBtn.disabled = summonBlocked;
+      ghostBtn.disabled = summonBlocked;
+      favBtn.textContent = item.favorite ? "Remove from Favorites" : "Add to Favorites";
+      delBtn.disabled = isStarter;
+      delBtn.textContent = isStarter ? "Built-in Starter (Protected)" : `Delete ${kindLabel}\u2026`;
+
+      ctxMenuEl.hidden = false;
+      const rect = ctxMenuEl.getBoundingClientRect();
+      const x = Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8));
+      const y = Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8));
+      ctxMenuEl.style.left = x + "px";
+      ctxMenuEl.style.top = y + "px";
+    }
+
+    function openDeleteConfirm(item) {
+      if (!delModalEl || !item || item.source === "bundled") return;
+      pendingDeleteItem = item;
+      const kindLabel = item.kind === "project" ? "Project" : "Preset";
+      document.getElementById("del-confirm-title").textContent = `Delete ${kindLabel}?`;
+      document.getElementById("del-confirm-msg").textContent =
+        `Permanently remove "${item.name}" (${Number(item.pieceCount || 0).toLocaleString()} pcs) from your shared Builder library? This cannot be undone.`;
+      delModalEl.hidden = false;
+    }
+
+    function closeDeleteConfirm() {
+      pendingDeleteItem = null;
+      if (delModalEl) delModalEl.hidden = true;
+    }
+
+    document.getElementById("ctx-summon")?.addEventListener("click", () => {
+      const it = ctxActiveItem;
+      closeCardContextMenu();
+      if (it) summonPrefabById(it.id, false, null, it.kind || "");
+    });
+    document.getElementById("ctx-ghost")?.addEventListener("click", () => {
+      const it = ctxActiveItem;
+      closeCardContextMenu();
+      if (it) summonPrefabById(it.id, true, null, it.kind || "");
+    });
+    document.getElementById("ctx-fav")?.addEventListener("click", async () => {
+      const it = ctxActiveItem;
+      closeCardContextMenu();
+      if (!it) return;
+      const nextFav = !it.favorite;
+      it.favorite = nextFav;
+      renderPrefabs(true);
+      try {
+        await apiJson("/local/prefabs/favorite", {
+          method: "POST",
+          body: JSON.stringify({ id: it.id, favorite: nextFav }),
+        });
+      } catch (err) {
+        it.favorite = !nextFav;
+        renderPrefabs(true);
+        showBanner(err.message || String(err), "err");
+      }
+    });
+    document.getElementById("ctx-delete")?.addEventListener("click", () => {
+      const it = ctxActiveItem;
+      closeCardContextMenu();
+      if (it) openDeleteConfirm(it);
+    });
+    document.getElementById("del-confirm-cancel")?.addEventListener("click", closeDeleteConfirm);
+    delModalEl?.addEventListener("click", (ev) => {
+      if (ev.target === delModalEl) closeDeleteConfirm();
+    });
+    document.getElementById("del-confirm-ok")?.addEventListener("click", async () => {
+      const it = pendingDeleteItem;
+      if (!it) return;
+      const okBtn = document.getElementById("del-confirm-ok");
+      okBtn.disabled = true;
+      try {
+        await apiJson("/local/prefabs/delete", {
+          method: "POST",
+          body: JSON.stringify({ id: it.id, kind: it.kind || "" }),
+        });
+        state.prefabs = (state.prefabs || []).filter((x) => !(x.id === it.id && x.kind === it.kind));
+        closeDeleteConfirm();
+        renderPrefabs(true);
+        const msg = `Deleted "${it.name}" from your library.`;
+        showBanner(msg, "ok");
+        smNotice(msg);
+      } catch (err) {
+        closeDeleteConfirm();
+        showBanner(err.message || String(err), "err");
+      } finally {
+        okBtn.disabled = false;
+      }
+    });
+    document.addEventListener("click", (ev) => {
+      if (ctxMenuEl && !ctxMenuEl.hidden && !ctxMenuEl.contains(ev.target)) closeCardContextMenu();
+    });
+    window.addEventListener("scroll", closeCardContextMenu, true);
+    window.addEventListener("blur", closeCardContextMenu);
+    window.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        closeCardContextMenu();
+        closeDeleteConfirm();
+      }
+    });
 
     function renderRecentExports() {
       const panel = document.getElementById("recent-exports-panel");
@@ -1885,7 +2149,7 @@
       });
     }
 
-    async function performExport({ name = "", scope = "connected", radiusM = 25, saveAs = "both", openInBuilder = false, autoSyncMissingPaks = true, triggerBtn = null } = {}) {
+    async function performExport({ name = "", scope = "connected", radiusM = 25, saveAs = "project", openInBuilder = false, autoSyncMissingPaks = true, triggerBtn = null } = {}) {
       if (!state.gameHealth?.in_world) {
         showBanner("Load into a world and stand near a building before exporting.", "err");
         return;
@@ -2020,7 +2284,7 @@
       await performExport({
         name: nameInput.value,
         scope: "connected",
-        saveAs: "both",
+        saveAs: "project",
         openInBuilder: false,
         autoSyncMissingPaks: true,
         triggerBtn: btn,

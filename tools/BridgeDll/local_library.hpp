@@ -45,6 +45,41 @@ bool ensure_dir_recursive_w(const std::wstring& dir)
     return CreateDirectoryW(dir.c_str(), nullptr) != 0 || GetLastError() == ERROR_ALREADY_EXISTS;
 }
 
+bool remove_dir_recursive_w(const std::wstring& dir)
+{
+    if (dir.empty()) return false;
+    DWORD attr = GetFileAttributesW(dir.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) return false;
+    if (!(attr & FILE_ATTRIBUTE_DIRECTORY))
+    {
+        SetFileAttributesW(dir.c_str(), FILE_ATTRIBUTE_NORMAL);
+        return DeleteFileW(dir.c_str()) != 0;
+    }
+    WIN32_FIND_DATAW fd{};
+    HANDLE hf = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (hf != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            std::wstring name = fd.cFileName;
+            if (name == L"." || name == L"..") continue;
+            std::wstring child = dir + L"\\" + name;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            {
+                remove_dir_recursive_w(child);
+            }
+            else
+            {
+                SetFileAttributesW(child.c_str(), FILE_ATTRIBUTE_NORMAL);
+                DeleteFileW(child.c_str());
+            }
+        } while (FindNextFileW(hf, &fd));
+        FindClose(hf);
+    }
+    SetFileAttributesW(dir.c_str(), FILE_ATTRIBUTE_NORMAL);
+    return RemoveDirectoryW(dir.c_str()) != 0;
+}
+
 std::wstring get_bundled_presets_dir_w(const std::wstring& app_root)
 {
     for (const wchar_t* fname : { L"\\library-paths.json", L"\\companion-api.json" })
@@ -497,6 +532,79 @@ std::string handle_local_toggle_favorite(const std::string& body, int& out_statu
     return "{\"ok\":true,\"id\":" + json_escape(id) + ",\"favorite\":" + (next ? "true}" : "false}");
 }
 
+std::string handle_local_delete(const std::string& body, int& out_status)
+{
+    JsonVal req;
+    if (!parse_json(body, req) || req.type != JsonVal::Object)
+    {
+        out_status = 400;
+        return "{\"ok\":false,\"error\":\"Invalid JSON body\"}";
+    }
+    std::string id = req.str("id");
+    std::string kind = to_lower_ascii(req.str("kind"));
+    if (!is_safe_path_segment(id))
+    {
+        out_status = 400;
+        return "{\"ok\":false,\"error\":\"Invalid preset or project id\"}";
+    }
+    std::wstring app_root = get_builder_appdata_root_w();
+    if (app_root.empty())
+    {
+        out_status = 500;
+        return "{\"ok\":false,\"error\":\"Builder AppData directory unavailable\"}";
+    }
+
+    std::wstring wid = utf8_to_wide(id);
+    std::wstring preset_dir = app_root + L"\\presets\\" + wid;
+    std::wstring project_dir = app_root + L"\\projects\\" + wid;
+    auto dir_exists = [](const std::wstring& p) {
+        DWORD a = GetFileAttributesW(p.c_str());
+        return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+    };
+
+    std::wstring target;
+    std::string deleted_kind;
+    if (kind == "project")
+    {
+        if (dir_exists(project_dir)) { target = project_dir; deleted_kind = "project"; }
+    }
+    else if (kind == "preset")
+    {
+        if (dir_exists(preset_dir)) { target = preset_dir; deleted_kind = "preset"; }
+    }
+    else
+    {
+        if (dir_exists(preset_dir)) { target = preset_dir; deleted_kind = "preset"; }
+        else if (dir_exists(project_dir)) { target = project_dir; deleted_kind = "project"; }
+    }
+
+    if (target.empty())
+    {
+        // Check if this is a read-only built-in starter template
+        std::wstring bundled_dir = get_bundled_presets_dir_w(app_root);
+        if (!bundled_dir.empty() && dir_exists(bundled_dir + L"\\" + wid))
+        {
+            out_status = 403;
+            return "{\"ok\":false,\"error\":\"Built-in starter templates cannot be deleted\"}";
+        }
+        out_status = 404;
+        return "{\"ok\":false,\"error\":\"Preset or project not found in local AppData library\"}";
+    }
+
+    if (!remove_dir_recursive_w(target))
+    {
+        out_status = 500;
+        return "{\"ok\":false,\"error\":\"Failed to delete folder from AppData (file may be in use)\"}";
+    }
+
+    auto favs = load_local_favorites(app_root);
+    if (favs.erase(id) > 0) save_local_favorites(app_root, favs);
+
+    std::string notify = "{\"reason\":\"companion-delete\",\"id\":" + json_escape(id) + ",\"kind\":" + json_escape(deleted_kind) + "}";
+    notify_desktop_app_async(notify);
+    return "{\"ok\":true,\"deleted\":true,\"id\":" + json_escape(id) + ",\"kind\":" + json_escape(deleted_kind) + "}";
+}
+
 bool read_local_build_json_by_id(const std::wstring& app_root, const std::string& id, const std::string& kind_hint,
                                  std::string& out_build_raw, std::string& out_name)
 {
@@ -669,7 +777,7 @@ std::string handle_local_export(const std::string& body, int& out_status)
     if (!body.empty()) parse_json(body, req);
     std::string mode = req.str("mode", "connected");
     double radius_cm = req.num("radiusCm", 3500.0);
-    std::string save_as = req.str("saveAs", "both");
+    std::string save_as = req.str("saveAs", "project");
     bool open_in_builder = req.boolean("openInBuilder", false);
     bool auto_sync = req.boolean("autoSyncMissingPaks", true);
     std::string req_name = req.str("name");
